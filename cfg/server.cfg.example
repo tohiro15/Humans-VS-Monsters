@@ -1,0 +1,41 @@
+// Base Configuration
+hostname "Люди VS Монстры"
+sv_location "ru"
+sv_password ""
+rcon_password ""
+
+// Network Configuration
+sv_loadingurl ""
+sv_downloadurl ""
+sv_allowdownload 1
+sv_allowupload 0
+net_maxfilesize 64
+
+// Logging Configuration
+log on
+sv_logbans 0
+sv_logecho 0
+sv_logfile 0
+sv_log_onefile 0
+
+// Sandbox Configuration
+sbox_noclip 0
+sbox_godmode 0
+sbox_playershurtplayers 1
+sbox_maxprops 32
+sbox_maxragdolls 32
+sbox_maxnpcs 32
+sbox_maxballoons 32
+sbox_maxeffects 32
+sbox_maxdynamite 32
+sbox_maxlamps 32
+sbox_maxthrusters 32
+sbox_maxwheels 32
+sbox_maxhoverballs 32
+sbox_maxvehicles 32
+sbox_maxbuttons 32
+sbox_maxemitters 32
+
+// Exec Bans
+exec banned_user.cfg
+exec banned_ip.cfg

@@ -1,0 +1,754 @@
+-- HumanVsMonsters | Vertical team scoreboard with player profile panel
+
+if not CLIENT then return end
+
+HVM = HVM or {}
+HVM.Scoreboard = HVM.Scoreboard or {}
+
+local scoreboard = HVM.Scoreboard
+scoreboard.Frame = nil
+scoreboard.Rows = {}
+scoreboard.Signature = nil
+scoreboard.SelectedPlayer = nil
+scoreboard.HumansExpanded = true
+scoreboard.MonstersExpanded = true
+
+local C = {
+    Background = Color(9, 13, 21, 250),
+    Panel = Color(15, 21, 31, 248),
+    Text = Color(235, 240, 248),
+    MutedText = Color(143, 156, 174),
+    Blue = Color(67, 145, 235),
+    BlueText = Color(174, 211, 255),
+    Red = Color(222, 91, 73),
+    RedText = Color(255, 183, 166)
+}
+
+surface.CreateFont("HVM.Scoreboard.Title", {
+    font = "Roboto", size = 23, weight = 800, antialias = true
+})
+surface.CreateFont("HVM.Scoreboard.TeamTitle", {
+    font = "Roboto", size = 16, weight = 800, antialias = true
+})
+surface.CreateFont("HVM.Scoreboard.PlayerName", {
+    font = "Roboto", size = 15, weight = 650, antialias = true
+})
+surface.CreateFont("HVM.Scoreboard.Meta", {
+    font = "Roboto", size = 12, weight = 500, antialias = true
+})
+surface.CreateFont("HVM.Scoreboard.ProfileName", {
+    font = "Roboto", size = 20, weight = 800, antialias = true
+})
+surface.CreateFont("HVM.Scoreboard.Section", {
+    font = "Roboto", size = 12, weight = 800, antialias = true
+})
+surface.CreateFont("HVM.Scoreboard.StatValue", {
+    font = "Roboto", size = 19, weight = 800, antialias = true
+})
+
+local function play_ui_sound(key)
+    local sounds = HVM.Config and HVM.Config.UI and HVM.Config.UI.Sounds
+    local path = sounds and sounds[key]
+    if isstring(path) and path ~= "" then
+        surface.PlaySound(path)
+    end
+end
+
+local function get_team_config(key)
+    return HVM.Config and HVM.Config.Teams and HVM.Config.Teams[key]
+end
+
+local function get_local_team_key()
+    local ply = LocalPlayer()
+    if not IsValid(ply) then return "Humans" end
+
+    local teamID = ply:Team()
+    if teamID == HVM.Constants.Team.MONSTERS then
+        return "Monsters"
+    end
+
+    return "Humans"
+end
+
+local function get_model_path(ply)
+    if not IsValid(ply) then return nil end
+    local model = ply:GetModel()
+    if not isstring(model) or model == "" or model == "models/error.mdl" then return nil end
+    if not util.IsValidModel(model) then return nil end
+    return model
+end
+
+local function get_players_for_team(teamID)
+    local result = {}
+    for _, ply in ipairs(player.GetAll()) do
+        if IsValid(ply) and ply:Team() == teamID then
+            result[#result + 1] = ply
+        end
+    end
+
+    table.sort(result, function(a, b)
+        return string.lower(a:Nick()) < string.lower(b:Nick())
+    end)
+
+    return result
+end
+
+local function make_signature(humans, monsters)
+    local parts = {}
+    for _, pair in ipairs({ {"H", humans}, {"M", monsters} }) do
+        for _, ply in ipairs(pair[2]) do
+            parts[#parts + 1] = table.concat({
+                pair[1],
+                tostring(ply:EntIndex()),
+                ply:SteamID64() or "",
+                ply:Nick(),
+                tostring(ply:GetModel())
+            }, ":")
+        end
+    end
+    return table.concat(parts, "|")
+end
+
+local function update_row_state(row)
+    if not IsValid(row) or not IsValid(row.Player) then return end
+
+    if IsValid(row.PingLabel) then
+        row.PingLabel:SetText(tostring(row.Player:Ping()) .. " ms")
+    end
+end
+
+local function select_player(ply)
+    if not IsValid(ply) then return end
+    scoreboard.SelectedPlayer = ply
+    play_ui_sound("ScoreboardPlayerSelect")
+    if IsValid(scoreboard.Profile) then
+        scoreboard.BuildProfile(ply)
+    end
+end
+
+local function create_player_row(parent, ply, teamConfig, rowIndex)
+    local targetPlayer = ply
+
+    -- A plain panel provides row styling; one transparent button selects the player.
+    local row = vgui.Create("DPanel", parent)
+    row:SetTall(tonumber(HVM.Config.UI.Scoreboard.RowHeight) or 48)
+    row:Dock(TOP)
+    row:DockMargin(5, 2, 5, 2)
+    row:SetPaintBackground(false)
+    row.Player = targetPlayer
+    row.TeamColor = teamConfig.Color
+    row.TextColor = teamConfig.TextColor or C.Text
+    row.Alternate = rowIndex % 2 == 0
+    row.HoverAmount = 0
+
+    row.Paint = function(self, w, h)
+        local color = self.TeamColor
+        local shade = self.Alternate and 0.19 or 0.13
+        local bg = Color(
+            math.floor(10 + color.r * shade),
+            math.floor(13 + color.g * shade),
+            math.floor(20 + color.b * shade),
+            245
+        )
+
+        local hovered = IsValid(self.SelectButton) and self.SelectButton:IsHovered()
+        self.HoverAmount = Lerp(math.min(1, FrameTime() * 12), self.HoverAmount, hovered and 1 or 0)
+        local brighten = self.HoverAmount * 28
+        bg = Color(
+            math.min(255, bg.r + brighten),
+            math.min(255, bg.g + brighten),
+            math.min(255, bg.b + brighten),
+            248
+        )
+
+        if scoreboard.SelectedPlayer == targetPlayer then
+            draw.RoundedBox(7, 0, 0, w, h, Color(color.r, color.g, color.b, 190))
+            draw.RoundedBox(6, 1, 1, w - 2, h - 2, bg)
+            draw.RoundedBox(6, 1, 1, 3, h - 2, color)
+        elseif self.HoverAmount > 0.02 then
+            local alpha = math.floor(45 + 65 * self.HoverAmount)
+            draw.RoundedBox(7, 0, 0, w, h, Color(color.r, color.g, color.b, alpha))
+            draw.RoundedBox(6, 1, 1, w - 2, h - 2, bg)
+        else
+            draw.RoundedBox(7, 0, 0, w, h, bg)
+        end
+    end
+
+    local selectButton = vgui.Create("DButton", row)
+    selectButton:SetPos(0, 0)
+    selectButton:SetSize(row:GetWide(), row:GetTall())
+    selectButton:SetText("")
+    selectButton:SetZPos(-10)
+    selectButton.Paint = function() end
+    selectButton.DoClick = function()
+        select_player(targetPlayer)
+    end
+    selectButton.OnCursorEntered = function()
+        play_ui_sound("ScoreboardPlayerHover")
+    end
+    row.SelectButton = selectButton
+    row.PerformLayout = function(self, w, h)
+        if IsValid(self.SelectButton) then
+            self.SelectButton:SetPos(0, 0)
+            self.SelectButton:SetSize(w, h)
+        end
+    end
+
+    local model = get_model_path(targetPlayer)
+    local nameLeft = 12
+    if model then
+        local icon = vgui.Create("SpawnIcon", row)
+        icon:SetSize(36, 36)
+        icon:SetPos(5, 6)
+        icon:SetModel(model)
+        icon:SetMouseInputEnabled(false)
+        icon:SetKeyboardInputEnabled(false)
+        row.ModelIcon = icon
+        nameLeft = 48
+    end
+
+    local ping = vgui.Create("DLabel", row)
+    ping:Dock(RIGHT)
+    ping:DockMargin(5, 0, 5, 0)
+    ping:SetWide(54)
+    ping:SetFont("HVM.Scoreboard.Meta")
+    ping:SetTextColor(Color(170, 184, 201))
+    ping:SetContentAlignment(5)
+    ping:SetMouseInputEnabled(false)
+    row.PingLabel = ping
+
+    local name = vgui.Create("DLabel", row)
+    name:Dock(FILL)
+    name:DockMargin(nameLeft, 0, 5, 0)
+    name:SetFont("HVM.Scoreboard.PlayerName")
+    name:SetTextColor(row.TextColor)
+    name:SetText(targetPlayer:Nick())
+    name:SetContentAlignment(4)
+    name:SetWrap(false)
+    name:SetMouseInputEnabled(false)
+    row.NameLabel = name
+
+    update_row_state(row)
+    scoreboard.Rows[#scoreboard.Rows + 1] = row
+    return row
+end
+
+local function style_scrollbar(scroll)
+    if not IsValid(scroll) then return end
+    local bar = scroll:GetVBar()
+    if not IsValid(bar) then return end
+
+    local configuredWidth = HVM.Config.UI.Scoreboard.ScrollbarWidth
+    bar:SetWide(math.Clamp(tonumber(configuredWidth) or 3, 2, 5))
+    bar.Paint = function() end
+
+    if IsValid(bar.btnUp) then
+        bar.btnUp:SetTall(0)
+        bar.btnUp.Paint = function() end
+    end
+    if IsValid(bar.btnDown) then
+        bar.btnDown:SetTall(0)
+        bar.btnDown.Paint = function() end
+    end
+    if IsValid(bar.btnGrip) then
+        bar.btnGrip.Paint = function(self, w, h)
+            if h <= 0 then return end
+            local alpha = self:IsHovered() and 170 or 85
+            draw.RoundedBox(3, 1, 1, w - 2, h - 2, Color(153, 169, 190, alpha))
+        end
+    end
+end
+
+local function create_team_section(parent, key, teamConfig, players)
+    local section = vgui.Create("DPanel", parent)
+    section:SetPaintBackground(false)
+    section.TeamKey = key
+    section.TeamConfig = teamConfig
+    section.PlayerCount = #players
+    if key == "Humans" then
+        section.Expanded = scoreboard.HumansExpanded == true
+    else
+        section.Expanded = scoreboard.MonstersExpanded == true
+    end
+    section.CurrentHeight = 40
+
+    local header = vgui.Create("DButton", section)
+    header:Dock(TOP)
+    header:SetTall(40)
+    header:SetText("")
+    header:SetCursor("hand")
+    header.Paint = function(self, w, h)
+        local color = teamConfig.Color
+        local bg = Color(
+            math.floor(color.r * 0.20),
+            math.floor(color.g * 0.20),
+            math.floor(color.b * 0.20),
+            self:IsHovered() and 248 or 230
+        )
+        draw.RoundedBox(8, 0, 0, w, h, bg)
+        draw.RoundedBox(8, 0, 0, 3, h, color)
+        draw.SimpleText(teamConfig.Name:upper(), "HVM.Scoreboard.TeamTitle", 15, h * 0.5,
+            teamConfig.TextColor or color, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        draw.SimpleText(tostring(section.PlayerCount), "HVM.Scoreboard.TeamTitle", w - 39, h * 0.5,
+            teamConfig.TextColor or color, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+        draw.SimpleText(section.Expanded and "−" or "+", "HVM.Scoreboard.TeamTitle",
+            w - 17, h * 0.5, teamConfig.TextColor or color,
+            TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+    end
+    header.OnCursorEntered = function()
+        play_ui_sound("ScoreboardCategoryHover")
+    end
+
+    local scroll = vgui.Create("DScrollPanel", section)
+    scroll:SetPos(0, 44)
+    scroll:SetSize(100, 0)
+    scroll.Paint = nil
+    section.Scroll = scroll
+    section.Header = header
+    style_scrollbar(scroll)
+
+    header.DoClick = function()
+        section.Expanded = not section.Expanded
+        if key == "Humans" then
+            scoreboard.HumansExpanded = section.Expanded
+        else
+            scoreboard.MonstersExpanded = section.Expanded
+        end
+        play_ui_sound("ScoreboardCategoryToggle")
+    end
+
+    for index, ply in ipairs(players) do
+        create_player_row(scroll:GetCanvas(), ply, teamConfig, index)
+    end
+
+    return section
+end
+
+local function roster_contains(ply, humans, monsters)
+    if not IsValid(ply) then return false end
+    for _, candidate in ipairs(humans) do
+        if candidate == ply then return true end
+    end
+    for _, candidate in ipairs(monsters) do
+        if candidate == ply then return true end
+    end
+    return false
+end
+
+local function update_profile_values()
+    local profile = scoreboard.Profile
+    local ply = scoreboard.SelectedPlayer
+    if not IsValid(profile) or not IsValid(ply) then return end
+
+    if IsValid(profile.PingValue) then
+        profile.PingValue:SetText(tostring(ply:Ping()) .. " ms")
+    end
+    if IsValid(profile.KillsValue) then
+        profile.KillsValue:SetText(tostring(ply:Frags()))
+    end
+    if IsValid(profile.DeathsValue) then
+        profile.DeathsValue:SetText(tostring(ply:Deaths()))
+    end
+    if IsValid(profile.ScoreValue) then
+        local score = ply.GetScore and ply:GetScore() or ply:Frags()
+        profile.ScoreValue:SetText(tostring(score))
+    end
+end
+
+local function get_model_preview_camera(preview)
+    local entity = preview:GetEntity()
+    if not IsValid(entity) then return end
+
+    entity:SetupBones()
+
+    local mins, maxs = entity:GetRenderBounds()
+    if not isvector(mins) or not isvector(maxs) then
+        mins, maxs = entity:OBBMins(), entity:OBBMaxs()
+    end
+
+    local center = (mins + maxs) * 0.5
+    local size = maxs - mins
+    local fov = 46
+    local halfFOV = math.rad(fov * 0.5)
+    local tanHalfFOV = math.max(0.01, math.tan(halfFOV))
+
+    -- Fit the full render bounds with generous margins. The previous camera
+    -- was too close for both standard citizen and zombie player models.
+    local verticalDistance = (math.max(size.z, 1) * 0.5) / tanHalfFOV
+    local horizontalDistance = (math.max(size.x, 1) * 0.5) / tanHalfFOV
+    local depthDistance = (math.max(size.y, 1) * 0.5) / tanHalfFOV
+    local distance = math.max(verticalDistance, horizontalDistance, depthDistance) * 2.0
+    distance = math.max(distance, 175)
+
+    preview:SetFOV(fov)
+    preview:SetLookAt(center + Vector(0, 0, size.z * 0.015))
+    preview:SetCamPos(center + Vector(distance, distance * 0.08, size.z * 0.015))
+    preview:SetDirectionalLight(BOX_FRONT, Color(235, 240, 250))
+    preview:SetAmbientLight(Color(105, 115, 130))
+end
+
+function scoreboard.BuildProfile(ply)
+    local profile = scoreboard.Profile
+    if not IsValid(profile) then return end
+
+    for _, child in ipairs(profile:GetChildren()) do
+        if IsValid(child) then child:Remove() end
+    end
+    profile.SelectedPlayer = ply
+
+    if not IsValid(ply) then
+        profile.Paint = function(_, w, h)
+            draw.RoundedBox(10, 0, 0, w, h, C.Panel)
+            draw.SimpleText("ПРОФИЛЬ ИГРОКА", "HVM.Scoreboard.Section", 16, 20,
+                C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            draw.SimpleText("Выберите игрока в списке", "HVM.Scoreboard.Meta",
+                w * 0.5, h * 0.5, C.MutedText, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+        end
+        return
+    end
+
+    profile.Paint = function(_, w, h)
+        draw.RoundedBox(10, 0, 0, w, h, C.Panel)
+        draw.RoundedBox(10, 0, 0, w, 2, Color(90, 105, 125, 135))
+        draw.SimpleText("ПРОФИЛЬ ИГРОКА", "HVM.Scoreboard.Section", 16, 20,
+            C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+    end
+
+    local y = 34
+    local model = get_model_path(ply)
+    if model then
+        local preview = vgui.Create("DModelPanel", profile)
+        preview:SetPos(12, y)
+        preview:SetSize(profile:GetWide() - 24, 190)
+        preview:SetMouseInputEnabled(false)
+        preview:SetKeyboardInputEnabled(false)
+        preview:SetAnimated(false)
+        preview:SetModel(model)
+        preview.LayoutEntity = function(_, ent)
+            ent:SetAngles(Angle(0, 38, 0))
+        end
+        get_model_preview_camera(preview)
+        y = y + 196
+    end
+
+    local name = vgui.Create("DLabel", profile)
+    name:SetPos(16, y)
+    name:SetSize(profile:GetWide() - 32, 28)
+    name:SetFont("HVM.Scoreboard.ProfileName")
+    name:SetTextColor(C.Text)
+    name:SetText(ply:Nick())
+    name:SetMouseInputEnabled(false)
+    y = y + 31
+
+    local teamConfig = ply:Team() == HVM.Constants.Team.HUMANS
+        and get_team_config("Humans") or get_team_config("Monsters")
+    local teamLabel = vgui.Create("DPanel", profile)
+    teamLabel:SetPos(16, y)
+    teamLabel:SetSize(profile:GetWide() - 32, 25)
+    teamLabel.Paint = function(_, w, h)
+        local tc = teamConfig and teamConfig.Color or C.MutedText
+        draw.RoundedBox(6, 0, 0, w, h, Color(tc.r * 0.20, tc.g * 0.20, tc.b * 0.20, 230))
+        draw.SimpleText(teamConfig and teamConfig.Name or "Неизвестно",
+            "HVM.Scoreboard.Meta", 9, h * 0.5,
+            teamConfig and (teamConfig.TextColor or tc) or C.Text,
+            TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+    end
+    y = y + 34
+
+    local steamID = ply:IsBot() and "BOT" or ply:SteamID()
+    local steamPanel = vgui.Create("DPanel", profile)
+    steamPanel:SetPos(16, y)
+    steamPanel:SetSize(profile:GetWide() - 32, 44)
+    steamPanel.Paint = function(_, w, h)
+        draw.RoundedBox(6, 0, 0, w, h, Color(23, 31, 44, 235))
+        draw.SimpleText("STEAM ID", "HVM.Scoreboard.Section", 9, 9,
+            C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        draw.SimpleText(steamID, "HVM.Scoreboard.Meta", 9, 29,
+            C.Text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+    end
+
+    local copyButton = vgui.Create("DButton", steamPanel)
+    copyButton:Dock(RIGHT)
+    copyButton:DockMargin(0, 6, 6, 6)
+    copyButton:SetWide(34)
+    copyButton:SetText("")
+    copyButton.Paint = function(self, w, h)
+        draw.RoundedBox(5, 0, 0, w, h,
+            self:IsHovered() and Color(57, 75, 99) or Color(36, 47, 63))
+        surface.SetDrawColor(220, 229, 240, 240)
+        surface.DrawOutlinedRect(w * 0.27, h * 0.20, 10, 12, 1)
+        surface.DrawOutlinedRect(w * 0.43, h * 0.36, 10, 12, 1)
+    end
+    copyButton.DoClick = function()
+        if SetClipboardText then
+            SetClipboardText(steamID)
+            play_ui_sound("ScoreboardPlayerSelect")
+            if notification and notification.AddLegacy then
+                notification.AddLegacy("Steam ID скопирован", NOTIFY_GENERIC, 1.5)
+            end
+        end
+    end
+    y = y + 54
+
+    local statsTitle = vgui.Create("DLabel", profile)
+    statsTitle:SetPos(16, y)
+    statsTitle:SetSize(profile:GetWide() - 32, 20)
+    statsTitle:SetFont("HVM.Scoreboard.Section")
+    statsTitle:SetTextColor(C.MutedText)
+    statsTitle:SetText("СТАТИСТИКА")
+    statsTitle:SetMouseInputEnabled(false)
+    y = y + 25
+
+    local statItems = {
+        { key = "KillsValue", title = "УБИЙСТВА", value = ply:Frags() },
+        { key = "DeathsValue", title = "СМЕРТИ", value = ply:Deaths() },
+        { key = "ScoreValue", title = "СЧЁТ", value = ply.GetScore and ply:GetScore() or ply:Frags() },
+        { key = "PingValue", title = "ПИНГ", value = tostring(ply:Ping()) .. " ms" }
+    }
+
+    local gap = 8
+    local statWidth = math.floor((profile:GetWide() - 32 - gap) * 0.5)
+    for index, stat in ipairs(statItems) do
+        local statData = stat
+        local column = (index - 1) % 2
+        local rowIndex = math.floor((index - 1) / 2)
+        local card = vgui.Create("DPanel", profile)
+        card:SetPos(16 + column * (statWidth + gap), y + rowIndex * 61)
+        card:SetSize(statWidth, 54)
+        card.Paint = function(_, w, h)
+            draw.RoundedBox(7, 0, 0, w, h, Color(23, 31, 44, 235))
+            draw.SimpleText(statData.title, "HVM.Scoreboard.Section", 9, 13,
+                C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        end
+
+        local valueLabel = vgui.Create("DLabel", card)
+        valueLabel:SetPos(9, 21)
+        valueLabel:SetSize(statWidth - 18, 27)
+        valueLabel:SetFont("HVM.Scoreboard.StatValue")
+        valueLabel:SetTextColor(C.Text)
+        valueLabel:SetText(tostring(statData.value))
+        valueLabel:SetMouseInputEnabled(false)
+        profile[statData.key] = valueLabel
+    end
+
+    update_profile_values()
+end
+
+local function layout_sections()
+    if not IsValid(scoreboard.Roster) or not IsValid(scoreboard.HumansSection)
+        or not IsValid(scoreboard.MonstersSection) then return end
+
+    local roster = scoreboard.Roster
+    local w, h = roster:GetSize()
+    local headerHeight = tonumber(HVM.Config.UI.Scoreboard.TeamHeaderHeight) or 40
+    local gap = 8
+    local availableContent = math.max(0, h - headerHeight * 2 - gap)
+    local rowPitch = (tonumber(HVM.Config.UI.Scoreboard.RowHeight) or 48) + 4
+
+    local humans = scoreboard.HumansSection
+    local monsters = scoreboard.MonstersSection
+    local activeKey = get_local_team_key()
+    local active = activeKey == "Monsters" and monsters or humans
+    local inactive = activeKey == "Monsters" and humans or monsters
+
+    local activeDemand = active.Expanded and (active.PlayerCount * rowPitch) or 0
+    local inactiveDemand = inactive.Expanded and (inactive.PlayerCount * rowPitch) or 0
+    local totalDemand = activeDemand + inactiveDemand
+
+    local activeContent = activeDemand
+    local inactiveContent = inactiveDemand
+
+    -- When both rosters overflow the viewport, reserve the larger share for
+    -- the local player's team. If one side has fewer rows than its share,
+    -- redistribute the unused space to the side that still has hidden rows.
+    if totalDemand > availableContent and totalDemand > 0 then
+        local configuredShare = tonumber(HVM.Config.UI.Scoreboard.ActiveTeamSpaceShare) or 0.70
+        local activeShare = math.Clamp(configuredShare, 0.55, 0.85)
+
+        activeContent = math.min(activeDemand, availableContent * activeShare)
+        inactiveContent = math.min(inactiveDemand, availableContent * (1 - activeShare))
+
+        local remaining = math.max(0, availableContent - activeContent - inactiveContent)
+        local extraActive = math.min(remaining, math.max(0, activeDemand - activeContent))
+        activeContent = activeContent + extraActive
+        remaining = math.max(0, remaining - extraActive)
+
+        local extraInactive = math.min(remaining, math.max(0, inactiveDemand - inactiveContent))
+        inactiveContent = inactiveContent + extraInactive
+    end
+
+    local activeTarget = headerHeight + activeContent
+    local inactiveTarget = headerHeight + inactiveContent
+    local speed = math.min(1, FrameTime() * 14)
+
+    active.CurrentHeight = Lerp(speed, active.CurrentHeight or activeTarget, activeTarget)
+    inactive.CurrentHeight = Lerp(speed, inactive.CurrentHeight or inactiveTarget, inactiveTarget)
+    if math.abs(active.CurrentHeight - activeTarget) < 0.5 then active.CurrentHeight = activeTarget end
+    if math.abs(inactive.CurrentHeight - inactiveTarget) < 0.5 then inactive.CurrentHeight = inactiveTarget end
+
+    -- The team the local player belongs to is always the upper section.
+    active:SetPos(0, 0)
+    active:SetSize(w, math.max(headerHeight, active.CurrentHeight))
+    inactive:SetPos(0, active.CurrentHeight + gap)
+    inactive:SetSize(w, math.max(headerHeight, inactive.CurrentHeight))
+
+    for _, section in ipairs({ active, inactive }) do
+        local scroll = section.Scroll
+        if IsValid(scroll) then
+            scroll:SetPos(0, headerHeight)
+            scroll:SetSize(w, math.max(0, section:GetTall() - headerHeight))
+            scroll:SetVisible(section.Expanded and section.PlayerCount > 0
+                and section:GetTall() > headerHeight + 2)
+        end
+    end
+end
+
+local function rebuild_roster()
+    if not IsValid(scoreboard.Frame) then return end
+
+    scoreboard.Rows = {}
+    if IsValid(scoreboard.HumansSection) then scoreboard.HumansSection:Remove() end
+    if IsValid(scoreboard.MonstersSection) then scoreboard.MonstersSection:Remove() end
+
+    local humans = get_players_for_team(HVM.Constants.Team.HUMANS)
+    local monsters = get_players_for_team(HVM.Constants.Team.MONSTERS)
+    local roster = scoreboard.Roster
+    if not IsValid(roster) then return end
+
+    -- Create the active team first so its category is also first in the UI tree.
+    -- layout_sections positions it at the top and gives it the larger viewport share.
+    if get_local_team_key() == "Monsters" then
+        scoreboard.MonstersSection = create_team_section(
+            roster, "Monsters", get_team_config("Monsters"), monsters
+        )
+        scoreboard.HumansSection = create_team_section(
+            roster, "Humans", get_team_config("Humans"), humans
+        )
+    else
+        scoreboard.HumansSection = create_team_section(
+            roster, "Humans", get_team_config("Humans"), humans
+        )
+        scoreboard.MonstersSection = create_team_section(
+            roster, "Monsters", get_team_config("Monsters"), monsters
+        )
+    end
+
+    scoreboard.HumansSection.CurrentHeight = 40
+    scoreboard.MonstersSection.CurrentHeight = 40
+    scoreboard.Signature = make_signature(humans, monsters)
+
+    if not roster_contains(scoreboard.SelectedPlayer, humans, monsters) then
+        local localPlayer = LocalPlayer()
+        if roster_contains(localPlayer, humans, monsters) then
+            scoreboard.SelectedPlayer = localPlayer
+        else
+            scoreboard.SelectedPlayer = humans[1] or monsters[1]
+        end
+    end
+
+    scoreboard.BuildProfile(scoreboard.SelectedPlayer)
+    layout_sections()
+end
+
+function scoreboard.Open()
+    if IsValid(scoreboard.Frame) then return end
+    if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
+
+    local config = HVM.Config.UI.Scoreboard or {}
+    local width = math.min(tonumber(config.Width) or 1160, ScrW() - 40)
+    local height = math.min(tonumber(config.Height) or 720, ScrH() - 40)
+    width = math.max(720, width)
+    height = math.max(480, height)
+
+    local frame = vgui.Create("DPanel")
+    frame:SetSize(width, height)
+    frame:Center()
+    frame:SetMouseInputEnabled(true)
+    frame:SetKeyboardInputEnabled(false)
+    frame:MakePopup()
+    frame:SetKeyboardInputEnabled(false)
+    frame:SetZPos(32000)
+    frame.Paint = function(_, w, h)
+        draw.RoundedBox(14, 0, 0, w, h, Color(5, 8, 14, 250))
+        draw.RoundedBox(12, 2, 2, w - 4, h - 4, C.Background)
+        -- Thin, inset blue/red accents: no oversized stripe outside the frame.
+        draw.RoundedBoxEx(2, 14, 8, (w - 28) * 0.5, 2, C.Blue, true, false, false, false)
+        draw.RoundedBoxEx(2, 14 + (w - 28) * 0.5, 8, (w - 28) * 0.5, 2, C.Red, false, true, false, false)
+        draw.SimpleText(HVM.Config.General.Name or "Люди VS Монстры",
+            "HVM.Scoreboard.Title", 18, 30, C.Text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+    end
+
+    local contentX, contentY = 12, 54
+    local contentW, contentH = width - 24, height - 66
+    local gap = 12
+    local profileWidth = math.Clamp(tonumber(config.ProfileWidth) or 340, 300, 390)
+    local rosterWidth = contentW - profileWidth - gap
+
+    local roster = vgui.Create("DPanel", frame)
+    roster:SetPos(contentX, contentY)
+    roster:SetSize(rosterWidth, contentH)
+    roster:SetPaintBackground(false)
+
+    local profile = vgui.Create("DPanel", frame)
+    profile:SetPos(contentX + rosterWidth + gap, contentY)
+    profile:SetSize(profileWidth, contentH)
+    scoreboard.Profile = profile
+    scoreboard.Roster = roster
+
+    frame.Think = function()
+        if not IsValid(scoreboard.Frame) then return end
+        layout_sections()
+    end
+
+    scoreboard.Frame = frame
+    scoreboard.Signature = nil
+    gui.EnableScreenClicker(true)
+
+    scoreboard.BuildProfile(nil)
+    rebuild_roster()
+
+    timer.Create("HVM.Scoreboard.Refresh", math.max(0.25, tonumber(config.RefreshInterval) or 0.5), 0, function()
+        if not IsValid(scoreboard.Frame) then
+            timer.Remove("HVM.Scoreboard.Refresh")
+            return
+        end
+
+        local humans = get_players_for_team(HVM.Constants.Team.HUMANS)
+        local monsters = get_players_for_team(HVM.Constants.Team.MONSTERS)
+        local signature = make_signature(humans, monsters)
+
+        if signature ~= scoreboard.Signature then
+            rebuild_roster()
+        else
+            for _, row in ipairs(scoreboard.Rows) do
+                update_row_state(row)
+            end
+            update_profile_values()
+        end
+    end)
+end
+
+function scoreboard.Close()
+    timer.Remove("HVM.Scoreboard.Refresh")
+    if IsValid(scoreboard.Frame) then
+        scoreboard.Frame:Remove()
+    end
+    scoreboard.Frame = nil
+    scoreboard.Roster = nil
+    scoreboard.Profile = nil
+    scoreboard.HumansSection = nil
+    scoreboard.MonstersSection = nil
+    scoreboard.Rows = {}
+    scoreboard.Signature = nil
+    scoreboard.SelectedPlayer = nil
+    gui.EnableScreenClicker(false)
+end
+
+function GM:ScoreboardShow()
+    scoreboard.Open()
+    return true
+end
+
+function GM:ScoreboardHide()
+    scoreboard.Close()
+end

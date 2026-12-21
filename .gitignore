@@ -1,0 +1,37 @@
+# Only project sources and deployment files belong in this repository.
+/*
+!/.gitignore
+!/README.md
+!/start.bat
+!/addons/
+!/lua/
+!/gamemodes/
+!/cfg/
+/cfg/*
+!/cfg/*.example
+!/cfg/autoexec.cfg
+!/cfg/game.cfg
+!/cfg/mapcycle.txt
+
+# Runtime files, packaged downloads, backups, and local credentials.
+**/cache/
+**/logs/
+**/data/
+*.log
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.gma
+*.vpk
+*.rar
+*.zip
+*.7z
+*.bak
+*.tmp
+.env
+.env.*
+*.pem
+*.key
+Thumbs.db
+.DS_Store

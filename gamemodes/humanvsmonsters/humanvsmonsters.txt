@@ -1,0 +1,7 @@
+"humanvsmonsters"
+{
+    "base"          "base"
+    "title"         "Люди VS Монстры"
+    "category"      "pvp"
+    "menusystem"    "1"
+}
