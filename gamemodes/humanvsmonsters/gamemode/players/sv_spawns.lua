@@ -47,14 +47,8 @@ end
 function HVM.Spawns.ApplyTeamSpawn(ply)
     if not IsValid(ply) or not ply:IsPlayer() then return false end
 
-    local teamConfig
-    if ply:Team() == HVM.Config.Teams.Humans.ID then
-        teamConfig = HVM.Config.Teams.Humans
-    elseif ply:Team() == HVM.Config.Teams.Monsters.ID then
-        teamConfig = HVM.Config.Teams.Monsters
-    else
-        return false
-    end
+    local teamConfig = HVM.Teams.GetConfig(ply:Team())
+    if not teamConfig then return false end
 
     local points = HVM.Spawns.GetConfiguredPoints(teamConfig.Key)
 
@@ -83,7 +77,7 @@ function HVM.Spawns.ApplyTeamSpawn(ply)
         ply:SetEyeAngles(point.Ang)
     end
 
-    hook.Run("HVM.PlayerSpawnedAtTeamPoint", ply, teamConfig.Key, point)
+    HVM.Events.Emit("PlayerSpawnedAtTeamPoint", ply, teamConfig.Key, point)
     return true
 end
 
@@ -123,4 +117,48 @@ function HVM.Spawns.GetTeamPickerCamera()
         Custom = false,
         Anchor = HVM.Spawns.GetCameraAnchor()
     }
+end
+
+function GM:SetupPlayerVisibility(ply, viewEntity)
+    local baseSetupPlayerVisibility = self.BaseClass.SetupPlayerVisibility
+    if isfunction(baseSetupPlayerVisibility) then
+        baseSetupPlayerVisibility(self, ply, viewEntity)
+    end
+
+    if not IsValid(ply) or ply.HVM_TeamPickerOpen ~= true then return end
+
+    local camera = HVM.Spawns.GetTeamPickerCamera()
+    if camera.Custom then
+        AddOriginToPVS(camera.Position)
+        AddOriginToPVS(camera.LookAt)
+        if camera.Orbit then
+            local offset = camera.Position - camera.LookAt
+            for i = 0, 7 do
+                local angle = math.pi * 2 * (i / 8)
+                local rotated = Vector(
+                    offset.x * math.cos(angle) - offset.y * math.sin(angle),
+                    offset.x * math.sin(angle) + offset.y * math.cos(angle),
+                    offset.z
+                )
+                AddOriginToPVS(camera.LookAt + rotated)
+            end
+        end
+        return
+    end
+
+    local anchor = camera.Anchor
+    AddOriginToPVS(anchor)
+
+    local cameraConfig = HVM.Config.UI.TeamPicker.Camera or {}
+    local radius = tonumber(cameraConfig.Radius) or 420
+    local height = tonumber(cameraConfig.Height) or 190
+
+    for i = 0, 7 do
+        local angle = math.pi * 2 * (i / 8)
+        AddOriginToPVS(anchor + Vector(
+            math.cos(angle) * radius,
+            math.sin(angle) * radius,
+            height
+        ))
+    end
 end

@@ -1,6 +1,6 @@
 "humanvsmonsters"
 {
-    "base"          "base"
+    "base"          "sandbox"
     "title"         "Люди VS Монстры"
     "category"      "pvp"
     "menusystem"    "1"

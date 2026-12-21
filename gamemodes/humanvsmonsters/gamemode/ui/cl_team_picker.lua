@@ -5,15 +5,7 @@ if not CLIENT then return end
 HVM = HVM or {}
 HVM.TeamPicker = HVM.TeamPicker or {}
 
-local NET_OPEN = "HVM.TeamPicker.Open"
-local NET_UPDATE = "HVM.TeamPicker.Update"
-local NET_CHOOSE = "HVM.TeamPicker.Choose"
-local NET_REJECTED = "HVM.TeamPicker.Rejected"
-local NET_CHOSEN = "HVM.TeamPicker.Chosen"
-local NET_OPEN_REQUEST = "HVM.TeamPicker.OpenRequest"
-local NET_CLOSE_REQUEST = "HVM.TeamPicker.CloseRequest"
-local NET_CLOSED = "HVM.TeamPicker.Closed"
-
+local messages = HVM.Teams.Messages
 local picker = HVM.TeamPicker
 
 local function play_ui_sound(key)
@@ -85,7 +77,7 @@ end
 
 local function send_close_request()
     if not picker.CanClose then return end
-    net.Start(NET_CLOSE_REQUEST)
+    net.Start(messages.CLOSE_REQUEST)
     net.SendToServer()
 end
 
@@ -105,7 +97,7 @@ end
 
 local function request_team(teamID, teamKey)
     print("[HVM] Team picker click registered: " .. tostring(teamKey))
-    net.Start(NET_CHOOSE)
+    net.Start(messages.CHOOSE)
     net.WriteUInt(teamID, 8)
     net.SendToServer()
 end
@@ -438,7 +430,7 @@ concommand.Add("hvm_team", function()
         return
     end
 
-    net.Start(NET_OPEN_REQUEST)
+    net.Start(messages.OPEN_REQUEST)
     net.SendToServer()
 end)
 
@@ -448,7 +440,7 @@ hook.Add("PlayerButtonDown", "HVM.TeamPicker.OpenWithM", function(ply, button)
     return true
 end)
 
-net.Receive(NET_OPEN, function()
+net.Receive(messages.OPEN, function()
     picker.CanClose = net.ReadBool()
     local hasCustomCamera = net.ReadBool()
 
@@ -466,35 +458,29 @@ net.Receive(NET_OPEN, function()
         picker.CameraMode = "orbit"
     end
 
-    picker.MonsterLimit = net.ReadUInt(8)
-    picker.MonsterOccupied = net.ReadUInt(8)
-    picker.CanJoinMonsters = net.ReadBool()
+    HVM.Teams.ReadPickerState(picker)
     picker.StatusText = ""
     create_frame()
 end)
 
-net.Receive(NET_UPDATE, function()
-    picker.MonsterLimit = net.ReadUInt(8)
-    picker.MonsterOccupied = net.ReadUInt(8)
-    picker.CanJoinMonsters = net.ReadBool()
+net.Receive(messages.UPDATE, function()
+    HVM.Teams.ReadPickerState(picker)
     apply_picker_state()
 end)
 
-net.Receive(NET_REJECTED, function()
+net.Receive(messages.REJECTED, function()
     picker.StatusText = net.ReadString()
-    picker.MonsterLimit = net.ReadUInt(8)
-    picker.MonsterOccupied = net.ReadUInt(8)
-    picker.CanJoinMonsters = net.ReadBool()
+    HVM.Teams.ReadPickerState(picker)
     apply_picker_state()
 end)
 
-net.Receive(NET_CHOSEN, function()
+net.Receive(messages.CHOSEN, function()
     picker.StatusText = ""
     picker.CanClose = false
     remove_frame()
 end)
 
-net.Receive(NET_CLOSED, function()
+net.Receive(messages.CLOSED, function()
     picker.StatusText = ""
     picker.CanClose = false
     remove_frame()

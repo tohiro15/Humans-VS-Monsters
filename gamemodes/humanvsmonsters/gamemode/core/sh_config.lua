@@ -105,6 +105,16 @@ HVM.Config.UI = {
         TipWidth = 13,
         BottomOffset = 34,
         ArmorMax = 100,
+        -- Durations in seconds, peak displacement in pixels at 1080p.
+        Motion = {
+            FillTime = 0.13,
+            TrailDelay = 0.18,
+            TrailTime = 0.38,
+            ShakeTime = 0.23,
+            ShakePixels = 5
+        },
+        HealthTrailColor = Color(255, 183, 162, 225),
+        ArmorTrailColor = Color(167, 229, 255, 225),
         HealthColor = Color(235, 78, 82, 245),
         ArmorColor = Color(73, 166, 235, 245),
         HealthTrackColor = Color(235, 78, 82, 62),

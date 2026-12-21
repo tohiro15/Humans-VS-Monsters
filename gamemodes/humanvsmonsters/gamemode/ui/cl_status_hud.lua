@@ -44,34 +44,31 @@ local function make_angular_points(x, y, width, height, tip)
     }
 end
 
-local function draw_angular_bar(x, y, width, height, tip, value, maxValue, accent, track)
-    width = math.max(1, math.floor(width))
-    height = math.max(2, math.floor(height))
-    tip = math.Clamp(math.floor(tip), 1, math.floor(width * 0.25))
+local healthBar, armorBar = {}, {}
 
-    local fraction = math.Clamp(
-        (tonumber(value) or 0) / math.max(1, tonumber(maxValue) or 1),
-        0,
-        1
-    )
+local function draw_meter(bar, label, value, maximum, x, y, width, barY, height, tip,
+                          accent, track, trail, config, scale, now)
+    local dx, dy = HVM.Client.UpdateBar(bar, value, maximum, now, config.Motion)
+    x = x + math.Round(dx * scale)
+    local offset = math.Round(dy * scale)
+    barY = barY + offset
+    local textY = y + offset + math.floor(8 * scale)
+    local inset = math.floor(5 * scale)
+    local outline = Color(0, 0, 0, 150)
+    draw.SimpleTextOutlined(label, "HVM.StatusHUD.Label", x + inset, textY,
+        config.LabelColor, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER, 1, outline)
+    draw.SimpleTextOutlined(tostring(value), "HVM.StatusHUD.Value", x + width - inset, textY,
+        accent, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER, 1, outline)
 
-    draw_poly(make_angular_points(x, y, width, height, tip), track)
-
-    local filledWidth = math.floor(width * fraction)
-    if filledWidth < 2 then return end
-
-    local fillTip = math.min(tip, filledWidth * 0.35)
-    local rightStart = math.max(fillTip, filledWidth - fillTip)
-    local fillPoints = {
-        { x = x, y = y + height * 0.5 },
-        { x = x + fillTip, y = y },
-        { x = x + rightStart, y = y },
-        { x = x + filledWidth, y = y + height * 0.5 },
-        { x = x + rightStart, y = y + height },
-        { x = x + fillTip, y = y + height }
-    }
-
-    draw_poly(fillPoints, accent)
+    draw_poly(make_angular_points(x, barY, width, height, tip), track)
+    local fillWidth = math.floor(width * bar.fill)
+    local trailWidth = math.floor(width * bar.trail)
+    if trailWidth > fillWidth then
+        draw_poly(make_angular_points(x, barY, trailWidth, height, math.min(tip, trailWidth * 0.35)), trail)
+    end
+    if fillWidth > 0 then
+        draw_poly(make_angular_points(x, barY, fillWidth, height, math.min(tip, fillWidth * 0.35)), accent)
+    end
 end
 
 -- Hide the stock health and armor widgets only in this gamemode.
@@ -83,11 +80,12 @@ end)
 
 hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
     local config = get_config()
-    if not config or config.Enabled == false then return end
-    if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
-
     local ply = LocalPlayer()
-    if not IsValid(ply) or not ply:Alive() then return end
+    if not config or config.Enabled == false or not IsValid(ply) or not ply:Alive()
+        or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then
+        healthBar.maximum, armorBar.maximum = nil, nil
+        return
+    end
 
     local scale = math.Clamp(ScrH() / 1080, 0.78, 1.25)
     local width = math.floor((tonumber(config.Width) or 460) * scale)
@@ -107,47 +105,9 @@ hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
     local armor = math.max(0, tonumber(ply:Armor()) or 0)
     local maxArmor = math.max(1, tonumber(config.ArmorMax) or 100)
 
-    local healthColor = config.HealthColor or Color(235, 78, 82, 245)
-    local armorColor = config.ArmorColor or Color(73, 166, 235, 245)
-    local healthTrack = config.HealthTrackColor or Color(235, 78, 82, 62)
-    local armorTrack = config.ArmorTrackColor or Color(73, 166, 235, 62)
-    local labelColor = config.LabelColor or Color(225, 232, 241, 240)
-
-    local healthX = x
-    local armorX = x + halfWidth + centerGap
-
-    draw.SimpleTextOutlined(
-        "ЗДОРОВЬЕ", "HVM.StatusHUD.Label",
-        healthX + math.floor(5 * scale), y + math.floor(8 * scale),
-        labelColor, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER,
-        1, Color(0, 0, 0, 150)
-    )
-    draw.SimpleTextOutlined(
-        tostring(health), "HVM.StatusHUD.Value",
-        healthX + halfWidth - math.floor(5 * scale), y + math.floor(8 * scale),
-        healthColor, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER,
-        1, Color(0, 0, 0, 150)
-    )
-
-    draw.SimpleTextOutlined(
-        "БРОНЯ", "HVM.StatusHUD.Label",
-        armorX + math.floor(5 * scale), y + math.floor(8 * scale),
-        labelColor, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER,
-        1, Color(0, 0, 0, 150)
-    )
-    draw.SimpleTextOutlined(
-        tostring(armor), "HVM.StatusHUD.Value",
-        armorX + halfWidth - math.floor(5 * scale), y + math.floor(8 * scale),
-        armorColor, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER,
-        1, Color(0, 0, 0, 150)
-    )
-
-    draw_angular_bar(
-        healthX, barY, halfWidth, barHeight, tip,
-        health, maxHealth, healthColor, healthTrack
-    )
-    draw_angular_bar(
-        armorX, barY, halfWidth, barHeight, tip,
-        armor, maxArmor, armorColor, armorTrack
-    )
+    local now = RealTime()
+    draw_meter(healthBar, "ЗДОРОВЬЕ", health, maxHealth, x, y, halfWidth, barY, barHeight, tip,
+        config.HealthColor, config.HealthTrackColor, config.HealthTrailColor, config, scale, now)
+    draw_meter(armorBar, "БРОНЯ", armor, maxArmor, x + halfWidth + centerGap, y, halfWidth, barY, barHeight, tip,
+        config.ArmorColor, config.ArmorTrackColor, config.ArmorTrailColor, config, scale, now)
 end)
