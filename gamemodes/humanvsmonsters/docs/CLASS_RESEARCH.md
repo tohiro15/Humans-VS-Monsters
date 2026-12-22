@@ -3,7 +3,7 @@
 ## Проверенные исходники
 
 - [Zombie Survival, sh_zombieclasses.lua](https://github.com/JetBoom/zombiesurvival/blob/master/gamemodes/zombiesurvival/gamemode/sh_zombieclasses.lua) в `RegisterZombieClasses` получает список через `file.Find`, сортирует имена и подключает определения. `ReorderZombieClasses` отдельно упорядочивает реестр. В HVM сортировка файлов даёт воспроизводимую регистрацию, а список для меню сортируется при первом чтении после добавлений. При равном `Order` порядок задаёт постоянный ID. Поздний `Register` снова помечает список для сортировки.
-- [Murder, init.lua](https://github.com/MechanicalMind/murder/blob/master/gamemodes/murder/gamemode/init.lua) обходит Lua-папки на сервере и выбирает файлы для `AddCSLuaFile`, сохраняя явный порядок загрузки систем режима. В HVM автоматический поиск ограничен файлами классов в папках из `config/categories.lua`. Порядок модулей по-прежнему задаёт `shared.lua`, наследование Sandbox сохранено.
+- [Murder, init.lua](https://github.com/MechanicalMind/murder/blob/master/gamemodes/murder/gamemode/init.lua) обходит Lua-папки на сервере и выбирает файлы для `AddCSLuaFile`, сохраняя явный порядок загрузки систем режима. В HVM автоматический поиск ограничен файлами классов в папках, заданных Key сторон в `config/gameplay/teams.lua`. Порядок модулей по-прежнему задаёт `shared.lua`, наследование Sandbox сохранено.
 
 ## Доставка на dedicated-сервере
 

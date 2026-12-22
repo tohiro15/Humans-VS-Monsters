@@ -7,11 +7,14 @@ from lupa.lua51 import LuaRuntime
 
 ROOT = Path(__file__).resolve().parents[1] / "gamemode"
 lua = LuaRuntime(unpack_returned_tuples=True)
+lua.globals().py_utf8_len = len
+lua.globals().py_utf8_sub = lambda text, start, end: text[int(start)-1:int(end)]
 lua.execute(r'''
 CLIENT=true
 function noop() end
 function Color(r,g,b,a) return {r=r,g=g,b=b,a=a or 255} end
 color_white=Color(255,255,255)
+utf8={len=function(s) return py_utf8_len(s) end,sub=function(s,a,b) return py_utf8_sub(s,a,b) end}
 function IsValid(x) return type(x)=='table' and not x.invalid end
 function isstring(x) return type(x)=='string' end
 local vm={}
@@ -24,12 +27,15 @@ function RealTime() return now end
 CurTime=RealTime
 function FrameTime() return 1/60 end
 function Lerp(t,a,b) return a+(b-a)*t end
-function ScrW() return 1280 end
-function ScrH() return 720 end
+function ScrW() return screenW or 1280 end
+function ScrH() return screenH or 720 end
 TOP=1 BOTTOM=2 FILL=3 NODOCK=0
 TEXT_ALIGN_CENTER=1 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_RIGHT=2 BOX_FRONT=0
 KEY_M=50 KEY_ESCAPE=70
-surface={CreateFont=noop,PlaySound=noop,SetFont=noop,GetTextSize=function(s) return #s*7 end}
+local fontSizes,currentFont={},16
+surface={CreateFont=function(name,data) fontSizes[name]=data.size end,PlaySound=noop,
+ SetFont=function(name) currentFont=fontSizes[name] or 16 end,
+ GetTextSize=function(s) return py_utf8_len(s)*currentFont*0.52,currentFont+4 end}
 gui={EnableScreenClicker=noop}
 draw={}
 hook={Add=noop,Remove=noop}
@@ -69,6 +75,9 @@ local side={ID=1,Name='Humans',Model='models/player/kleiner.mdl',Color=Color(80,
 local classes={}
 for i=1,4 do classes[i]={ID='class'..i,Name='Class '..i,Description='Description '..i,
  Model='models/player/kleiner.mdl',Abilities={}} end
+classes[2].Name='Существо с просёлочной дороги'
+classes[4].Abilities={{ID='strike',Name='Удар',Description='Ближняя атака.',Options={
+ {ID='strike',Name='Удар'},{ID='heavy',Name='Тяжёлый удар'},{ID='locked',Name='Закрыто',Locked=true}}}}
 HVM={Config={UI={Sounds={},TeamPicker={},Theme={Text=color_white,Muted=color_white},Fonts={}}},
  UI={},Constants={Team={MONSTERS=2}},Teams={Messages={OPEN='open',UPDATE='update',
  REJECTED='reject',CHOSEN='chosen',CLOSED='closed'},List=function() return {side} end,
@@ -100,6 +109,15 @@ local first,second,third=find('HVMClassID','class1'),find('HVMClassID','class2')
 local left,right=find('HVMDirection',-1),find('HVMDirection',1)
 assert(not left.visible and right.visible)
 assert(first.HVMLayout.open==1 and second.HVMLayout.open==0)
+assert(first.HVMTitleFont=='HVM.UI.CardTitle.19' and second.HVMTitleFont=='HVM.UI.CardTitle.23')
+assert(second.HVMTitleHeight>27) -- long side title reserves multiple lines
+local name=find('HVMClassTitle',true)
+for _,p in ipairs(controls) do
+ if p.parent==second and rawget(p,'HVMClassTitle') then name=p end
+end
+assert(name.y>=second.HVMArtHeight+12 and name.y+name.h<=second.h)
+surface.SetFont(second.HVMTitleFont)
+for line in name.text:gmatch('[^\n]+') do assert(surface.GetTextSize(line)<=second.HVMTitleWidth) end
 local x1,x2=first.x,second.x
 right:DoClick()
 tick(0.15)
@@ -109,6 +127,7 @@ assert(second.HVMLayout.open>0 and second.HVMLayout.open<1)
 tick(0.16)
 assert(find('HVMClassID','class1')==first and find('HVMClassID','class2')==second)
 assert(first.HVMLayout.open==0 and second.HVMLayout.open==1)
+assert(first.HVMTitleFont=='HVM.UI.CardTitle.23' and second.HVMTitleFont=='HVM.UI.CardTitle.19')
 assert(left.visible and right.visible)
 -- Previous moves the actual existing panels right, without rebuilding them.
 x1,x2=first.x,second.x
@@ -138,6 +157,46 @@ find('HVMClassID','class4'):DoClick()
 assert(HVM.TeamPicker.Stage=='details')
 assert(find('HVMAbilityDescription',true))
 assert(find('HVMDeploy',true) and find('HVMBack',true))
+-- Real configured alternatives are visible and update the submitted selection.
+find('HVMAbilityOption','heavy'):DoClick()
+assert(HVM.TeamPicker.SelectedAbilities[1]=='heavy')
+find('HVMAbilityOption','locked'):DoClick()
+assert(HVM.TeamPicker.SelectedAbilities[1]=='heavy')
+
+screenW,screenH=640,480
+net.receivers.open()
+find('HVMSideID',1):DoClick()
+local narrow=find('HVMClassID','class2')
+for _,p in ipairs(controls) do
+ if p.parent==narrow and rawget(p,'HVMClassTitle') then
+  assert(p.y>=narrow.HVMArtHeight+12 and p.y+p.h<=narrow.h)
+ end
+end
+-- Geometric stencil has cut-out corners, unlike textured RoundedBox masks.
+local polygon
+draw.NoTexture=function() noTexture=true end
+draw.RoundedBox=function() error('textured mask must not be used') end
+surface.SetDrawColor=noop
+surface.DrawPoly=function(points) assert(noTexture);polygon=points end
+STENCIL_ALWAYS=1 STENCIL_EQUAL=2 STENCIL_REPLACE=3 STENCIL_KEEP=4
+render={ClearStencil=noop,SetStencilEnable=function(v) stencilEnabled=v end,
+ SetStencilWriteMask=noop,SetStencilTestMask=noop,SetStencilReferenceValue=noop,
+ SetStencilCompareFunction=function(v) compare=v end,SetStencilPassOperation=noop,
+ SetStencilFailOperation=noop,SetStencilZFailOperation=noop,
+ OverrideColorWriteEnable=function(v) colorOverride=v end}
+HVM.UI.RoundedImage(10,0,0,100,80,function()
+ assert(stencilEnabled and compare==STENCIL_EQUAL and not colorOverride)
+end)
+assert(not stencilEnabled and #polygon==36)
+local function inside(x,y)
+ for i,a in ipairs(polygon) do
+  local b=polygon[i%#polygon+1]
+  if (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x)<-0.0001 then return false end
+ end
+ return true
+end
+assert(inside(50,40) and inside(50,1))
+assert(not inside(1,1) and not inside(99,1) and not inside(99,79) and not inside(1,79))
 ''')
-print("PASS: Lua 5.1 stable bounded carousel, both motion directions, model retry and details markers")
+print("PASS: Lua 5.1 bounded carousel, wrapped animated titles, model retry, ability options and geometric stencil")
 

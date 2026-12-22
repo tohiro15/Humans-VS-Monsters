@@ -320,9 +320,11 @@ local function create_frame()
         local art = vgui.Create("DPanel", shell)
         art:SetSize(visualW, h)
         art.Paint = function(_, aw, ah)
-            image(material,0,0,aw,ah,105)
-            surface.SetDrawColor(12,21,30,110)
-            surface.DrawRect(0,0,aw,ah)
+            HVM.UI.RoundedImage(8,0,0,aw,ah,function()
+                image(material,0,0,aw,ah,105)
+                surface.SetDrawColor(12,21,30,110)
+                surface.DrawRect(0,0,aw,ah)
+            end)
         end
         local modelMaterial = material
         if class.EntityClass or side.ID == HVM.Constants.Team.MONSTERS then modelMaterial = nil end
@@ -374,31 +376,52 @@ local function create_frame()
         local options = vgui.Create("DPanel", scroll)
         options:Dock(TOP)
         options.HVMAbilityDescription = true
-        options.Paint = function(_,ow,oh) draw.RoundedBox(6,0,0,ow,oh,theme.Surface) end
+        options.Paint = function(_,ow)
+            surface.SetDrawColor(accent.r,accent.g,accent.b,90)
+            surface.DrawRect(0,0,ow,1)
+        end
         options:SetTall(0)
         local slotButtons = {}
         local function open_options(ability, slot)
             options:Clear()
             local choices = ability and ability.Options or {}
             picker.OpenAbilitySlot = slot
-            options:SetTall(100 + math.max(1,#choices)*68)
-            options:DockMargin(0,8,0,8)
-            options:DockPadding(12,10,12,10)
-            label(options, ability and ability.Name or "НЕДОСТУПНЫЙ СЛОТ", "Small", theme.Muted, 32)
-            label(options, ability and ability.Description or "Этот слот ещё не реализован.", "Small", theme.Muted, 44)
+            options:DockMargin(0,12,0,12)
+            options:DockPadding(0,12,0,0)
+            local heading = vgui.Create("DPanel",options)
+            heading:Dock(TOP)
+            heading:SetTall(42)
+            heading.Paint = function(_,ow)
+                HVM.UI.DrawAbilityIcon(ability and (ability.Locked and "locked" or ability.ID) or "locked",
+                    0,3,30,accent)
+                draw.SimpleText(HVM.UI.FitText(ability and ability.Name or "Слот недоступен",
+                    "HVM.UI.Heading",ow-44),"HVM.UI.Heading",44,5,theme.Text)
+            end
+            local textWidth = math.max(64,right:GetWide()-24)
+            local description = ability and ability.Description or "Этот слот ещё не реализован."
+            local _, descriptionHeight = HVM.UI.WrapText(description or "","HVM.UI.Body",textWidth)
+            descriptionHeight = math.max(28,descriptionHeight+12)
+            label(options,description or "","Body",theme.Muted,descriptionHeight)
+            local panelHeight = 12+42+descriptionHeight
             if #choices <= 1 then
                 local only = choices[1]
-                local locked = ability and ability.Locked or (only and only.Locked)
+                local locked = not ability or ability.Locked or (only and only.Locked)
                 local extraDescription = only and only.Description and only.Description~=(ability and ability.Description)
-                options:SetTall(100+(extraDescription and 40 or 0)+(locked and 40 or 0))
                 if extraDescription then
-                    label(options,only.Description,"Small",theme.Muted,40)
+                    local _, extraHeight = HVM.UI.WrapText(only.Description,"HVM.UI.Body",textWidth)
+                    extraHeight=extraHeight+12
+                    label(options,only.Description,"Body",theme.Muted,extraHeight)
+                    panelHeight=panelHeight+extraHeight
                 end
-                if locked then
-                    label(options,"Способность пока недоступна.","Small",theme.Muted,40)
-                end
+                local statusText = locked and "Способность пока недоступна."
+                    or "Варианты замены для этого слота не настроены."
+                local _, statusHeight = HVM.UI.WrapText(statusText,"HVM.UI.Small",textWidth)
+                label(options,statusText,"Small",locked and theme.Muted or accent,statusHeight+12)
+                options:SetTall(panelHeight+statusHeight+12)
                 return
             end
+            label(options,"ВАРИАНТЫ ПРИЁМА","Small",accent,28)
+            options:SetTall(panelHeight+28+#choices*68)
             for _, option in ipairs(choices) do
                 local locked = ability.Locked or option.Locked
                 local row = action(options, "", function()
@@ -407,6 +430,7 @@ local function create_frame()
                     slotButtons[slot].HVMChoice = option.Name
                     play_sound("TeamPickerSelect")
                 end)
+                row.HVMAbilityOption = option.ID
                 row:Dock(TOP)
                 row:SetTall(62)
                 row:DockMargin(0,0,0,6)
@@ -497,6 +521,11 @@ local function create_frame()
             local central = offset==0
             local cw = centerW*(central and 1 or ratio)
             local ch = centerH*(central and 1 or 0.66)
+            if not central then
+                local _, titleH = HVM.UI.WrapText(classes[index].Name,HVM.UI.CardTitleFont(0),cw-28)
+                -- Narrow windows need extra room for a multi-line side title.
+                ch=math.max(ch,math.min(centerH,titleH+72))
+            end
             return {x=ScrW()/2-cw/2+offset*(centerW/2+centerW*ratio/2+gap),
                 y=124+(centerH-ch)/2,w=cw,h=ch,open=central and 1 or 0}
         end
@@ -531,6 +560,9 @@ local function create_frame()
             local model = portrait(card,side,class,material)
             local name = label(card,class.Name,"Body",theme.Text,32)
             name:Dock(NODOCK)
+            name:SetWrap(false)
+            name:SetContentAlignment(7)
+            name.HVMClassTitle = true
             -- This viewport owns the description and CTA. Moving its child upward
             -- clips the old description beneath the image, without a ghost layer.
             local reveal = vgui.Create("DPanel",card)
@@ -544,10 +576,11 @@ local function create_frame()
             local cta = label(body,class_available(class) and "О КЛАССЕ  →" or "НЕДОСТУПНО  ×","Small",accent,24)
             cta:Dock(NODOCK)
             card.Paint = function(self,aw,ah)
-                draw.RoundedBox(10,0,0,aw,ah,self.HVMLayout.open>0.5 and accent or theme.Border)
-                draw.RoundedBox(9,1,1,aw-2,ah-2,theme.Surface)
-                HVM.UI.RoundedImage(9,1,1,aw-2,ah*(0.80-0.18*self.HVMLayout.open),function()
-                    image(material,1,1,aw-2,ah*(0.80-0.18*self.HVMLayout.open),85+30*self.HVMLayout.open)
+                local border = self.HVMLayout.open>0.5 and accent or theme.Border
+                draw.RoundedBox(10,0,0,aw,ah,Color(border.r,border.g,border.b,65))
+                draw.RoundedBox(9,1,1,aw-2,ah-2,Color(theme.Surface.r,theme.Surface.g,theme.Surface.b,115))
+                HVM.UI.RoundedImage(9,1,1,aw-2,self.HVMArtHeight-1,function()
+                    image(material,1,1,aw-2,self.HVMArtHeight-1,85+30*self.HVMLayout.open)
                 end)
             end
             card.Think = function(self)
@@ -561,17 +594,26 @@ local function create_frame()
                 self:SetSize(layout.w,layout.h)
                 self:SetZPos(index==cursor and 5 or 1)
                 if t>=1 then self:SetVisible(math.abs(index-cursor)<=1) end
+                local font = HVM.UI.CardTitleFont(layout.open)
+                local titleWidth = math.floor(layout.w-28)
+                if self.HVMTitleFont~=font or self.HVMTitleWidth~=titleWidth then
+                    local text, height = HVM.UI.WrapText(class.Name,font,titleWidth)
+                    self.HVMTitleFont,self.HVMTitleWidth,self.HVMTitleHeight = font,titleWidth,height
+                    name:SetFont(font)
+                    name:SetText(text)
+                end
+                local full = math.max(60,math.min(100,centerH*0.23))
+                local visible = full*layout.open
+                local titleH = self.HVMTitleHeight
+                local artH = math.max(40,layout.h-titleH-32-visible)
+                self.HVMArtHeight = artH
                 if IsValid(model) then
                     model:SetPos(10,8)
-                    model:SetSize(layout.w-20,layout.h*(0.76-0.17*layout.open)-8)
+                    model:SetSize(layout.w-20,artH-12)
                 end
-                local artH = layout.h*(0.78-0.17*layout.open)
-                name:SetPos(14,artH)
-                name:SetSize(layout.w-28,32)
-                name:SetFont(layout.open>0.5 and "HVM.UI.Heading" or "HVM.UI.Body")
-                local full = math.max(28,centerH*0.39-38)
-                local visible = full*layout.open
-                reveal:SetPos(14,artH+34)
+                name:SetPos(14,artH+12)
+                name:SetSize(layout.w-28,titleH)
+                reveal:SetPos(14,artH+12+titleH+8)
                 reveal:SetSize(layout.w-28,visible)
                 body:SetPos(0,visible-full)
                 body:SetSize(layout.w-28,full)

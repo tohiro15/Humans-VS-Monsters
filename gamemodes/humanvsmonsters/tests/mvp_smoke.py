@@ -6,6 +6,8 @@ from lupa.lua51 import LuaRuntime
 ROOT = Path(__file__).resolve().parents[1] / "gamemode"
 lua = LuaRuntime(unpack_returned_tuples=True)
 g = lua.globals()
+g.py_utf8_len = len
+g.py_utf8_sub = lambda text, start, end: text[int(start)-1:int(end)]
 db = sqlite3.connect(":memory:", isolation_level=None)
 last_error = ""
 def query(statement):
@@ -47,6 +49,7 @@ def find_lua(pattern, mount):
 g.file = lua.table(Find=find_lua,Exists=lambda path,mount: (ROOT/resolve_lua(path)).is_file())
 lua.execute("""
 SERVER=true CLIENT=false TEAM_UNASSIGNED=0 TEAM_SPECTATOR=1002
+utf8={len=function(s) return py_utf8_len(s) end,sub=function(s,a,b) return py_utf8_sub(s,a,b) end}
 now=0
 function noop() end
 function isstring(x) return type(x)=='string' end
@@ -118,7 +121,12 @@ function sam.permissions.exists(name) return permissions[name]==true end
 lua.execute((ROOT.parents[2] / "addons/[admin-system] sam/lua/sam/modules/hvm_spawnmenu.lua").read_text("utf-8-sig"))
 include("init.lua")
 assert not any("cl_" in p for p in loaded)
+assert not any(p.endswith("categories.lua") for p in loaded | sent)
 lua.execute("""
+for _,side in ipairs(HVM.Teams.List()) do
+ local category=HVM.Classes.Categories[side.Key]
+ assert(category and category.Team==side.ID and category.Name==side.Name)
+end
 local write=net.WriteString
 net.WriteString=function(value) manifest=value end
 HVM.Classes.WriteManifest()
@@ -244,7 +252,8 @@ SERVER=false CLIENT=true
 hooks={} -- client realm has no server hooks or server-only storage settings
 TOP=1 BOTTOM=2 LEFT=3 FILL=4 NODOCK=0 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_CENTER=1
 KEY_M=1 KEY_ESCAPE=2
-surface={CreateFont=noop,PlaySound=noop,SetDrawColor=noop,DrawRect=noop,DrawOutlinedRect=noop}
+surface={CreateFont=noop,PlaySound=noop,SetDrawColor=noop,DrawRect=noop,DrawOutlinedRect=noop,
+ SetFont=noop,GetTextSize=function(text) return py_utf8_len(text)*8,16 end}
 draw={RoundedBox=noop,SimpleText=noop}
 gui={EnableScreenClicker=noop}
 function Material() return {IsError=function() return true end} end

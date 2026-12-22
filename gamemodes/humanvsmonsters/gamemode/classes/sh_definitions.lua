@@ -9,7 +9,12 @@ local function read(path)
     return result
 end
 
-classes.Categories = read(root .. "categories.lua")
+-- A side's Key is also its class folder. Keep one editable source of truth.
+classes.Categories = {}
+for _, side in ipairs(HVM.Teams.List()) do
+    assert(side.Key:match("^[%w_]+$"), "HVM: team Key must be a class folder: " .. side.Key)
+    classes.Categories[side.Key] = { Name = side.Name, Team = side.ID }
+end
 local function register(path)
     local folder = path:match("^([%w_]+)/[%w_%-]+%.lua$")
     local category = classes.Categories[folder]
