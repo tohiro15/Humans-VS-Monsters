@@ -62,7 +62,8 @@ function HVM.Teams.ChooseBotTeam()
 end
 
 function HVM.Teams.CanJoin(ply, teamID)
-    if not HVM.Teams.IsPlayableTeam(teamID) then
+    local config = HVM.Teams.GetConfig(teamID)
+    if not config or config.Joinable == false then
         return false, "Неизвестная команда."
     end
 

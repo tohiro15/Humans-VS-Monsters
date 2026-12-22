@@ -5,6 +5,7 @@ DeriveGamemode("sandbox")
 HVM = HVM or {}
 HVM.Name = "HumanVsMonsters"
 HVM.Version = "0.1.0"
+HVM.LuaRoot = "humanvsmonsters/gamemode/"
 
 GM.Name = "Люди VS Монстры"
 GM.Author = "HumanVsMonsters Team"
@@ -18,36 +19,58 @@ if CLIENT then HVM.Client = HVM.Client or {} end
 
 -- Ordered dependencies. Each path is both a load rule and a download rule.
 local function shared(path)
+    path = HVM.LuaRoot .. path
     if SERVER then AddCSLuaFile(path) end
     include(path)
 end
 
 local function server(path)
+    path = HVM.LuaRoot .. path
     if SERVER then include(path) end
 end
 
 local function client(path)
+    path = HVM.LuaRoot .. path
     if SERVER then AddCSLuaFile(path) else include(path) end
 end
 
 shared("core/sh_constants.lua")
-shared("core/sh_config.lua")
+shared("core/sh_settings.lua")
 shared("core/sh_util.lua")
 shared("core/sh_events.lua")
 
 shared("teams/sh_teams.lua")
+shared("classes/sh_classes.lua")
+shared("classes/sh_definitions.lua")
+shared("classes/sh_loadout.lua")
+shared("monsters/sh_drg.lua")
+shared("monsters/sh_providers.lua")
+shared("access/sh_access.lua")
+shared("classes/sh_permissions.lua")
 shared("teams/sh_protocol.lua")
+server("storage/sv_storage.lua")
+server("storage/sv_sqlite.lua")
+server("players/sv_stats.lua")
 server("teams/sv_rules.lua")
 server("players/sv_spawns.lua")
 server("teams/sv_picker.lua")
+server("monsters/sv_drg.lua")
+server("monsters/sv_vj.lua")
+server("monsters/sv_providers.lua")
 server("players/sv_lifecycle.lua")
+server("core/sv_resources.lua")
 
+client("ui/cl_theme.lua")
+client("ui/cl_icons.lua")
 client("ui/cl_team_picker.lua")
+client("ui/cl_monster_camera.lua")
 client("ui/cl_scoreboard.lua")
+client("ui/cl_killfeed.lua")
 client("ui/cl_crosshair.lua")
 client("ui/cl_player_names.lua")
 client("ui/cl_bar_motion.lua")
 client("ui/cl_status_hud.lua")
+client("ui/cl_combat_hud.lua")
 
 HVM.Events.Emit("CoreInitialized")
 HVM.Log.Info(SERVER and "Server ready." or "Client ready.")

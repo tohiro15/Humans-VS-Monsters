@@ -21,6 +21,7 @@ function HVM.Teams.OpenPicker(ply)
     local camera = HVM.Spawns.GetTeamPickerCamera()
 
     net.Start(messages.OPEN)
+    HVM.Classes.WriteManifest()
     net.WriteBool(ply.HVM_HasChosenTeam == true) -- existing players may close with Escape / M
     net.WriteBool(camera.Custom == true)
 
@@ -60,28 +61,56 @@ local function reject_selection(ply, reason)
     net.Send(ply)
 end
 
-function HVM.Teams.Choose(ply, teamID)
+function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
     if not IsValid(ply) or not ply:IsPlayer() then return end
     if ply.HVM_TeamPickerOpen ~= true then return end
+
+    local now = CurTime()
+    if (ply.HVM_NextChoice or 0) > now then return end
+    ply.HVM_NextChoice = now + 0.75
+    local class = HVM.Classes.Get(classID)
+    if not class or class.Team ~= teamID or not HVM.Classes.IsAvailable(class) then
+        reject_selection(ply, "Выберите доступный класс этой стороны.")
+        return
+    end
+    local loadout = HVM.Classes.ValidateLoadout(class, abilityChoices)
+    if not loadout then
+        reject_selection(ply, "Этот вариант способности пока недоступен.")
+        return
+    end
 
     -- Recheck capacity on the server even when the displayed state is stale.
     local allowed, reason = HVM.Teams.CanJoin(ply, teamID)
     if not allowed then
         reject_selection(ply, reason)
-        HVM.Teams.BroadcastPickerState()
         return
     end
 
+    local previousTeam = ply.HVM_HasChosenTeam and ply:Team() or nil
+    local sameTeam = previousTeam == teamID
+    local changedClass = ply.HVM_ClassID ~= classID
+    local changedLoadout = false
+    for index, value in ipairs(loadout) do
+        if not ply.HVM_AbilityLoadout or ply.HVM_AbilityLoadout[index] ~= value then changedLoadout = true end
+    end
+    -- On an existing side, equipment changes take effect at the next normal spawn.
+    ply.HVM_ClassID = classID
+    ply.HVM_AbilityLoadout = loadout
     ply.HVM_TeamPickerOpen = false
     ply.HVM_ChoosingTeam = false
     ply.HVM_HasChosenTeam = true
     ply:SetTeam(teamID)
-    ply:Spawn()
+    if not sameTeam then
+        ply:SetNW2String("HVM.Class", classID)
+        ply:Spawn()
+    elseif changedClass or changedLoadout then
+        ply:ChatPrint("Класс и набор способностей изменятся при следующем возрождении.")
+    end
 
     net.Start(messages.CHOSEN)
     net.Send(ply)
 
-    HVM.Events.Emit("PlayerJoinedTeam", ply, teamID)
+    HVM.Events.Emit("PlayerJoinedTeam", ply, teamID, previousTeam)
     HVM.Teams.BroadcastPickerState()
 
     local teamName = team.GetName(teamID) or tostring(teamID)
@@ -90,10 +119,16 @@ end
 
 net.Receive(messages.CHOOSE, function(_, ply)
     local teamID = net.ReadUInt(8)
-    if IsValid(ply) then
-        HVM.Log.Info(ply:Nick() .. " requested team " .. tostring(teamID) .. ".")
+    local classID = net.ReadString()
+    if #classID > 32 then return end
+    local count = net.ReadUInt(3)
+    if count > 3 then return end
+    local choices = {}
+    for index = 1, count do
+        choices[index] = net.ReadString()
+        if #choices[index] > 32 then return end
     end
-    HVM.Teams.Choose(ply, teamID)
+    HVM.Teams.Choose(ply, teamID, classID, choices)
 end)
 
 net.Receive(messages.OPEN_REQUEST, function(_, ply)

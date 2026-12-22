@@ -1,4 +1,8 @@
 -- Keep the wire format together. Order and bit widths must agree on both ends.
+-- OPEN starts with a server-generated class-path manifest string. The client
+-- reads/registers it before camera fields and picker state.
+-- CHOOSE request: team UInt8, class string (<=32), count UInt3 (<=3),
+-- count option-ID strings (each <=32). Missing choices use class defaults.
 HVM.Teams.Messages = {
     OPEN = "HVM.TeamPicker.Open",
     UPDATE = "HVM.TeamPicker.Update",

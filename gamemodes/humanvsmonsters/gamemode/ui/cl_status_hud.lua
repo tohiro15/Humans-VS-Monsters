@@ -100,9 +100,21 @@ hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
     local barY = y + height - barHeight
     local tip = math.max(4, math.floor((tonumber(config.TipWidth) or 13) * scale))
 
-    local health = math.max(0, tonumber(ply:Health()) or 0)
-    local maxHealth = math.max(1, tonumber(ply:GetMaxHealth()) or 100)
-    local armor = math.max(0, tonumber(ply:Armor()) or 0)
+    local body = HVM.Monsters.GetBody(ply)
+    local source = IsValid(body) and body or ply
+    -- A new body starts a new pair of animation states, even at the same HP.
+    if healthBar.source ~= source then
+        healthBar.maximum, armorBar.maximum = nil, nil
+        healthBar.source = source
+    end
+    local health = math.max(0, tonumber(source:Health()) or 0)
+    local maxHealth = math.max(1, tonumber(source:GetMaxHealth()) or 100)
+    local class = HVM.Classes.ForPlayer(ply)
+    if IsValid(body) and class and class.Backend == "vjbase" then
+        health = math.max(0,ply:GetNW2Int("HVM.BodyHealth",0))
+        maxHealth = math.max(1,ply:GetNW2Int("HVM.BodyMaxHealth",1))
+    end
+    local armor = IsValid(body) and 0 or math.max(0, tonumber(ply:Armor()) or 0)
     local maxArmor = math.max(1, tonumber(config.ArmorMax) or 100)
 
     local now = RealTime()

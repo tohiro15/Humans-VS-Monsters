@@ -14,6 +14,8 @@ end)
 -- Draw our own compact center point during normal gameplay only.
 hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
     if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
+    local ply = LocalPlayer()
+    if not IsValid(ply) or not ply:Alive() or not GetConVar("cl_drawhud"):GetBool() then return end
 
     local config = HVM.Config
         and HVM.Config.UI
@@ -26,6 +28,11 @@ hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
 
     local x = math.floor(ScrW() * 0.5)
     local y = math.floor(ScrH() * 0.5)
+
+    if ply:Team() == HVM.Constants.Team.MONSTERS then
+        HVM.UI.DrawClaw(x - 11, y - 12, 24, Color(240, 178, 160, 215))
+        return
+    end
 
     if outlineSize > 0 then
         surface.SetDrawColor(config.OutlineColor or color_black)

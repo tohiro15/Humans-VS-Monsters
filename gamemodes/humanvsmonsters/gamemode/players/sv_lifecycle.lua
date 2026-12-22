@@ -1,7 +1,9 @@
 local function apply_team_model(ply, teamConfig)
     if not IsValid(ply) or not teamConfig then return false end
 
-    local model = teamConfig.Model
+    local class = HVM.Classes.ForPlayer(ply)
+    -- Possessed creatures have their own model. Keep the hidden player ordinary.
+    local model = (class and not class.EntityClass and class.Model) or teamConfig.Model
     if not isstring(model) or model == "" or not util.IsValidModel(model) then
         HVM.Log.Warn("Invalid player model for team " .. tostring(teamConfig.Key)
             .. ": " .. tostring(model))
@@ -25,21 +27,20 @@ local function apply_team_loadout(ply, teamConfig)
 
     ply:StripWeapons()
 
-    local weaponClass = teamConfig.DefaultWeapon or "weapon_fists"
-    local storedWeapon = weapons.GetStored(weaponClass)
-    if not storedWeapon then
-        HVM.Log.Warn("Starter weapon is not registered: " .. tostring(weaponClass))
-        return false
+    ply:RemoveAllAmmo()
+    local class = HVM.Classes.ForPlayer(ply)
+    local equipment = class and class.Weapons or { teamConfig.DefaultWeapon or "weapon_fists" }
+    for _, weaponClass in ipairs(equipment) do
+        -- Native Source weapons are not necessarily in the Lua weapons registry.
+        local weapon = ply:Give(weaponClass)
+        if not IsValid(weapon) then
+            HVM.Log.Warn("Missing class weapon: " .. weaponClass)
+        end
     end
-
-    local weapon = ply:Give(weaponClass)
-    if not IsValid(weapon) then
-        HVM.Log.Warn("Could not give starter weapon '" .. tostring(weaponClass)
-            .. "' to " .. ply:Nick())
-        return false
+    if class and class.Ammo then
+        for ammo, count in pairs(class.Ammo) do ply:GiveAmmo(count, ammo, true) end
     end
-
-    ply:SelectWeapon(weaponClass)
+    if equipment[1] then ply:SelectWeapon(equipment[1]) end
     return true
 end
 
@@ -58,10 +59,21 @@ function GM:PlayerInitialSpawn(ply, transition)
             if not IsValid(ply) then return end
 
             local botTeam = HVM.Teams.ChooseBotTeam()
+            local class = HVM.Classes.Default(botTeam)
+            if not class then
+                botTeam = HVM.Constants.Team.HUMANS
+                class = HVM.Classes.Default(botTeam)
+            end
+            if not class then
+                HVM.Log.Warn("No available class for bot " .. ply:Nick())
+                return
+            end
             ply.HVM_HasChosenTeam = true
             ply.HVM_ChoosingTeam = false
             ply:SetTeam(botTeam)
+            ply.HVM_ClassID = class.ID
             ply:Spawn()
+            HVM.Events.Emit("PlayerJoinedTeam", ply, botTeam, nil)
 
             local teamName = team.GetName(botTeam) or tostring(botTeam)
             HVM.Log.Info("Bot " .. ply:Nick() .. " automatically joined " .. teamName .. ".")
@@ -78,6 +90,7 @@ function GM:PlayerInitialSpawn(ply, transition)
 end
 
 function GM:PlayerSpawn(ply, transition)
+    if HVM.Monsters then HVM.Monsters.Cleanup(ply) end
     if not HVM.Teams.IsPlayableTeam(ply:Team()) then
         ply:StripWeapons()
         ply:SetNoDraw(true)
@@ -88,6 +101,18 @@ function GM:PlayerSpawn(ply, transition)
         return
     end
 
+    local selected = HVM.Classes.Get(ply.HVM_ClassID)
+    if not selected or selected.Team ~= ply:Team() or selected.Enabled == false then
+        selected = HVM.Classes.Default(ply:Team())
+    end
+    if not selected then return end
+    ply.HVM_ClassID = selected.ID
+    ply.HVM_ActiveAbilities = HVM.Classes.ValidateLoadout(selected, ply.HVM_AbilityLoadout)
+        or HVM.Classes.ValidateLoadout(selected)
+    for index = 1, 3 do
+        ply:SetNW2String("HVM.Ability." .. index, ply.HVM_ActiveAbilities[index] or "")
+    end
+    ply:SetNW2String("HVM.Class", selected.ID)
     self.BaseClass.PlayerSpawn(self, ply, transition)
 
     -- The base Sandbox spawn path can apply its player class/model/loadout.
@@ -115,7 +140,24 @@ function GM:PlayerSpawn(ply, transition)
         if ply.HVM_SpawnSerial ~= spawnSerial or ply:Team() ~= teamID then return end
 
         apply_team_model(ply, teamConfig)
-        apply_team_loadout(ply, teamConfig)
+        if (selected.Backend or "player") ~= "player" then
+            local ok, err = HVM.Monsters.SpawnBody(ply, selected)
+            if not ok then
+                ply:ChatPrint("Не удалось создать монстра: " .. tostring(err))
+                ply.HVM_HasChosenTeam = false
+                ply.HVM_ChoosingTeam = true
+                ply:SetTeam(TEAM_UNASSIGNED)
+                ply:SetNW2String("HVM.Class", "")
+                ply:StripWeapons()
+                ply:SetNoDraw(true)
+                ply:SetNotSolid(true)
+                ply:GodEnable()
+                HVM.Teams.OpenPicker(ply)
+                HVM.Teams.BroadcastPickerState()
+            end
+        else
+            apply_team_loadout(ply, teamConfig)
+        end
 
         HVM.Log.Info("Applied " .. tostring(teamConfig.Key) .. " model/loadout to " .. ply:Nick() .. ".")
     end)

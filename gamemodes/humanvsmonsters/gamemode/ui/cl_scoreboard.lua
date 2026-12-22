@@ -10,14 +10,13 @@ scoreboard.Frame = nil
 scoreboard.Rows = {}
 scoreboard.Signature = nil
 scoreboard.SelectedPlayer = nil
-scoreboard.HumansExpanded = true
-scoreboard.MonstersExpanded = true
+scoreboard.ExpandedByTeam = scoreboard.ExpandedByTeam or {}
 
 local C = {
-    Background = Color(9, 13, 21, 250),
-    Panel = Color(15, 21, 31, 248),
-    Text = Color(235, 240, 248),
-    MutedText = Color(143, 156, 174),
+    Background = HVM.UI.Theme.Background,
+    Panel = HVM.UI.Theme.Surface,
+    Text = HVM.UI.Theme.Text,
+    MutedText = HVM.UI.Theme.Muted,
     Blue = Color(67, 145, 235),
     BlueText = Color(174, 211, 255),
     Red = Color(222, 91, 73),
@@ -93,16 +92,13 @@ local function get_players_for_team(teamID)
     return result
 end
 
-local function make_signature(humans, monsters)
+local function make_signature()
     local parts = {}
-    for _, pair in ipairs({ {"H", humans}, {"M", monsters} }) do
-        for _, ply in ipairs(pair[2]) do
+    for _, config in ipairs(HVM.Teams.List()) do
+        for _, ply in ipairs(get_players_for_team(config.ID)) do
             parts[#parts + 1] = table.concat({
-                pair[1],
-                tostring(ply:EntIndex()),
-                ply:SteamID64() or "",
-                ply:Nick(),
-                tostring(ply:GetModel())
+                config.Key, tostring(ply:EntIndex()), ply:SteamID64() or "",
+                ply:Nick(), tostring(ply:GetModel())
             }, ":")
         end
     end
@@ -145,9 +141,9 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
         local color = self.TeamColor
         local shade = self.Alternate and 0.19 or 0.13
         local bg = Color(
-            math.floor(10 + color.r * shade),
-            math.floor(13 + color.g * shade),
-            math.floor(20 + color.b * shade),
+            math.floor(HVM.UI.Theme.Surface.r + color.r * shade),
+            math.floor(HVM.UI.Theme.Surface.g + color.g * shade),
+            math.floor(HVM.UI.Theme.Surface.b + color.b * shade),
             245
         )
 
@@ -265,11 +261,7 @@ local function create_team_section(parent, key, teamConfig, players)
     section.TeamKey = key
     section.TeamConfig = teamConfig
     section.PlayerCount = #players
-    if key == "Humans" then
-        section.Expanded = scoreboard.HumansExpanded == true
-    else
-        section.Expanded = scoreboard.MonstersExpanded == true
-    end
+    section.Expanded = scoreboard.ExpandedByTeam[key] ~= false
     section.CurrentHeight = 40
 
     local header = vgui.Create("DButton", section)
@@ -280,9 +272,9 @@ local function create_team_section(parent, key, teamConfig, players)
     header.Paint = function(self, w, h)
         local color = teamConfig.Color
         local bg = Color(
-            math.floor(color.r * 0.20),
-            math.floor(color.g * 0.20),
-            math.floor(color.b * 0.20),
+            math.floor(HVM.UI.Theme.Raised.r + color.r * 0.08),
+            math.floor(HVM.UI.Theme.Raised.g + color.g * 0.08),
+            math.floor(HVM.UI.Theme.Raised.b + color.b * 0.08),
             self:IsHovered() and 248 or 230
         )
         draw.RoundedBox(8, 0, 0, w, h, bg)
@@ -309,11 +301,7 @@ local function create_team_section(parent, key, teamConfig, players)
 
     header.DoClick = function()
         section.Expanded = not section.Expanded
-        if key == "Humans" then
-            scoreboard.HumansExpanded = section.Expanded
-        else
-            scoreboard.MonstersExpanded = section.Expanded
-        end
+        scoreboard.ExpandedByTeam[key] = section.Expanded
         play_ui_sound("ScoreboardCategoryToggle")
     end
 
@@ -440,14 +428,13 @@ function scoreboard.BuildProfile(ply)
     name:SetMouseInputEnabled(false)
     y = y + 31
 
-    local teamConfig = ply:Team() == HVM.Constants.Team.HUMANS
-        and get_team_config("Humans") or get_team_config("Monsters")
+    local teamConfig = HVM.Teams.GetConfig(ply:Team())
     local teamLabel = vgui.Create("DPanel", profile)
     teamLabel:SetPos(16, y)
     teamLabel:SetSize(profile:GetWide() - 32, 25)
     teamLabel.Paint = function(_, w, h)
         local tc = teamConfig and teamConfig.Color or C.MutedText
-        draw.RoundedBox(6, 0, 0, w, h, Color(tc.r * 0.20, tc.g * 0.20, tc.b * 0.20, 230))
+        draw.RoundedBox(6, 0, 0, w, h, HVM.UI.Theme.Raised)
         draw.SimpleText(teamConfig and teamConfig.Name or "Неизвестно",
             "HVM.Scoreboard.Meta", 9, h * 0.5,
             teamConfig and (teamConfig.TextColor or tc) or C.Text,
@@ -460,7 +447,7 @@ function scoreboard.BuildProfile(ply)
     steamPanel:SetPos(16, y)
     steamPanel:SetSize(profile:GetWide() - 32, 44)
     steamPanel.Paint = function(_, w, h)
-        draw.RoundedBox(6, 0, 0, w, h, Color(23, 31, 44, 235))
+        draw.RoundedBox(6, 0, 0, w, h, HVM.UI.Theme.Raised)
         draw.SimpleText("STEAM ID", "HVM.Scoreboard.Section", 9, 9,
             C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
         draw.SimpleText(steamID, "HVM.Scoreboard.Meta", 9, 29,
@@ -516,7 +503,7 @@ function scoreboard.BuildProfile(ply)
         card:SetPos(16 + column * (statWidth + gap), y + rowIndex * 61)
         card:SetSize(statWidth, 54)
         card.Paint = function(_, w, h)
-            draw.RoundedBox(7, 0, 0, w, h, Color(23, 31, 44, 235))
+            draw.RoundedBox(7, 0, 0, w, h, HVM.UI.Theme.Raised)
             draw.SimpleText(statData.title, "HVM.Scoreboard.Section", 9, 13,
                 C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
         end
@@ -535,6 +522,38 @@ function scoreboard.BuildProfile(ply)
 end
 
 local function layout_sections()
+    -- Preserve the two-side layout. Additional registered teams get their own
+    -- independently scrollable section, with the local side placed first.
+    local sections = scoreboard.Sections or {}
+    if #sections ~= 2 or not IsValid(scoreboard.HumansSection) or not IsValid(scoreboard.MonstersSection) then
+        if not IsValid(scoreboard.Roster) or #sections == 0 then return end
+        local w, h = scoreboard.Roster:GetSize()
+        table.sort(sections, function(a, b)
+            local localID = IsValid(LocalPlayer()) and LocalPlayer():Team() or -1
+            if (a.TeamConfig.ID == localID) ~= (b.TeamConfig.ID == localID) then
+                return a.TeamConfig.ID == localID
+            end
+            return a.TeamConfig.ID < b.TeamConfig.ID
+        end)
+        local header = 40
+        local content = math.max(0, h - #sections * header - (#sections - 1) * 8)
+        local expanded = 0
+        for _, section in ipairs(sections) do
+            if section.Expanded and section.PlayerCount > 0 then expanded = expanded + 1 end
+        end
+        local y = 0
+        for _, section in ipairs(sections) do
+            local height = header
+            if section.Expanded and section.PlayerCount > 0 then height = height + content / math.max(1, expanded) end
+            section:SetPos(0, y)
+            section:SetSize(w, height)
+            section.Scroll:SetPos(0, header)
+            section.Scroll:SetSize(w, math.max(0, height - header))
+            section.Scroll:SetVisible(height > header)
+            y = y + height + 8
+        end
+        return
+    end
     if not IsValid(scoreboard.Roster) or not IsValid(scoreboard.HumansSection)
         or not IsValid(scoreboard.MonstersSection) then return end
 
@@ -604,48 +623,27 @@ local function layout_sections()
 end
 
 local function rebuild_roster()
-    if not IsValid(scoreboard.Frame) then return end
-
-    scoreboard.Rows = {}
-    if IsValid(scoreboard.HumansSection) then scoreboard.HumansSection:Remove() end
-    if IsValid(scoreboard.MonstersSection) then scoreboard.MonstersSection:Remove() end
-
-    local humans = get_players_for_team(HVM.Constants.Team.HUMANS)
-    local monsters = get_players_for_team(HVM.Constants.Team.MONSTERS)
-    local roster = scoreboard.Roster
-    if not IsValid(roster) then return end
-
-    -- Create the active team first so its category is also first in the UI tree.
-    -- layout_sections positions it at the top and gives it the larger viewport share.
-    if get_local_team_key() == "Monsters" then
-        scoreboard.MonstersSection = create_team_section(
-            roster, "Monsters", get_team_config("Monsters"), monsters
-        )
-        scoreboard.HumansSection = create_team_section(
-            roster, "Humans", get_team_config("Humans"), humans
-        )
-    else
-        scoreboard.HumansSection = create_team_section(
-            roster, "Humans", get_team_config("Humans"), humans
-        )
-        scoreboard.MonstersSection = create_team_section(
-            roster, "Monsters", get_team_config("Monsters"), monsters
-        )
+    if not IsValid(scoreboard.Frame) or not IsValid(scoreboard.Roster) then return end
+    for _, section in ipairs(scoreboard.Sections or {}) do
+        if IsValid(section) then section:Remove() end
     end
-
-    scoreboard.HumansSection.CurrentHeight = 40
-    scoreboard.MonstersSection.CurrentHeight = 40
-    scoreboard.Signature = make_signature(humans, monsters)
-
-    if not roster_contains(scoreboard.SelectedPlayer, humans, monsters) then
-        local localPlayer = LocalPlayer()
-        if roster_contains(localPlayer, humans, monsters) then
-            scoreboard.SelectedPlayer = localPlayer
-        else
-            scoreboard.SelectedPlayer = humans[1] or monsters[1]
-        end
+    scoreboard.Rows, scoreboard.Sections = {}, {}
+    local all = {}
+    for _, config in ipairs(HVM.Teams.List()) do
+        local players = get_players_for_team(config.ID)
+        for _, ply in ipairs(players) do all[#all + 1] = ply end
+        local section = create_team_section(scoreboard.Roster, config.Key, config, players)
+        scoreboard.Sections[#scoreboard.Sections + 1] = section
+        if config.ID == HVM.Constants.Team.HUMANS then scoreboard.HumansSection = section end
+        if config.ID == HVM.Constants.Team.MONSTERS then scoreboard.MonstersSection = section end
     end
-
+    scoreboard.Signature = make_signature()
+    local found = false
+    for _, ply in ipairs(all) do if ply == scoreboard.SelectedPlayer then found = true end end
+    if not found then
+        local own = LocalPlayer()
+        scoreboard.SelectedPlayer = IsValid(own) and HVM.Teams.IsPlayableTeam(own:Team()) and own or all[1]
+    end
     scoreboard.BuildProfile(scoreboard.SelectedPlayer)
     layout_sections()
 end
@@ -669,7 +667,7 @@ function scoreboard.Open()
     frame:SetKeyboardInputEnabled(false)
     frame:SetZPos(32000)
     frame.Paint = function(_, w, h)
-        draw.RoundedBox(14, 0, 0, w, h, Color(5, 8, 14, 250))
+        draw.RoundedBox(14, 0, 0, w, h, HVM.UI.Theme.Border)
         draw.RoundedBox(12, 2, 2, w - 4, h - 4, C.Background)
         -- Thin, inset blue/red accents: no oversized stripe outside the frame.
         draw.RoundedBoxEx(2, 14, 8, (w - 28) * 0.5, 2, C.Blue, true, false, false, false)
@@ -713,9 +711,7 @@ function scoreboard.Open()
             return
         end
 
-        local humans = get_players_for_team(HVM.Constants.Team.HUMANS)
-        local monsters = get_players_for_team(HVM.Constants.Team.MONSTERS)
-        local signature = make_signature(humans, monsters)
+        local signature = make_signature()
 
         if signature ~= scoreboard.Signature then
             rebuild_roster()
@@ -738,6 +734,7 @@ function scoreboard.Close()
     scoreboard.Profile = nil
     scoreboard.HumansSection = nil
     scoreboard.MonstersSection = nil
+    scoreboard.Sections = {}
     scoreboard.Rows = {}
     scoreboard.Signature = nil
     scoreboard.SelectedPlayer = nil

@@ -1,0 +1,51 @@
+-- Only the server enumerates files. Clients use the same paths even with a
+-- different local Lua mount. Each definition must be a plain, shared table.
+local classes = HVM.Classes
+local root = HVM.LuaRoot .. "config/"
+local function read(path)
+    if SERVER then AddCSLuaFile(path) end
+    local result = include(path)
+    assert(istable(result), "HVM: config did not return a table: " .. path)
+    return result
+end
+
+classes.Categories = read(root .. "categories.lua")
+local function register(path)
+    local folder = path:match("^([%w_]+)/[%w_%-]+%.lua$")
+    local category = classes.Categories[folder]
+    assert(category, "HVM: invalid class path: " .. path)
+    local definition = read(root .. "classes/" .. path)
+    assert(not definition.Category or definition.Category == folder, "HVM: category mismatch: " .. path)
+    definition.Category = folder
+    definition.Team = category.Team
+    definition.Backend = definition.Backend or "player"
+    classes.Register(definition.ID, definition)
+end
+
+if SERVER then
+    local paths = {}
+    for folder in pairs(classes.Categories) do
+        assert(folder:match("^[%w_]+$"), "HVM: invalid category: " .. folder)
+        local files = file.Find(root .. "classes/" .. folder .. "/*.lua", "LUA")
+        for _, name in ipairs(files or {}) do
+            paths[#paths + 1] = folder .. "/" .. name
+        end
+    end
+    table.sort(paths)
+    for _, path in ipairs(paths) do register(path) end
+    local manifest = table.concat(paths, "\n")
+    assert(#manifest <= 60000, "HVM: class paths exceed picker message budget")
+
+    function classes.WriteManifest()
+        net.WriteString(manifest)
+    end
+else
+    local loaded
+    function classes.ReadManifest()
+        local manifest = net.ReadString()
+        if loaded == manifest then return end
+        assert(not loaded, "HVM: class files changed, reconnect to refresh Lua files")
+        for path in manifest:gmatch("[^\n]+") do register(path) end
+        loaded = manifest
+    end
+end

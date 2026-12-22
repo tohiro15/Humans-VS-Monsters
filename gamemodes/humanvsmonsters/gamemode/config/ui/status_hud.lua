@@ -1,0 +1,25 @@
+-- Настройки: ui/status_hud.lua. Логика находится в модулях режима.
+return {
+    ArmorColor = Color(73, 166, 235, 245),
+    ArmorMax = 100,
+    ArmorTrackColor = Color(73, 166, 235, 62),
+    ArmorTrailColor = Color(167, 229, 255, 225),
+    BarHeight = 12,
+    BottomOffset = 34,
+    CenterGap = 20,
+    Enabled = true,
+    HealthColor = Color(235, 78, 82, 245),
+    HealthTrackColor = Color(235, 78, 82, 62),
+    HealthTrailColor = Color(255, 183, 162, 225),
+    Height = 42,
+    LabelColor = Color(225, 232, 241, 240),
+    Motion = {
+        FillTime = 0.13,
+        ShakePixels = 5,
+        ShakeTime = 0.23,
+        TrailDelay = 0.18,
+        TrailTime = 0.38,
+    },
+    TipWidth = 13,
+    Width = 460,
+}
