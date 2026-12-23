@@ -4,6 +4,7 @@
 !/README.md
 !/start.bat
 !/AGENTS.md
+!/.github/
 !/.codex/
 /.codex/*
 !/.codex/config.toml
@@ -46,3 +47,5 @@
 Thumbs.db
 .DS_Store
 **/graphify-out/
+**/__pycache__/
+*.pyc
