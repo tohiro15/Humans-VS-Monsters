@@ -139,6 +139,7 @@ function methods:GetVBar() return nil end
 function methods:GetEntity() return nil end -- no actual client model in mocks
 function methods:SetModel(model) self.model=model end
 function methods:SetText(text) self.text=text end
+function methods:SetPos(x,y) self.x,self.y=x,y end
 function methods:Remove()
  self.invalid=true
  for _,child in ipairs(self.children) do child:Remove() end
@@ -165,6 +166,11 @@ local function rowFor(ply)
  for _,row in ipairs(HVM.Scoreboard.Rows) do if row.Player==ply then return row end end
 end
 assert(rowFor(target).ModelIcon.model=='actual_drg.mdl')
+local monsterIcon=rowFor(target).ModelIcon
+assert(monsterIcon.w==44 and rowFor(friend).ModelIcon.w==36)
+monsterIcon.Icon=vgui.Create('ModelImage',monsterIcon)
+monsterIcon:PerformLayout()
+assert(math.abs(monsterIcon.Icon.w-44*1.8)<0.001 and monsterIcon.Icon.x<0)
 HVM.Scoreboard.SelectedPlayer=target
 HVM.Scoreboard.BuildProfile(target)
 assert(profileModel()=='actual_drg.mdl')

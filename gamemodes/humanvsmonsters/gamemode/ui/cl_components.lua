@@ -102,6 +102,26 @@ function ui.PlayerModel(ply)
     end
 end
 
+-- Zoom the local image inside its clipped icon, without rebuilding the shared
+-- spawnicon texture or changing how the model appears elsewhere in QMenu.
+function ui.ModelIcon(parent,model,size,zoom)
+    local icon=vgui.Create("SpawnIcon",parent)
+    icon:SetSize(size,size)
+    icon:SetModel(model)
+    icon:SetMouseInputEnabled(false)
+    icon:SetKeyboardInputEnabled(false)
+    zoom=math.max(1,math.min(3,tonumber(zoom) or 1))
+    if zoom>1 then
+        icon.PerformLayout=function(self)
+            if not IsValid(self.Icon) then return end
+            local w,h=self:GetWide(),self:GetTall()
+            self.Icon:SetSize(w*zoom,h*zoom)
+            self.Icon:SetPos(w*(1-zoom)/2,h*(1-zoom)/2)
+        end
+    end
+    return icon
+end
+
 function ui.DrawNameplate(name, className, accent, config, opacity)
     local nameFont,classFont="HVM.PlayerNames.Name","HVM.PlayerNames.Class"
     local paddingX,paddingY=config.PaddingX,config.PaddingY

@@ -5,6 +5,9 @@ return {
     ProfileWidth = 340,
     RefreshInterval = 0.5,
     RowHeight = 48,
+    IconSize = 36,
+    MonsterIconSize = 44,
+    MonsterIconZoom = 1.8, -- Приближение силуэта внутри иконки, отдельно от её размера.
     ScrollbarWidth = 3,
     TeamHeaderHeight = 40,
     Width = 1160,

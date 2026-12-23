@@ -183,14 +183,13 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     local model = get_model_path(targetPlayer)
     local nameLeft = 12
     if model then
-        local icon = vgui.Create("SpawnIcon", row)
-        icon:SetSize(36, 36)
-        icon:SetPos(5, 6)
-        icon:SetModel(model)
-        icon:SetMouseInputEnabled(false)
-        icon:SetKeyboardInputEnabled(false)
+        local config=HVM.Config.UI.Scoreboard
+        local monster=teamConfig.ID==HVM.Constants.Team.MONSTERS
+        local size=math.max(12,math.min(tonumber(monster and config.MonsterIconSize or config.IconSize) or 36,row:GetTall()-4))
+        local icon = HVM.UI.ModelIcon(row,model,size,monster and config.MonsterIconZoom or 1)
+        icon:SetPos(5,(row:GetTall()-size)/2)
         row.ModelIcon = icon
-        nameLeft = 48
+        nameLeft = size+12
     end
 
     local ping = vgui.Create("DLabel", row)
