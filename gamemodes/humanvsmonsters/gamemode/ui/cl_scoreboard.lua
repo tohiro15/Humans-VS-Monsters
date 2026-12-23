@@ -24,19 +24,19 @@ local C = {
 }
 
 surface.CreateFont("HVM.Scoreboard.Title", {
-    font = "Roboto", size = 23, weight = 800, antialias = true
+    font = "Russo One", size = 23, weight = 400, antialias = true, extended = true
 })
 surface.CreateFont("HVM.Scoreboard.TeamTitle", {
-    font = "Roboto", size = 16, weight = 800, antialias = true
+    font = "Russo One", size = 16, weight = 400, antialias = true, extended = true
 })
 surface.CreateFont("HVM.Scoreboard.PlayerName", {
-    font = "Roboto", size = 15, weight = 650, antialias = true
+    font = "PT Sans", size = 17, weight = 400, antialias = true, extended = true
 })
 surface.CreateFont("HVM.Scoreboard.Meta", {
-    font = "Roboto", size = 12, weight = 500, antialias = true
+    font = "PT Sans", size = 13, weight = 400, antialias = true, extended = true
 })
 surface.CreateFont("HVM.Scoreboard.ProfileName", {
-    font = "Roboto", size = 20, weight = 800, antialias = true
+    font = "Russo One", size = 20, weight = 400, antialias = true, extended = true
 })
 surface.CreateFont("HVM.Scoreboard.Section", {
     font = "Roboto", size = 12, weight = 800, antialias = true
@@ -67,6 +67,14 @@ local function get_model_path(ply)
     return HVM.UI.PlayerModel(ply)
 end
 
+local function can_admin_action(name)
+    if not sam or not sam.command or not sam.command.get_command then return false end
+    local viewer = LocalPlayer()
+    if not IsValid(viewer) or not viewer:IsAdmin() then return false end
+    local command = sam.command.get_command(name)
+    return command and (not command.permission or viewer:HasPermission(command.permission)) or false
+end
+
 local function get_players_for_team(teamID)
     local result = {}
     for _, ply in ipairs(player.GetAll()) do
@@ -84,6 +92,9 @@ end
 
 local function make_signature()
     local parts = {}
+    for _,action in ipairs(HVM.Config.UI.Scoreboard.AdminActions or {}) do
+        parts[#parts+1] = action.Command..":"..tostring(can_admin_action(action.Command))
+    end
     for _, config in ipairs(HVM.Teams.List()) do
         for _, ply in ipairs(get_players_for_team(config.ID)) do
             parts[#parts + 1] = table.concat({
@@ -186,7 +197,8 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
         local config=HVM.Config.UI.Scoreboard
         local monster=teamConfig.ID==HVM.Constants.Team.MONSTERS
         local size=math.max(12,math.min(tonumber(monster and config.MonsterIconSize or config.IconSize) or 36,row:GetTall()-4))
-        local icon = HVM.UI.ModelIcon(row,model,size,monster and config.MonsterIconZoom or 1)
+        local icon = HVM.UI.ModelIcon(row,model,size,monster and config.MonsterIconZoom or 1,
+            monster and HVM.Classes.ForPlayer(targetPlayer) or nil)
         icon:SetPos(5,(row:GetTall()-size)/2)
         row.ModelIcon = icon
         nameLeft = size+12
@@ -203,8 +215,8 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     row.PingLabel = ping
 
     local name = vgui.Create("DLabel", row)
-    name:Dock(FILL)
-    name:DockMargin(nameLeft, 0, 5, 0)
+    name:SetPos(nameLeft,7)
+    name:SetSize(math.max(20,row:GetWide()-nameLeft-70),22)
     name:SetFont("HVM.Scoreboard.PlayerName")
     name:SetTextColor(row.TextColor)
     name:SetText(targetPlayer:Nick())
@@ -212,6 +224,22 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     name:SetWrap(false)
     name:SetMouseInputEnabled(false)
     row.NameLabel = name
+
+    local class = HVM.Classes.ForPlayer(targetPlayer)
+    local role = vgui.Create("DLabel",row)
+    role:SetPos(nameLeft,30)
+    role:SetSize(math.max(20,row:GetWide()-nameLeft-70),18)
+    role:SetFont("HVM.Scoreboard.Meta")
+    role:SetTextColor(C.MutedText)
+    role:SetText(class and class.Name or teamConfig.Name)
+    role:SetMouseInputEnabled(false)
+    row.RoleLabel = role
+    local layout = row.PerformLayout
+    row.PerformLayout = function(self,w,h)
+        layout(self,w,h)
+        name:SetSize(math.max(20,w-nameLeft-70),22)
+        role:SetSize(math.max(20,w-nameLeft-70),18)
+    end
 
     update_row_state(row)
     scoreboard.Rows[#scoreboard.Rows + 1] = row
@@ -368,7 +396,8 @@ function scoreboard.BuildProfile(ply)
     local profile = scoreboard.Profile
     if not IsValid(profile) then return end
 
-    for _, child in ipairs(profile:GetChildren()) do
+    local canvas = profile:GetCanvas()
+    for _, child in ipairs(canvas:GetChildren()) do
         if IsValid(child) then child:Remove() end
     end
     profile.SelectedPlayer = ply
@@ -394,18 +423,25 @@ function scoreboard.BuildProfile(ply)
     local y = 34
     local model = get_model_path(ply)
     if model then
-        local preview = vgui.Create("DModelPanel", profile)
+        local preview = vgui.Create("DModelPanel", canvas)
         preview:SetPos(12, y)
         preview:SetSize(profile:GetWide() - 24, 190)
         preview:SetMouseInputEnabled(false)
         preview:SetKeyboardInputEnabled(false)
         preview:SetModel(model)
         HVM.UI.ModelPose(preview,HVM.Classes.ForPlayer(ply),38)
+        local drawModel = preview.Paint
+        local class = HVM.Classes.ForPlayer(ply)
+        local art = class and class.Art or (ply:Team()==HVM.Constants.Team.MONSTERS and "faction_monsters" or "faction_humans")
+        preview.Paint = function(self,w,h)
+            HVM.UI.RoundedImage(8,0,0,w,h,function() HVM.UI.DrawArtwork(art,0,0,w,h,75) end)
+            return drawModel(self,w,h)
+        end
         get_model_preview_camera(preview)
         y = y + 196
     end
 
-    local name = vgui.Create("DLabel", profile)
+    local name = vgui.Create("DLabel", canvas)
     name:SetPos(16, y)
     name:SetSize(profile:GetWide() - 32, 28)
     name:SetFont("HVM.Scoreboard.ProfileName")
@@ -415,13 +451,15 @@ function scoreboard.BuildProfile(ply)
     y = y + 31
 
     local teamConfig = HVM.Teams.GetConfig(ply:Team())
-    local teamLabel = vgui.Create("DPanel", profile)
+    local class = HVM.Classes.ForPlayer(ply)
+    local teamLabel = vgui.Create("DPanel", canvas)
     teamLabel:SetPos(16, y)
     teamLabel:SetSize(profile:GetWide() - 32, 25)
     teamLabel.Paint = function(_, w, h)
         local tc = teamConfig and teamConfig.Color or C.MutedText
         draw.RoundedBox(6, 0, 0, w, h, HVM.UI.Theme.Raised)
-        draw.SimpleText(teamConfig and teamConfig.Name or "Неизвестно",
+        local caption = class and class.Name or (teamConfig and teamConfig.Name or "Неизвестно")
+        draw.SimpleText(HVM.UI.FitText(caption,"HVM.Scoreboard.Meta",w-18),
             "HVM.Scoreboard.Meta", 9, h * 0.5,
             teamConfig and (teamConfig.TextColor or tc) or C.Text,
             TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
@@ -429,7 +467,7 @@ function scoreboard.BuildProfile(ply)
     y = y + 34
 
     local steamID = ply:IsBot() and "BOT" or ply:SteamID()
-    local steamPanel = vgui.Create("DPanel", profile)
+    local steamPanel = vgui.Create("DPanel", canvas)
     steamPanel:SetPos(16, y)
     steamPanel:SetSize(profile:GetWide() - 32, 44)
     steamPanel.Paint = function(_, w, h)
@@ -463,7 +501,7 @@ function scoreboard.BuildProfile(ply)
     end
     y = y + 54
 
-    local statsTitle = vgui.Create("DLabel", profile)
+    local statsTitle = vgui.Create("DLabel", canvas)
     statsTitle:SetPos(16, y)
     statsTitle:SetSize(profile:GetWide() - 32, 20)
     statsTitle:SetFont("HVM.Scoreboard.Section")
@@ -485,7 +523,7 @@ function scoreboard.BuildProfile(ply)
         local statData = stat
         local column = (index - 1) % 2
         local rowIndex = math.floor((index - 1) / 2)
-        local card = vgui.Create("DPanel", profile)
+        local card = vgui.Create("DPanel", canvas)
         card:SetPos(16 + column * (statWidth + gap), y + rowIndex * 61)
         card:SetSize(statWidth, 54)
         card.Paint = function(_, w, h)
@@ -502,6 +540,34 @@ function scoreboard.BuildProfile(ply)
         valueLabel:SetText(tostring(statData.value))
         valueLabel:SetMouseInputEnabled(false)
         profile[statData.key] = valueLabel
+    end
+
+    y = y+126
+    local actions = {}
+    for _,action in ipairs(HVM.Config.UI.Scoreboard.AdminActions or {}) do
+        if can_admin_action(action.Command) then actions[#actions+1]=action end
+    end
+    if #actions>0 then
+        local heading = vgui.Create("DLabel",canvas)
+        heading:SetPos(16,y)
+        heading:SetSize(profile:GetWide()-32,24)
+        heading:SetFont("HVM.Scoreboard.Section")
+        heading:SetTextColor(C.MutedText)
+        heading:SetText("ДЕЙСТВИЯ АДМИНИСТРАТОРА")
+        y = y+30
+        local targetID = ply:UserID()
+        for i,action in ipairs(actions) do
+            local button = HVM.UI.Button(canvas,action.Label,function()
+                -- Recheck after a rank change/disconnect; SAM remains the authority
+                -- for permissions, immunity, target filters and command execution.
+                if not IsValid(ply) or ply:UserID()~=targetID or not can_admin_action(action.Command) then return end
+                RunConsoleCommand("sam",action.Command,"#"..ply:EntIndex())
+            end)
+            button.HVMAdminAction = action.Command
+            button:SetPos(16,y+(i-1)*40)
+            button:SetSize(profile:GetWide()-32,34)
+            button.Think = function(self) self:SetEnabled(IsValid(ply) and can_admin_action(action.Command)) end
+        end
     end
 
     update_profile_values()
@@ -673,10 +739,11 @@ function scoreboard.Open()
     roster:SetSize(rosterWidth, contentH)
     roster:SetPaintBackground(false)
 
-    local profile = vgui.Create("DPanel", frame)
+    local profile = vgui.Create("DScrollPanel", frame)
     profile:SetPos(contentX + rosterWidth + gap, contentY)
     profile:SetSize(profileWidth, contentH)
     scoreboard.Profile = profile
+    style_scrollbar(profile)
     scoreboard.Roster = roster
 
     frame.Think = function()

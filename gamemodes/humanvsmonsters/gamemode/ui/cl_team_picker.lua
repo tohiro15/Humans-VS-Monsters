@@ -112,12 +112,7 @@ local function attach_camera()
 end
 
 -- Art is optional: workshop-free installations retain stock model portraits.
-local artCache = {}
-local function artwork(key)
-    if not artCache[key] then artCache[key] = Material("hvm/art/" .. key .. ".png", "smooth") end
-    local material = artCache[key]
-    if not material:IsError() then return material end
-end
+local artwork = HVM.UI.Artwork
 local function class_available(class)
     if HVM.Classes.IsAvailable then return HVM.Classes.IsAvailable(class) end
     return not class.Locked

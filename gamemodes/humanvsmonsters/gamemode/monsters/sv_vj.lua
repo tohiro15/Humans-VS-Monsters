@@ -93,6 +93,7 @@ end
 
 hook.Add("EntityTakeDamage", "HVM.Monsters.VJDamage", function(victim, damage)
     local attacker = damage:GetAttacker()
+    if monsters.IsFriendlyFire(attacker, victim) then return true end
     if not IsValid(attacker) or not attacker.IsVJBaseSNPC then return end
     local ply = attacker.HVM_BodyOwner
     if not IsValid(ply) then return end

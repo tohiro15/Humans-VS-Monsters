@@ -20,7 +20,7 @@ DrGBase = {}
 IN_ATTACK, IN_ATTACK2, IN_DUCK, IN_JUMP, IN_RELOAD = 1,2,3,4,5
 class = {EntityClass='npc_drg_siren_head', Model='siren.mdl',Backend='drgbase',Adapter='siren_head'}
 scripted_ents={GetStored=function() return {} end,IsBasedOn=function() return true end}
-HVM = {Classes={ForPlayer=function(p) return p.class end}}
+HVM = {Constants={Team={MONSTERS=2}},Classes={ForPlayer=function(p) return p.class end}}
 local pending
 timer = {Simple=function(_,fn) assert(not pending) pending=fn end}
 function flush() local f=pending pending=nil if f then f() end end
@@ -38,6 +38,7 @@ local entity = {}
 function entity:SetNW2Entity(k,v) self[k]=v end
 function entity:GetNW2Entity(k) return self[k] or NULL end
 function entity:IsPlayer() return self.player end
+function entity:Team() return self.side or 1 end
 function entity:SetPos(pos) self.pos=pos end
 function entity:GetPos() return self.pos end
 local function new(t) return setmetatable(t, {__index=entity}) end
@@ -111,6 +112,8 @@ end}
 """)
 for name in ("sh_drg.lua", "sh_providers.lua", "sv_drg.lua", "sv_vj.lua", "sv_providers.lua"):
     lua.execute((root / name).read_text(encoding="utf-8-sig"), name=name)
+    if name == "sh_providers.lua":
+        lua.execute((root.parent / "players/sv_damage.lua").read_text(encoding="utf-8-sig"))
 
 lua.execute("""
 local m=HVM.Monsters

@@ -19,6 +19,15 @@ function monsters.ResolvePlayer(ent)
     end
 end
 
+-- Team protection belongs to actual players/controlled bodies, not NPC class
+-- names or addon factions. Ordinary NPCs and environmental/self damage remain.
+function monsters.IsFriendlyFire(attacker, victim)
+    local source, target = monsters.ResolvePlayer(attacker), monsters.ResolvePlayer(victim)
+    local teamID = HVM.Constants.Team.MONSTERS
+    return source ~= nil and target ~= nil and source ~= target
+        and source:Team() == teamID and target:Team() == teamID
+end
+
 -- Selection checks are shared. SpawnBody repeats them and verifies the
 -- actual instance and controller on the server before publishing a link.
 function monsters.IsAvailable(class)

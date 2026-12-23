@@ -1,5 +1,24 @@
 -- Small native UI library. Load after cl_theme; no external dependencies.
 local ui, theme = HVM.UI, HVM.UI.Theme
+local artCache = {}
+
+function ui.Artwork(key)
+    key = key:gsub("^hvm/art/", ""):gsub("%.png$", "")
+    if artCache[key] == nil then
+        local material = Material("hvm/art/"..key..".png", "smooth")
+        artCache[key] = not material:IsError() and material or false
+    end
+    return artCache[key] or nil
+end
+
+function ui.DrawArtwork(key,x,y,w,h,brightness)
+    local material = ui.Artwork(key)
+    if not material then return end
+    surface.SetMaterial(material)
+    local value = brightness or 100
+    surface.SetDrawColor(value,value,value,255)
+    surface.DrawTexturedRectUV(x,y,w,h,ui.ArtUV(w,h,material:Width(),material:Height(),1))
+end
 
 function ui.PlaySound(key)
     local path = HVM.Config.UI.Sounds[key]
@@ -215,7 +234,35 @@ end
 
 -- Zoom the local image inside its clipped icon, without rebuilding the shared
 -- spawnicon texture or changing how the model appears elsewhere in QMenu.
-function ui.ModelIcon(parent,model,size,zoom)
+function ui.ModelIcon(parent,model,size,zoom,class)
+    if class then
+        -- SpawnIcon renders sequence zero into a shared texture. NPC portraits
+        -- need their actual idle pose; keep humans on the inexpensive stock path.
+        local icon = vgui.Create("DModelPanel",parent)
+        icon:SetSize(size,size)
+        icon:SetModel(model)
+        icon:SetMouseInputEnabled(false)
+        icon:SetKeyboardInputEnabled(false)
+        icon:SetAmbientLight(Color(150,165,185))
+        icon:SetDirectionalLight(BOX_FRONT,Color(230,235,245))
+        ui.ModelPose(icon,class,12)
+        local pose = icon.LayoutEntity
+        icon.LayoutEntity = function(self,ent)
+            pose(self,ent)
+            if self.HVMIconFit == ent then return end
+            local minimum,maximum = ent:GetRenderBounds()
+            local center = (minimum+maximum)*0.5
+            local height = math.max(32,maximum.z-minimum.z)
+            local extent = math.max(height,maximum.x-minimum.x,maximum.y-minimum.y)
+            local closeup = math.Clamp(tonumber(zoom) or 1,1,2)
+            local focus = center+Vector(0,0,height*(closeup-1)*0.18)
+            self:SetFOV(40)
+            self:SetLookAt(focus)
+            self:SetCamPos(focus+Vector(extent*1.65/closeup,extent*0.25/closeup,extent*0.1/closeup))
+            self.HVMIconFit = ent
+        end
+        return icon
+    end
     local icon=vgui.Create("SpawnIcon",parent)
     icon:SetSize(size,size)
     icon:SetModel(model)

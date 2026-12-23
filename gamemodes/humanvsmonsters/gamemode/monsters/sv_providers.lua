@@ -108,6 +108,7 @@ function monsters.SpawnBody(ply, class)
         return false, reason or "Не удалось передать управление телом."
     end
     ply:SetNW2Entity("HVM.Body", body)
+    monsters.ProtectTargetActions(body)
     if class.Adapter == "siren_head" then monsters.InstallBodyView(body) end
     return true
 end

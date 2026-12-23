@@ -117,6 +117,7 @@ function drg.Spawn(ply, class, session)
     body.CanDispossess = function() return session.releasing == true end
     body.OnDealtDamage = function(self, victim, damage)
         if session.dying or monsters.ResolvePlayer(self) ~= ply then return true end
+        if monsters.IsFriendlyFire(self, victim) then return true end
         local result
         if not siren and onDamage then result = onDamage(self, victim, damage) end
         damage:SetAttacker(ply)

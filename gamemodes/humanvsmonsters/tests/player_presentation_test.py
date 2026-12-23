@@ -130,8 +130,8 @@ local methods={}
 function methods:SetSize(w,h) self.w,self.h=w,h end
 function methods:SetWide(w) self.w=w end
 function methods:SetTall(h) self.h=h end
-function methods:GetWide() return self.w or 400 end
-function methods:GetTall() return self.h or 400 end
+function methods:GetWide() return rawget(self,'w') or 400 end
+function methods:GetTall() return rawget(self,'h') or 400 end
 function methods:GetSize() return self:GetWide(),self:GetTall() end
 function methods:GetChildren() return self.children end
 function methods:GetCanvas() return self end
@@ -142,6 +142,9 @@ function methods:SetText(text) self.text=text end
 function methods:SetPos(x,y) self.x,self.y=x,y end
 function methods:Remove()
  self.invalid=true
+ for _,child in ipairs(self.children) do child:Remove() end
+end
+function methods:Clear()
  for _,child in ipairs(self.children) do child:Remove() end
 end
 vgui={Create=function(kind,parent)
@@ -168,9 +171,8 @@ end
 assert(rowFor(target).ModelIcon.model=='actual_drg.mdl')
 local monsterIcon=rowFor(target).ModelIcon
 assert(monsterIcon.w==44 and rowFor(friend).ModelIcon.w==36)
-monsterIcon.Icon=vgui.Create('ModelImage',monsterIcon)
-monsterIcon:PerformLayout()
-assert(math.abs(monsterIcon.Icon.w-44*1.8)<0.001 and monsterIcon.Icon.x<0)
+assert(monsterIcon.kind=='DModelPanel' and rowFor(friend).ModelIcon.kind=='SpawnIcon')
+assert(rawget(monsterIcon,'LayoutEntity'))
 HVM.Scoreboard.SelectedPlayer=target
 HVM.Scoreboard.BuildProfile(target)
 assert(profileModel()=='actual_drg.mdl')
@@ -180,5 +182,32 @@ assert(rowFor(target).ModelIcon.model=='actual_vj.mdl' and profileModel()=='actu
 target.body=nil
 callbacks['HVM.Scoreboard.Refresh']()
 assert(rowFor(target).ModelIcon.model=='fallback_npc.mdl' and profileModel()=='fallback_npc.mdl')
+-- Staff shortcuts use the existing SAM command registry/permissions and a
+-- numeric target selector, never a nickname or a new privileged net message.
+local permissions={goto=true}
+viewer.IsAdmin=function() return true end
+viewer.HasPermission=function(_,key) return permissions[key]==true end
+sam={command={get_command=function(name) return {permission=name} end}}
+target.uid=31
+target.UserID=function(self) return self.uid end
+local calls={}
+RunConsoleCommand=function(...) calls[#calls+1]={...} end
+HVM.Scoreboard.BuildProfile(target)
+local shortcut
+for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
+ if not panel.invalid and rawget(panel,'HVMAdminAction') then
+  assert(panel.HVMAdminAction=='goto');shortcut=panel
+ end
+end
+assert(shortcut)
+shortcut:DoClick()
+assert(#calls==1 and calls[1][1]=='sam' and calls[1][2]=='goto' and calls[1][3]=='#3')
+permissions.goto=false;shortcut:DoClick();assert(#calls==1)
+permissions.goto=true;target.uid=32;shortcut:DoClick();assert(#calls==1)
+viewer.IsAdmin=function() return false end
+HVM.Scoreboard.BuildProfile(target)
+for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
+ assert(panel.invalid or not rawget(panel,'HVMAdminAction'))
+end
 ''')
 print("PASS: TAB SpawnIcon and profile use NPC body, refresh after model swap, fallback excludes proxy zombie")

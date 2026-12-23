@@ -4,11 +4,18 @@ return {
     Height = 720,
     ProfileWidth = 340,
     RefreshInterval = 0.5,
-    RowHeight = 48,
+    RowHeight = 56,
     IconSize = 36,
     MonsterIconSize = 44,
     MonsterIconZoom = 1.8, -- Приближение силуэта внутри иконки, отдельно от её размера.
     ScrollbarWidth = 3,
     TeamHeaderHeight = 40,
     Width = 1160,
+    -- Кнопки вызывают штатные команды SAM: его права и иммунитет проверяет сервер.
+    AdminActions = {
+        {Command="goto",Label="Телепорт к игроку"},
+        {Command="bring",Label="Призвать к себе"},
+        {Command="freeze",Label="Заморозить"},
+        {Command="unfreeze",Label="Разморозить"},
+    },
 }
