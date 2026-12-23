@@ -5,6 +5,25 @@ local menu, access, config = HVM.QMenu, HVM.Access, HVM.Config.QMenu
 if not spawnmenu then return end
 menu.OriginalCreationTabs = menu.OriginalCreationTabs or spawnmenu.GetCreationTabs
 menu.OriginalTools = menu.OriginalTools or spawnmenu.GetTools
+menu.OriginalContentType = menu.OriginalContentType or spawnmenu.GetContentType
+
+local function create_model(parent,item,...)
+    if item and access.IsModelBlocked(LocalPlayer(),item.model) then return end
+    return menu.OriginalContentType("model")(parent,item,...)
+end
+function spawnmenu.GetContentType(kind)
+    if kind=="model" then return create_model end
+    return menu.OriginalContentType(kind)
+end
+
+hook.Add("SpawnmenuIconMenuOpen","HVM.QMenu.CopyModelRule",function(context,icon,kind)
+    if kind~="model" or not IsValid(icon) or not isfunction(icon.GetModelName) then return end
+    local model=access.ModelKey(icon:GetModelName())
+    if not model then return end
+    context:AddOption("Скопировать строку запрета HVM",function()
+        SetClipboardText(string.format("%q,",model))
+    end):SetIcon("icon16/page_copy.png")
+end)
 
 local function restricted_props()
     local panel = vgui.Create("SpawnmenuContentPanel")
@@ -64,10 +83,23 @@ function spawnmenu.GetCreationTabs()
 end
 
 function spawnmenu.GetTools()
-    local result={}
+    local result,ply={},LocalPlayer()
     for _, tab in ipairs(menu.OriginalTools()) do
-        if access.HasSection(LocalPlayer(),config.ToolTabs[tab.Name] or "other_tabs") then
-            result[#result+1]=tab
+        if access.HasSection(ply,config.ToolTabs[tab.Name] or "other_tabs") then
+            local copy={}
+            for key,value in pairs(tab) do copy[key]=value end
+            copy.Items={}
+            for _, category in ipairs(tab.Items or {}) do
+                local filtered={}
+                for key,value in pairs(category) do
+                    if not isnumber(key) then filtered[key]=value end
+                end
+                for _, item in ipairs(category) do
+                    if not access.IsToolBlocked(ply,item.ItemName) then filtered[#filtered+1]=item end
+                end
+                if #filtered>0 then copy.Items[#copy.Items+1]=filtered end
+            end
+            result[#result+1]=copy
         end
     end
     return result

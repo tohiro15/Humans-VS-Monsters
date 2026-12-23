@@ -23,6 +23,27 @@ function access.CanSuicide(ply)
     return allowed(ply, "hvm_suicide")
 end
 
+function access.ModelKey(model)
+    return isstring(model) and model:lower():gsub("\\", "/") or nil
+end
+local function blocked_set(entries, normalize)
+    local result={}
+    for _, value in ipairs(entries or {}) do
+        assert(isstring(value), "HVM: blacklist entries must be quoted strings")
+        result[normalize(value)]=true
+    end
+    return result
+end
+local blockedModels=blocked_set(config.BlockedModels,access.ModelKey)
+local blockedTools=blocked_set(config.BlockedTools,function(value) return value:lower() end)
+
+function access.IsModelBlocked(ply,model)
+    return blockedModels[access.ModelKey(model)] == true and not access.HasSection(ply,"bypass_blacklist")
+end
+function access.IsToolBlocked(ply,tool)
+    return isstring(tool) and blockedTools[tool:lower()] == true and not access.HasSection(ply,"bypass_blacklist")
+end
+
 -- Read the shipped lists separately in each realm. Never trust a client's edited lists.
 access.Spawnlists = {}
 local models = {}
@@ -33,7 +54,7 @@ for _, name in ipairs(config.Lists) do
         local entries = {}
         for index, item in pairs(data.contents) do
             if istable(item) and item.type == "model" and isstring(item.model) then
-                models[item.model:lower()] = true
+                models[access.ModelKey(item.model)] = true
                 entries[index] = item
             end
         end
@@ -45,7 +66,8 @@ for _, name in ipairs(config.Lists) do
 end
 
 function access.CanSpawnModel(ply, model)
+    if access.IsModelBlocked(ply,model) then return false end
     return access.HasSection(ply, "spawnlists") and (
         access.HasSection(ply, "all_spawnlists") or access.HasSection(ply, "browser")
-        or (isstring(model) and models[model:lower()] == true))
+        or models[access.ModelKey(model)] == true)
 end

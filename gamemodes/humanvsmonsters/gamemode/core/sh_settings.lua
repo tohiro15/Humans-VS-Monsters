@@ -12,6 +12,10 @@ for key,path in pairs({General="general.lua",Teams="gameplay/teams.lua",
     QMenu="gameplay/qmenu.lua"}) do
     HVM.Config[key] = read(path,true)
 end
+local qmenuTabs=read("qmenu/tabs.lua",true)
+HVM.Config.QMenu.CreationTabs,HVM.Config.QMenu.ToolTabs=qmenuTabs.CreationTabs,qmenuTabs.ToolTabs
+HVM.Config.QMenu.BlockedModels=read("qmenu/blocked_models.lua",true)
+HVM.Config.QMenu.BlockedTools=read("qmenu/blocked_tools.lua",true)
 for key,name in pairs({StatusHUD="status_hud",PlayerNames="player_names",Crosshair="crosshair",
     TeamPicker="team_picker",Scoreboard="scoreboard",Sounds="sounds"}) do
     HVM.Config.UI[key] = read("ui/"..name..".lua",true)

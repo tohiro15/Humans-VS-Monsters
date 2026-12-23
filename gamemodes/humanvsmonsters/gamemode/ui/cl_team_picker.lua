@@ -617,13 +617,6 @@ local function create_frame()
             card:Think()
         end
         if #classes>1 then
-            local edge=carouselConfig.EdgeWidth or 34
-            local outer=centerW/2+centerW*ratio+gap
-            local veil=HVM.UI.EdgeVeil(carouselLayer,ScrW()/2-outer-edge,124,
-                2*(outer+edge),centerH,edge*2,carouselConfig.EdgeColor or Color(11,18,27,210))
-            veil.HVMCarouselVeil = true
-        end
-        if #classes>1 then
             local y = 124+centerH/2-20
             local outer = centerW/2+centerW*ratio+gap
             left = action(content,"←",function() move(-1) end)

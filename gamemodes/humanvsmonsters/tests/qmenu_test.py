@@ -12,8 +12,8 @@ lua = LuaRuntime(unpack_returned_tuples=True)
 g = lua.globals()
 g.py_read = lambda path: (WORKSPACE / path).read_text("utf-8-sig")
 def keyvalues(text):
-    models = re.findall(r'"model"\s+"([^"\n]+)"', text)
-    name = re.findall(r'"name"\s+"([^"\n]+)"', text)[-1]
+    models = re.findall(r'^\s*"model"[ \t]+"([^"\r\n]+)"', text, re.M)
+    name = re.findall(r'^\s*"name"[ \t]+"([^"\r\n]+)"', text, re.M)[-1]
     return lua.table(name=name, contents=lua.table_from([
         lua.table(type="model",model=model) for model in models]))
 g.py_keyvalues = keyvalues
@@ -23,6 +23,7 @@ function noop() end
 function IsValid(x) return type(x)=='table' and not x.invalid end
 function istable(x) return type(x)=='table' end
 function isstring(x) return type(x)=='string' end
+function isnumber(x) return type(x)=='number' end
 function isfunction(x) return type(x)=='function' end
 ErrorNoHalt=function(s) error(s) end
 now=0
@@ -91,6 +92,16 @@ end
 sam_root = WORKSPACE / "addons/[admin-system] sam/lua/sam"
 lua.execute((sam_root / "modules/hvm_spawnmenu.lua").read_text("utf-8-sig"))
 g.HVM.Config.QMenu = lua.execute((ROOT / "config/gameplay/qmenu.lua").read_text("utf-8-sig"))
+tabs = lua.execute((ROOT / "config/qmenu/tabs.lua").read_text("utf-8-sig"))
+g.HVM.Config.QMenu.CreationTabs = tabs.CreationTabs
+g.HVM.Config.QMenu.ToolTabs = tabs.ToolTabs
+g.HVM.Config.QMenu.BlockedModels = lua.execute((ROOT / "config/qmenu/blocked_models.lua").read_text("utf-8-sig"))
+g.HVM.Config.QMenu.BlockedTools = lua.execute((ROOT / "config/qmenu/blocked_tools.lua").read_text("utf-8-sig"))
+# Fixture entries never change the user's blacklist configuration.
+stock_models = re.findall(r'^\s*"model"[ \t]+"([^"\r\n]+)"', g.py_read("settings/spawnlist_default/001-construction props.txt"), re.M)
+g.blockedModel = stock_models[1]
+g.HVM.Config.QMenu.BlockedModels[1] = g.blockedModel
+g.HVM.Config.QMenu.BlockedTools[1] = "rope"
 for path in ("access/sh_access.lua", "classes/sh_permissions.lua"):
     lua.execute((ROOT / path).read_text("utf-8-sig"))
 lua.execute((sam_root / "sh_restrictions.lua").read_text("utf-8-sig"))
@@ -99,11 +110,21 @@ local access=HVM.Access
 assert(permissionDefaults.hvm_qmenu_spawnlists=='user' and permissionDefaults.hvm_qmenu_weapons=='admin')
 assert(permissionDefaults.hvm_suicide=='admin')
 local model=access.Spawnlists[1].contents[1].model
-assert(access.CanOpenMenu(p) and access.CanSpawnModel(p,model:upper()))
-assert(spawn('PlayerSpawnProp',model)==true and p.limitChecks>0)
+assert(access.CanOpenMenu(p) and access.CanSpawnModel(p,model:upper()),model..' / '..blockedModel)
+local spawnResult=spawn('PlayerSpawnProp',model)
+assert(spawnResult==true and p.limitChecks>0,tostring(spawnResult)..':'..model..':'..tostring(p.limitChecks))
 assert(spawn('PlayerSpawnProp','models/forbidden.mdl')==false)
 assert(spawn('PlayerSpawnObject','models/forbidden.mdl')==false)
 assert(spawn('PlayerSpawnRagdoll','models/forbidden.mdl')==false)
+assert(access.IsModelBlocked(p,blockedModel:upper()))
+assert(spawn('PlayerSpawnProp',blockedModel)==false)
+assert(not access.CanSpawnModel(p,blockedModel:gsub('/','\\')))
+assert(access.CanSpawnModel(p,model:gsub('/','\\')))
+p.class.Tools.rope=true
+assert(hook.Run('CanTool',p,{},'rope')==false)
+p.permissions.hvm_spawnmenu=true
+assert(hook.Run('CanTool',p,{},'rope')==false) -- class override does not bypass blacklist
+p.permissions.hvm_spawnmenu=nil
 for _,event in ipairs({'PlayerSpawnNPC','PlayerSpawnSENT','PlayerSpawnVehicle','PlayerSpawnSWEP','PlayerGiveSWEP'}) do
  assert(spawn(event,'fixture',{})==false,event)
 end
@@ -127,6 +148,8 @@ assert(access.CanOpenMenu(p) and spawn('PlayerSpawnProp',model)==true)
 assert(spawn('PlayerSpawnNPC','fixture')==false) -- override does not grant sections
 p.permissions.hvm_spawnmenu=nil;p.class.CanBuild=true
 p.admin=true
+assert(not access.IsModelBlocked(p,blockedModel) and not access.IsToolBlocked(p,'rope'))
+assert(spawn('PlayerSpawnProp',blockedModel)==true)
 assert(spawn('PlayerSpawnProp','models/any.mdl')==true and spawn('PlayerSpawnNPC','fixture')==true)
 p.limits=false
 assert(spawn('PlayerSpawnProp',model)==false and spawn('PlayerSpawnNPC','fixture')==false)
@@ -164,7 +187,9 @@ for name in pairs(HVM.Config.QMenu.CreationTabs) do
  originalTabs[name]={Function=function() return {original=true} end,Order=10}
 end
 originalTabs.NewAddon={Function=function() return {} end}
-local originalTools={{Name='AAAAAAA_Main'},{Name='DrGBase'},{Name='Utilities'},{Name='NewAddon'}}
+local originalTools={{Name='AAAAAAA_Main',Items={{ItemName='Constraints',Text='Constraints',
+ {ItemName='weld'},{ItemName='rope'}},{ItemName='EmptyAfterFilter',Text='Empty',
+ {ItemName='rope'}}}},{Name='DrGBase'},{Name='Utilities'},{Name='NewAddon'}}
 createdModels={}
 spawnmenu={GetCreationTabs=function() return originalTabs end,GetTools=function() return originalTools end,
  GetContentType=function() return function(_,item) createdModels[#createdModels+1]=item.model end end}
@@ -181,10 +206,14 @@ local content=tabs['#spawnmenu.content_tab'].Function()
 assert(not content.OldSpawnlists and #content.ContentNavBar.Tree.children==1)
 local root=content.ContentNavBar.Tree.children[1]
 assert(#root.children==2 and #createdModels>50 and content.selected)
+for _,model in ipairs(createdModels) do assert(model~=blockedModel) end
 assert(#spawnmenu.GetTools()==1 and spawnmenu.GetTools()[1].Name=='AAAAAAA_Main')
+assert(#spawnmenu.GetTools()[1].Items==1 and #spawnmenu.GetTools()[1].Items[1]==1)
+assert(spawnmenu.GetTools()[1].Items[1][1].ItemName=='weld')
 p.admin=true
 local full=spawnmenu.GetCreationTabs()
 assert(full.DrGBase and full.NewAddon and #spawnmenu.GetTools()==4)
+assert(#spawnmenu.GetTools()[1].Items==2 and #spawnmenu.GetTools()[1].Items[1]==2)
 assert(full['#spawnmenu.content_tab'].Function().original)
 p.admin=false
 assert(not spawnmenu.GetCreationTabs().DrGBase and #spawnmenu.GetTools()==1)
@@ -196,5 +225,17 @@ now=2;hook.events.Think['HVM.QMenu.RankChanges']();assert(reloads==1)
 p.permissions.hvm_qmenu_weapons=false
 now=3;hook.events.Think['HVM.QMenu.RankChanges']();assert(reloads==2)
 assert(not spawnmenu.GetCreationTabs()['#spawnmenu.category.weapons'])
+-- Copy a ready-to-paste Lua entry from the model's real context-menu hook.
+local copied
+function SetClipboardText(value) copied=value end
+local context={AddOption=function(_,text,fn)
+ assert(text=='Скопировать строку запрета HVM');fn();return {SetIcon=noop}
+end}
+hook.events.SpawnmenuIconMenuOpen['HVM.QMenu.CopyModelRule'](context,
+ {GetModelName=function() return 'MODELS\\props_c17\\oildrum001.mdl' end},'model')
+assert(copied=='"models/props_c17/oildrum001.mdl",')
+-- A grant of only the bypass permission restores items/tools without opening other tabs.
+p.permissions.hvm_qmenu_bypass_blacklist=true
+assert(#spawnmenu.GetTools()[1].Items[1]==2 and not spawnmenu.GetCreationTabs().DrGBase)
 ''')
 print("PASS: user-only tree and tabs, untouched admin views, live rank refresh without reload loop")

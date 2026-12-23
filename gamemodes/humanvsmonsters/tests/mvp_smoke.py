@@ -51,8 +51,8 @@ g.file = lua.table(Find=find_lua,Exists=lambda path,mount: (ROOT/resolve_lua(pat
                   Read=lambda path,mount: (ROOT.parents[2]/path).read_text('utf-8-sig'))
 def keyvalues_spawnlist(text):
     # Only the native KeyValues parser is mocked; use real shipped model paths.
-    names = re.findall(r'"name"\s+"([^"\n]+)"', text)
-    models = re.findall(r'"model"\s+"([^"\n]+)"', text)
+    names = re.findall(r'^\s*"name"[ \t]+"([^"\r\n]+)"', text, re.M)
+    models = re.findall(r'^\s*"model"[ \t]+"([^"\r\n]+)"', text, re.M)
     return lua.table(name=names[-1], contents=lua.table_from([
         lua.table(type='model',model=model) for model in models]))
 g.py_keyvalues = keyvalues_spawnlist
@@ -104,7 +104,7 @@ player={GetAll=function() return players end}
 sql={Query=function(s) return py_query(s) end,LastError=function() return py_error() end}
 function sql.SQLStr(s) return "'"..s:gsub("'","''").."'" end
 function NewPlayer(id,bot)
- local p={id=id,side=0,nw='',network={},spawns=0,bot=bot}
+ local p={id=id,side=0,nw='',network={},spawns=0,bot=bot,given={}}
  function p:IsBot() return self.bot==true end
  function p:IsPlayer() return true end
  function p:IsAdmin() return false end
@@ -118,7 +118,8 @@ function NewPlayer(id,bot)
  function p:Nick() return 'test' end
  function p:Alive() return true end
  function p:Spawn() self.spawns=self.spawns+1; GM:PlayerSpawn(self) end
- function p:Give(w) self.lastWeapon=w; return {} end
+ function p:StripWeapons() self.given={} end
+ function p:Give(w) self.lastWeapon=w;self.given[w]=true;return {} end
  return setmetatable(p,{__index=function(_,key) if key:sub(1,4)~='HVM_' then return noop end end})
 end
 """)
@@ -208,7 +209,8 @@ now=2
 t.Choose(p,1,'medic')
 assert(p.spawns==1 and p.nw=='fighter' and p.HVM_ClassID=='medic')
 p:Spawn()
-assert(p.nw=='medic' and p.lastWeapon=='weapon_medkit')
+assert(p.nw=='medic')
+for _,weapon in ipairs(HVM.Classes.Get('medic').Weapons) do assert(p.given[weapon]) end
 p.HVM_TeamPickerOpen=true
 now=3
 t.Choose(p,2,'mock_player')

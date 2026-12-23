@@ -47,6 +47,7 @@ for event in pairs(access.ManagedSpawnEvents) do
 end
 
 local function can_tool(ply, tool)
+    if access.IsToolBlocked(ply,tool) then return false end
     if not access.HasSection(ply, "tools") then return false end
     if tool == "duplicator" and not access.HasSection(ply, "dupes") then return false end
     if access.HasSpawnMenuOverride(ply) then return true end

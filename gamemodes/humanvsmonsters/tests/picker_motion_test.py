@@ -201,13 +201,27 @@ assert(find('HVMIntroContent',true).alpha==255)
 assert(HVM.UI.CarouselAlpha(-2,1.02,1.9)==0 and HVM.UI.CarouselAlpha(1,1.02,1.9)==255)
 -- Logo uses one static large font and a balanced matrix stack, not one font per size.
 local drawn,stack=0,0
-draw.SimpleText=function() drawn=drawn+1 end
+local clippingDisabled=false
+function DisableClipping(value)
+ local old=clippingDisabled;clippingDisabled=value;return old
+end
+draw.SimpleText=function()
+ assert(clippingDisabled) -- VGUI clips negative local text coordinates before the matrix
+ drawn=drawn+1
+end
 function Matrix() return {Translate=noop,Scale=noop} end
 cam={PushModelMatrix=function(_,multiply) assert(multiply);stack=stack+1 end,
  PopModelMatrix=function() stack=stack-1 end}
 assert(HVM.UI.BrandScale(0)==1 and HVM.UI.BrandScale(1)<1)
 HVM.UI.DrawBrand(320,120,'HVM.UI.IntroBrand',HVM.UI.BrandScale(1))
-assert(drawn==6 and stack==0)
+assert(drawn==6 and stack==0 and not clippingDisabled)
+clippingDisabled=true
+HVM.UI.DrawBrand(320,120,'HVM.UI.IntroBrand',HVM.UI.BrandScale(0.5))
+assert(drawn==12 and stack==0 and clippingDisabled)
+clippingDisabled=false
+HVM.UI.DrawBrand(320,120,'HVM.UI.IntroBrand',1)
+assert(drawn==18 and stack==0 and not clippingDisabled)
+assert(HVM.UI.EdgeVeil==nil) -- no striped darkening layer; only card alpha remains
 -- Geometric stencil has cut-out corners, unlike textured RoundedBox masks.
 local polygon
 draw.NoTexture=function() noTexture=true end

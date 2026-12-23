@@ -8,6 +8,9 @@
 | gameplay/teams.lua | Стороны, цвета, цели, политика ботов; Key задаёт папку классов |
 | gameplay/monster_slots.lua | Лимит монстров и его увеличение |
 | gameplay/qmenu.lua | Права разделов QMenu, вкладки и разрешённые spawnlists; docs/QMENU.md |
+| qmenu/blocked_models.lua | Список запрещённых пропов: вставьте строку из меню ПКМ |
+| qmenu/blocked_tools.lua | Список запрещённых инструментов: ID из ПКМ → Копировать |
+| qmenu/tabs.lua | Технические ID левых/правых вкладок; обычно менять не нужно |
 | gameplay/progression.lua, rounds.lua | Заготовки прогрессии и вылазок |
 | classes/humans/, classes/monsters/ | Отдельный файл каждой роли, автоматическое обнаружение |
 | ui/status_hud.lua | Шкалы здоровья/брони и их анимация |
