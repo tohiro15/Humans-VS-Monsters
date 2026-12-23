@@ -1,4 +1,4 @@
-"""Send full commit messages to Discord; no third-party Python packages required."""
+"""Send readable change summaries to Discord; standard library only."""
 import json
 import os
 import re
@@ -57,6 +57,45 @@ def commits_from_event(event, environment):
     return commits
 
 
+def commit_summary(message):
+    """Keep the title and human changes, omitting legacy verification sections."""
+    lines = message.strip().splitlines()
+    title = lines[0].strip() if lines else "Без описания"
+    entries, plain = [], []
+    for raw in lines[1:]:
+        line = raw.strip()
+        if re.match(r"(?i)^(проверка|проверки|тесты|tests?|testing|validation)\s*:", line):
+            break
+        if not line or re.fullmatch(r"(?i)(изменения(?:\s*\(diff\))?|changes|diff)\s*:", line):
+            continue
+        match = re.match(r"^([+~-])\s+(.+)$", line)
+        if match:
+            entries.append((match[1], match[2]))
+        else:
+            plain.append(("~", line))
+    return title, entries or plain
+
+
+def display_parts(entries, limit=3800):
+    """Unmarked diff lines stay neutral; preserve colors when splitting a line."""
+    parts, current, units = [], [], 0
+    for kind, text in entries:
+        prefix = "+ " if kind == "+" else "- " if kind == "-" else "  "
+        # A commit can contain Markdown. Keep it inside this single diff fence.
+        text = text.replace("```", "'''")
+        for segment in chunks(text, limit - 2):
+            line = prefix + segment
+            size = len(line.encode("utf-16-le")) // 2
+            if current and units + 1 + size > limit:
+                parts.append("\n".join(current))
+                current, units = [], 0
+            units += size + (1 if current else 0)
+            current.append(line)
+    if current:
+        parts.append("\n".join(current))
+    return parts or [""]
+
+
 def payloads(event, environment):
     repository = environment["GITHUB_REPOSITORY"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -66,20 +105,20 @@ def payloads(event, environment):
         sha = commit["id"]
         if not re.fullmatch(r"[0-9a-fA-F]{40,64}", sha):
             raise ValueError("Некорректный SHA в событии GitHub.")
-        message = commit.get("message", "") or "Без описания"
-        parts = chunks(message)
+        title, entries = commit_summary(commit.get("message", "") or "Без описания")
+        parts = display_parts(entries)
         for index, part in enumerate(parts, 1):
-            # Existing Markdown fences remain text instead of being wrapped twice.
-            description = part if "```" in part else "```diff\n" + part + "\n```"
+            embed = {
+                "title": chunks(title, 220)[0] + (f" · {index}/{len(parts)}" if len(parts) > 1 else ""),
+                "url": f"https://github.com/{repository}/commit/{sha}",
+                "color": 0x4691EB,
+                "footer": {"text": chunks(f"{sha[:7]} · {repository} · {branch}", 1500)[0]},
+            }
+            if part:
+                embed["description"] = "```diff\n" + part + "\n```"
             yield {
                 "allowed_mentions": {"parse": []},
-                "embeds": [{
-                    "title": "Коммит " + sha[:7] + (f" · часть {index}/{len(parts)}" if len(parts) > 1 else ""),
-                    "url": f"https://github.com/{repository}/commit/{sha}",
-                    "description": description,
-                    "color": 0x4691EB,
-                    "footer": {"text": chunks(f"{repository} · {branch}", 1500)[0]},
-                }],
+                "embeds": [embed],
             }
 
 

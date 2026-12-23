@@ -1,4 +1,4 @@
-name: Discord — полные описания коммитов
+name: Discord — изменения проекта
 
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Отправить полное описание в Discord
+      - name: Отправить понятный список изменений в Discord
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python3 .github/scripts/notify_discord.py
