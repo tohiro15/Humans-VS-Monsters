@@ -399,11 +399,8 @@ function scoreboard.BuildProfile(ply)
         preview:SetSize(profile:GetWide() - 24, 190)
         preview:SetMouseInputEnabled(false)
         preview:SetKeyboardInputEnabled(false)
-        preview:SetAnimated(false)
         preview:SetModel(model)
-        preview.LayoutEntity = function(_, ent)
-            ent:SetAngles(Angle(0, 38, 0))
-        end
+        HVM.UI.ModelPose(preview,HVM.Classes.ForPlayer(ply),38)
         get_model_preview_camera(preview)
         y = y + 196
     end

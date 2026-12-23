@@ -63,5 +63,6 @@ return {
         "weapon_fists",
         "weapon_physgun",
         "gmod_tool",
+        "weapon_crowbar",
     },
 }

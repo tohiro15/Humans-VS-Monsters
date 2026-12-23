@@ -110,7 +110,8 @@ local activeSize = (fonts.CardTitle or {18})[1]
 local sideSize = (fonts.CardSideTitle or {21})[1]
 for size = math.min(activeSize,sideSize), math.max(activeSize,sideSize) do
     surface.CreateFont("HVM.UI.CardTitle." .. size, {
-        font="Roboto", size=size, weight=(fonts.CardTitle or {18,700})[2], extended=true, antialias=true
+        font=(fonts.CardTitle or {})[3] or "Roboto", size=size,
+        weight=(fonts.CardTitle or {18,700})[2], extended=true, antialias=true
     })
 end
 function HVM.UI.CardTitleFont(open)

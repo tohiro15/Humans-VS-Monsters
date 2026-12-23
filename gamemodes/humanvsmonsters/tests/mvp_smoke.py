@@ -159,7 +159,10 @@ assert(not classes.IsAvailable(road))
 classes.Register('mock_player',{Team=2,Name='Fixture',Backend='player',Order=-100,Weapons={'weapon_fists'},Abilities={}})
 local fallback=classes.Get('mock_player')
 fallback.Enabled=false
-assert(classes.Default(2)==nil and classes.List(2)[1]==road)
+assert(classes.Default(2)==nil)
+local found=false
+for _,class in ipairs(classes.List(2)) do if class==road then found=true end end
+assert(found) -- new earlier NPC definitions may be added by the server owner
 fallback.Enabled=true
 local original=scripted_ents
 scripted_ents={GetStored=function() return {} end,GetMember=function(_,key)
@@ -208,22 +211,26 @@ assert(hook.Run('CanProperty',p)==nil)
 p.granted=false
 assert(not HVM.Access.HasSpawnMenuOverride(p))
 assert(hook.Run('PlayerSpawnNPC',p)==false)
--- Same-team class changes are queued and cannot heal or refill ammo.
+-- Confirmed same-team changes immediately use the regular spawn/loadout path.
 p.HVM_TeamPickerOpen=true
 now=2
 t.Choose(p,1,'medic')
-assert(p.spawns==1 and p.nw=='fighter' and p.HVM_ClassID=='medic')
-p:Spawn()
+assert(p.spawns==2 and p.nw=='medic' and p.HVM_ClassID=='medic')
 assert(p.nw=='medic')
 for _,weapon in ipairs(HVM.Classes.Get('medic').Weapons) do assert(p.given[weapon]) end
+-- Reapplying exactly the active class/loadout must not offer a free refill.
 p.HVM_TeamPickerOpen=true
-now=3
+now=2.8
+t.Choose(p,1,'medic')
+assert(p.spawns==2)
+p.HVM_TeamPickerOpen=true
+now=4
 t.Choose(p,2,'mock_player')
 assert(p.nw=='mock_player')
 local q=NewPlayer('76561198000000002')
 players={p,q}
 GM:PlayerInitialSpawn(q)
-now=4
+now=5
 t.Choose(q,2,'mock_player')
 assert(q:Team()==0) -- last monster slot is occupied
 t.Register({ID=3,Key='test',Name='Test',Color=Color(1,2,3)})
@@ -530,12 +537,17 @@ local body={Health=function() return 9000 end,GetMaxHealth=function() return 125
 p.GetNW2Entity=function() return body end
 p.side=2
 HVM.Classes.Register('test_body_hud',{Team=2,Backend='drgbase',Adapter='siren_head',
- Abilities={{ID='slash',Name='Взмах',Key='ЛКМ',Cooldown='HVM.Primary'}}})
+ Abilities={{ID='slash',Name='Взмах',Key='ЛКМ',Cooldown='HVM.Primary'}},
+ Controls={{ID='fixed',Name='Кнопка аддона',Key='R'}}})
 p:SetNW2String('HVM.Class','test_body_hud')
 lastTexts={}
 hooks.HUDPaint['HVM.StatusHUD.Paint']()
 hooks.HUDPaint['HVM.CombatHUD.Paint']()
 assert(lastTexts['9000'] and lastTexts['1.5'] and not lastTexts['12'])
+assert(lastTexts['Кнопка аддона'] and lastTexts['R'])
+local freddy=HVM.Classes.Get('fnaf1_freddy')
+local hints=HVM.Classes.ActionHints(freddy)
+assert(#hints==5 and hints[3].Slot==3 and hints[4].Slot==nil and hints[5].Slot==nil)
 selectedWeapon=nil
 assert(hook.Run('PlayerBindPress',p,'invnext',true)==nil and not selectedWeapon)
 local previous=claws

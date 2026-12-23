@@ -93,18 +93,16 @@ function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
     for index, value in ipairs(loadout) do
         if not ply.HVM_AbilityLoadout or ply.HVM_AbilityLoadout[index] ~= value then changedLoadout = true end
     end
-    -- On an existing side, equipment changes take effect at the next normal spawn.
+    -- Confirmed changes use the same spawn/cleanup path as switching sides.
     ply.HVM_ClassID = classID
     ply.HVM_AbilityLoadout = loadout
     ply.HVM_TeamPickerOpen = false
     ply.HVM_ChoosingTeam = false
     ply.HVM_HasChosenTeam = true
     ply:SetTeam(teamID)
-    if not sameTeam then
+    if not sameTeam or changedClass or changedLoadout then
         ply:SetNW2String("HVM.Class", classID)
         ply:Spawn()
-    elseif changedClass or changedLoadout then
-        ply:ChatPrint("Класс и набор способностей изменятся при следующем возрождении.")
     end
 
     net.Start(messages.CHOSEN)

@@ -17,6 +17,7 @@ color_white=Color(255,255,255)
 utf8={len=function(s) return py_utf8_len(s) end,sub=function(s,a,b) return py_utf8_sub(s,a,b) end}
 function IsValid(x) return type(x)=='table' and not x.invalid end
 function isstring(x) return type(x)=='string' end
+function istable(x) return type(x)=='table' end
 local vm={}
 vm.__add=function(a,b) return Vector(a.x+b.x,a.y+b.y,a.z+b.z) end
 vm.__mul=function(a,b) return Vector(a.x*b,a.y*b,a.z*b) end
@@ -44,6 +45,15 @@ function Material() return {IsError=function() return true end} end
 net={receivers={},Receive=function(n,f) net.receivers[n]=f end,
  ReadBool=function() return canCloseRead~=false end,ReadVector=function() return Vector(0,0,0) end,
  ReadFloat=function() return 75 end}
+sentChoices=0
+net.Start=noop net.WriteUInt=noop net.WriteString=noop
+net.SendToServer=function() sentChoices=sentChoices+1 end
+function LocalPlayer() return {Team=function() return 1 end,
+ GetNW2String=function(_,key,default)
+  if key=='HVM.Class' then return 'class4' end
+  if key=='HVM.Ability.1' then return 'strike' end
+  return default
+ end} end
 controls={}
 local methods={}
 function methods:SetSize(w,h) self.w,self.h=w,h end
@@ -52,6 +62,7 @@ function methods:SetPos(x,y) self.x,self.y=x,y end
 function methods:GetWide() return self.w or 400 end
 function methods:GetTall() return self.h or 400 end
 function methods:SetText(s) self.text=s end
+function methods:Dock(dock) self.dock=dock end
 function methods:SetVisible(v) self.visible=v end
 function methods:SetAlpha(v) self.alpha=v end
 function methods:SetModel(s) self.model=s;self.modelCalls=(self.modelCalls or 0)+1 end
@@ -79,12 +90,19 @@ for i=1,4 do classes[i]={ID='class'..i,Name='Class '..i,Description='Description
 classes[2].Name='Существо с просёлочной дороги'
 classes[4].Abilities={{ID='strike',Name='Удар',Description='Ближняя атака.',Options={
  {ID='strike',Name='Удар'},{ID='heavy',Name='Тяжёлый удар'},{ID='locked',Name='Закрыто',Locked=true}}}}
+classes[4].Controls={{ID='fixed',Name='Фиксированная кнопка',Key='R',Description='Кнопка аддона.'}}
 HVM={Config={UI={Sounds={},TeamPicker={},Theme={Text=color_white,Muted=color_white},Fonts={}}},
  UI={},Constants={Team={MONSTERS=2}},Teams={Messages={OPEN='open',UPDATE='update',
  REJECTED='reject',CHOSEN='chosen',CLOSED='closed'},List=function() return {side} end,
  GetConfig=function() return side end,ReadPickerState=noop},Classes={
  ReadManifest=noop,List=function() return classes end,
  PreviewModel=function(c) return c.Model end}}
+function HVM.Classes.ActionHints(c)
+ local result={}
+ for slot,a in ipairs(c.Abilities or {}) do result[#result+1]={Slot=slot,Ability=a} end
+ for _,a in ipairs(c.Controls or {}) do result[#result+1]={Ability=a} end
+ return result
+end
 function tick(dt)
  now=now+dt
  for _,p in ipairs(controls) do
@@ -99,6 +117,7 @@ function find(key,value)
  error('missing '..key..' '..tostring(value))
 end
 ''')
+lua.globals().HVM.Config.UI.Fonts = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig")).Fonts
 for path in (ROOT / "ui/cl_theme.lua", ROOT / "ui/cl_components.lua", ROOT / "ui/cl_team_picker.lua"):
     text = path.read_text("utf-8-sig")
     lua.execute("assert(loadstring(...))", text)
@@ -108,9 +127,14 @@ net.receivers.open()
 find('HVMSideID',1):DoClick()
 local first,second,third=find('HVMClassID','class1'),find('HVMClassID','class2'),find('HVMClassID','class3')
 local left,right=find('HVMDirection',-1),find('HVMDirection',1)
+assert(left.visible and right.visible and second.HVMLayout.open==1) -- middle of four is #2
+for _,p in ipairs(controls) do
+ assert(not (not p.invalid and type(p.text)=='string' and p.text:match('^%d+ / %d+$')))
+end
+left:DoClick();tick(0.31)
 assert(not left.visible and right.visible)
 assert(first.HVMLayout.open==1 and second.HVMLayout.open==0)
-assert(first.HVMTitleFont=='HVM.UI.CardTitle.18' and second.HVMTitleFont=='HVM.UI.CardTitle.21')
+assert(first.HVMTitleFont=='HVM.UI.CardTitle.18' and second.HVMTitleFont=='HVM.UI.CardTitle.20')
 assert(second.HVMTitleHeight>25) -- long side title reserves multiple lines
 local name=find('HVMClassTitle',true)
 for _,p in ipairs(controls) do
@@ -132,7 +156,7 @@ end
 tick(0.16)
 assert(find('HVMClassID','class1')==first and find('HVMClassID','class2')==second)
 assert(first.HVMLayout.open==0 and second.HVMLayout.open==1)
-assert(first.HVMTitleFont=='HVM.UI.CardTitle.21' and second.HVMTitleFont=='HVM.UI.CardTitle.18')
+assert(first.HVMTitleFont=='HVM.UI.CardTitle.20' and second.HVMTitleFont=='HVM.UI.CardTitle.18')
 assert(left.visible and right.visible)
 -- Previous moves the actual existing panels right, without rebuilding them.
 x1,x2=first.x,second.x
@@ -169,6 +193,26 @@ find('HVMAbilityOption','heavy'):DoClick()
 assert(HVM.TeamPicker.SelectedAbilities[1]=='heavy')
 find('HVMAbilityOption','locked'):DoClick()
 assert(HVM.TeamPicker.SelectedAbilities[1]=='heavy')
+-- A changed loadout requires an explicit confirmation; cancel sends nothing.
+find('HVMDeploy',true):DoClick()
+assert(sentChoices==0 and find('HVMConfirmation',true))
+local modal=find('HVMConfirmation',true)
+assert(modal.x==0 and modal.y==0 and modal.w==ScrW() and modal.h==ScrH())
+assert(rawget(modal,'dock')==nil) -- ignore the owner's DFrame title/border docking padding
+find('HVMConfirmCancel',true):DoClick()
+assert(sentChoices==0 and HVM.TeamPicker.Stage=='details')
+find('HVMDeploy',true):DoClick()
+find('HVMConfirmAccept',true):DoClick()
+assert(sentChoices==1)
+-- Fixed controls get descriptions, but never become selectable network slots.
+find('HVMAbilitySlot',2):DoClick()
+assert(HVM.TeamPicker.OpenAbilitySlot==2 and HVM.TeamPicker.SelectedAbilities[2]==nil)
+find('HVMBack',true):DoClick()
+assert(find('HVMClassID','class4').HVMLayout.open==1) -- preserve cursor on return
+HVM.Classes.List()[4]=nil
+net.receivers.open()
+find('HVMSideID',1):DoClick()
+assert(find('HVMClassID','class2').HVMLayout.open==1) -- three classes start at #2 too
 
 screenW,screenH=640,480
 net.receivers.open()
@@ -249,4 +293,35 @@ assert(inside(50,40) and inside(50,1))
 assert(not inside(1,1) and not inside(99,1) and not inside(99,79) and not inside(1,79))
 ''')
 print("PASS: Lua 5.1 bounded carousel, wrapped animated titles, model retry, ability options and geometric stencil")
+lua.execute(r'''
+-- Text helpers measure full paragraphs, but summaries reserve complete lines.
+local long=string.rep('Очень длинное описание монстра. ',30)
+local flow=HVM.UI.FlowLabel(nil,long,'Body',color_white,18)
+flow:PerformLayout(160)
+assert(flow.h>68 and flow.text:find('\n'))
+local summary=HVM.UI.BoundedText(long,'HVM.UI.Body',160,40)
+local _,height=HVM.UI.WrapText(summary,'HVM.UI.Body',160)
+assert(height<=40 and summary:sub(-#'…')=='…')
+assert(HVM.UI.BoundedText(long,'HVM.UI.Body',160,1)=='')
+-- Poses select the addon idle after model creation and continue advancing it.
+ACT_IDLE=1
+local resetCount,frames=0,0
+local ent={LookupSequence=function(_,name) return name=='idle2' and 0 or -1 end,
+ ResetSequence=function(_,seq) assert(seq==0);resetCount=resetCount+1 end,
+ SetCycle=function(_,n) assert(n==0) end,SetPlaybackRate=function(_,rate) assert(rate==1) end,
+ SetAngles=function(_,angle) lastYaw=angle.y end}
+local preview={RunAnimation=function() frames=frames+1 end}
+HVM.UI.ModelPose(preview,{Preview={Sequence='idle2',Yaw=-78}},12)
+preview:LayoutEntity(ent);preview:LayoutEntity(ent)
+assert(resetCount==1 and frames==2 and lastYaw==-78) -- valid sequence zero is retained
+scripted_ents={GetMember=function(_,key) if key=='IdleAnimation' then return 'idle2' end end}
+HVM.UI.ModelPose(preview,{EntityClass='fixture'},38)
+preview.HVMPoseEntity=nil
+preview:LayoutEntity(ent)
+assert(resetCount==2 and lastYaw==38)
+local other={LookupSequence=function() return -1 end,SelectWeightedSequence=function() return 7 end,
+ ResetSequence=function(_,seq) assert(seq==7) end,SetCycle=noop,SetPlaybackRate=noop,SetAngles=noop}
+preview:LayoutEntity(other) -- changed entity and activity fallback
+''')
+print("PASS: full flowing descriptions, bounded UTF-8 summaries, explicit/addon idle poses and sequence-zero handling")
 

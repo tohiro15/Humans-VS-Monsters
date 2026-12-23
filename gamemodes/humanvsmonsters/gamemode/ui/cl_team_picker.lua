@@ -8,7 +8,15 @@ picker.Frame, picker.IsOpen, picker.StatusText = nil, false, ""
 
 local play_sound, label, action = HVM.UI.PlaySound, HVM.UI.Label, HVM.UI.Button
 
+local function dismiss_confirmation()
+    local open = IsValid(picker.Confirmation)
+    if open then picker.Confirmation:Remove() end
+    picker.Confirmation = nil
+    return open
+end
+
 local function remove_frame()
+    dismiss_confirmation()
     if IsValid(picker.Frame) then picker.Frame:Remove() end
     picker.Frame, picker.IsOpen = nil, false
     gui.EnableScreenClicker(false)
@@ -19,6 +27,7 @@ local function remove_frame()
 end
 
 local function close_request()
+    if dismiss_confirmation() then return end
     if not picker.CanClose then return end
     net.Start(messages.CLOSE_REQUEST)
     net.SendToServer()
@@ -162,8 +171,7 @@ local function portrait(parent, side, class, material, interactive)
     end
     panel:SetAmbientLight(Color(150, 165, 185))
     panel:SetDirectionalLight(BOX_FRONT, side.Color)
-    panel.HVMYaw = 12
-    panel.LayoutEntity = function(self, ent) ent:SetAngles(Angle(0, self.HVMYaw, 0)) end
+    HVM.UI.ModelPose(panel,class,12)
     if interactive then
         panel.OnMousePressed = function(self, button)
             if button ~= MOUSE_LEFT then return end
@@ -328,8 +336,9 @@ local function create_frame()
         back:Dock(BOTTOM)
         back:SetTall(36)
         back.HVMBack = true
-        local deploy = action(footer, "ВСТУПИТЬ В ИГРУ  →", function()
+        local function submit()
             if unavailable(side) or not class_available(class) or picker.SelectedClass ~= class.ID then return end
+            if not picker.IsOpen or not IsValid(frame) then return end
             net.Start(messages.CHOOSE)
             net.WriteUInt(side.ID, 8)
             net.WriteString(class.ID)
@@ -337,6 +346,20 @@ local function create_frame()
             for i = 1, 3 do net.WriteString(picker.SelectedAbilities[i] or "") end
             net.SendToServer()
             play_sound("TeamPickerSelect")
+        end
+        local deploy = action(footer, "ВСТУПИТЬ В ИГРУ  →", function()
+            if IsValid(picker.Confirmation) then return end
+            local ply = LocalPlayer()
+            local changed = picker.CanClose and (ply:Team() ~= side.ID or ply:GetNW2String("HVM.Class","") ~= class.ID)
+            if picker.CanClose and not changed then
+                for i,ability in ipairs(class.Abilities or {}) do
+                    local choice = picker.SelectedAbilities[i] or ability.ID
+                    if ply:GetNW2String("HVM.Ability."..i,ability.ID) ~= choice then changed=true break end
+                end
+            end
+            if changed then
+                picker.Confirmation = HVM.UI.Confirm(frame,"Вы уверены, что хотите поменять набор и класс?",submit,accent)
+            else submit() end
         end, true)
         deploy.HVMDeploy = true
         deploy.HVMAccent = accent
@@ -346,12 +369,13 @@ local function create_frame()
         deploy.Think = function(self) self:SetEnabled(not unavailable(side) and class_available(class)) end
         local scroll = vgui.Create("DScrollPanel", right)
         scroll:Dock(FILL)
-        label(scroll, class.Name, "Heading", theme.Text, 36)
-        label(scroll, class.Description or "", "Body", theme.Muted, 68)
+        HVM.UI.FlowLabel(scroll, class.Name, "ClassHeading", theme.Text)
+        HVM.UI.FlowLabel(scroll, class.Description or "", "ClassBody", theme.Muted, 18)
         label(scroll, "СПОСОБНОСТИ", "Small", accent, 24)
+        local hints = HVM.Classes.ActionHints(class)
         local slots = vgui.Create("DPanel", scroll)
         slots:Dock(TOP)
-        slots:SetTall(150)
+        slots:SetTall(#hints*50)
         slots.Paint = nil
         local options = vgui.Create("DPanel", scroll)
         options:Dock(TOP)
@@ -364,7 +388,7 @@ local function create_frame()
         local slotButtons = {}
         local function open_options(ability, slot)
             options:Clear()
-            local choices = ability and ability.Options or {}
+            local choices = hints[slot] and hints[slot].Slot and ability and ability.Options or {}
             picker.OpenAbilitySlot = slot
             options:DockMargin(0,12,0,12)
             options:DockPadding(0,12,0,0)
@@ -394,6 +418,7 @@ local function create_frame()
                     panelHeight=panelHeight+extraHeight
                 end
                 local statusText = locked and "Способность пока недоступна."
+                    or (hints[slot] and not hints[slot].Slot and "Управление задаётся аддоном NPC.")
                     or "Варианты замены для этого слота не настроены."
                 local _, statusHeight = HVM.UI.WrapText(statusText,"HVM.UI.Small",textWidth)
                 label(options,statusText,"Small",locked and theme.Muted or accent,statusHeight+12)
@@ -406,7 +431,7 @@ local function create_frame()
                 local locked = ability.Locked or option.Locked
                 local row = action(options, "", function()
                     if locked then return end
-                    picker.SelectedAbilities[slot] = option.ID
+                    picker.SelectedAbilities[hints[slot].Slot] = option.ID
                     slotButtons[slot].HVMChoice = option.Name
                     play_sound("TeamPickerSelect")
                 end)
@@ -416,7 +441,7 @@ local function create_frame()
                 row:DockMargin(0,0,0,6)
                 row:SetEnabled(not locked)
                 row.Paint = function(self, rw, rh)
-                    local selected = picker.SelectedAbilities[slot] == option.ID
+                    local selected = picker.SelectedAbilities[hints[slot].Slot] == option.ID
                     HVM.UI.AngularPanel(0,0,rw,rh,self:IsHovered() and theme.Raised or theme.Surface)
                     HVM.UI.DrawAbilityIcon(locked and "locked" or option.ID,12,16,28,locked and theme.Muted or accent)
                     draw.SimpleText(HVM.UI.FitText(option.Name,"HVM.UI.Body",rw-170), "HVM.UI.Body", 52, 9, locked and theme.Muted or theme.Text)
@@ -433,13 +458,13 @@ local function create_frame()
                 detail:SetText(locked and "Недоступно · " .. (option.Description or "в разработке") or (option.Description or ""))
             end
         end
-        for i = 1, 3 do
-            local ability = class.Abilities and class.Abilities[i]
+        for i, hint in ipairs(hints) do
+            local ability, choice = hint.Ability, hint.Slot and picker.SelectedAbilities[hint.Slot]
             local slot = action(slots, "", function() open_options(ability,i) end)
             slotButtons[i] = slot
             slot.HVMAbilitySlot = i
             for _, option in ipairs(ability and ability.Options or {}) do
-                if option.ID == picker.SelectedAbilities[i] then slot.HVMChoice = option.Name end
+                if option.ID == choice then slot.HVMChoice = option.Name end
             end
             slot:Dock(TOP)
             slot:SetTall(46)
@@ -457,20 +482,21 @@ local function create_frame()
                 draw.SimpleText(keyLabel,"HVM.UI.Small",8+keyWidth/2,sh/2,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
                 local textX = keyWidth+20
                 draw.SimpleText(HVM.UI.FitText(self.HVMChoice or (ability and ability.Name or "Слот недоступен"),"HVM.UI.Small",math.max(8,sw-textX-48)), "HVM.UI.Small", textX, 9, theme.Text)
-                local multiple = ability and #(ability.Options or {})>1
+                local multiple = hint.Slot and #(ability.Options or {})>1
                 draw.SimpleText(ability and not ability.Locked and (multiple and "ВЫБРАТЬ ПРИЁМ  ›" or "ПОДРОБНЕЕ  ›") or "В РАЗРАБОТКЕ", "HVM.UI.Small", textX, 27, theme.Muted)
                 if ability and sw >= 320 then
-                    HVM.UI.DrawAbilityIcon(ability.Locked and "locked" or picker.SelectedAbilities[i] or ability.ID,
+                    HVM.UI.DrawAbilityIcon(ability.Locked and "locked" or (hint.Slot and picker.SelectedAbilities[hint.Slot]) or ability.ID,
                         sw-40, sh/2-14, 28, ability.Locked and theme.Muted or accent)
                 end
             end
         end
-        local initialSlot = math.max(1,math.min(3,picker.OpenAbilitySlot or 1))
-        open_options(class.Abilities and class.Abilities[initialSlot],initialSlot)
+        local initialSlot = math.max(1,math.min(#hints,picker.OpenAbilitySlot or 1))
+        if hints[initialSlot] then open_options(hints[initialSlot].Ability,initialSlot) end
     end
     show_classes = function(side)
         local accent = HVM.UI.Accent(side.ID)
         if unavailable(side) then picker.ShowSides() return end
+        local entering = currentSide ~= side
         currentSide = side
         picker.Stage, picker.SelectedTeam, picker.SelectedClass = "classes", side.ID, nil
         picker.StatusText, picker.SlideUntil = "", 0
@@ -489,12 +515,12 @@ local function create_frame()
             empty:SetPos(40,math.max(140,(ScrH()-100)/2))
             return
         end
-        cursor = math.max(1,math.min(cursor,#classes))
+        cursor = entering and math.ceil(#classes/2) or math.max(1,math.min(cursor,#classes))
         local w,h = area()
         local ratio,gap = 0.62,24
         local centerW = #classes==1 and math.min(420,w*0.8) or math.min(350,(w-120-2*gap)/(1+2*ratio))
         local centerH = math.min(490,h-58)
-        local cards, left, right, counter = {}
+        local cards, left, right = {}
         local carouselConfig = HVM.Config.UI.TeamPicker.Carousel or {}
         local duration = math.max(0.01,carouselConfig.Duration or 0.30)
         local spacing = centerW/2+centerW*ratio/2+gap
@@ -514,7 +540,6 @@ local function create_frame()
         local function refresh_navigation()
             if IsValid(left) then left:SetVisible(cursor>1) end
             if IsValid(right) then right:SetVisible(cursor<#classes) end
-            if IsValid(counter) then counter:SetText(cursor .. " / " .. #classes) end
         end
         local function move(amount)
             if (picker.SlideUntil or 0)>RealTime() then return end
@@ -553,8 +578,10 @@ local function create_frame()
             local body = vgui.Create("DPanel",reveal)
             body.Paint = nil
             body:SetMouseInputEnabled(false)
-            local blurb = label(body,class.Description or "","Small",theme.Muted,64)
+            local blurb = label(body,class.Description or "","CardSummary",theme.Muted,64)
             blurb:Dock(NODOCK)
+            blurb:SetWrap(false)
+            blurb:SetContentAlignment(7)
             local cta = label(body,class_available(class) and "О КЛАССЕ  →" or "НЕДОСТУПНО  ×","Small",accent,24)
             cta:Dock(NODOCK)
             card.Paint = function(self,aw,ah)
@@ -605,7 +632,12 @@ local function create_frame()
                 body:SetPos(0,visible-full)
                 body:SetSize(layout.w-28,full)
                 blurb:SetPos(0,0)
-                blurb:SetSize(layout.w-28,math.max(0,full-28))
+                local blurbWidth,blurbHeight = math.floor(layout.w-28),math.max(0,full-28)
+                blurb:SetSize(blurbWidth,blurbHeight)
+                if self.HVMBlurbWidth ~= blurbWidth then
+                    self.HVMBlurbWidth = blurbWidth
+                    blurb:SetText(HVM.UI.BoundedText(class.Description or "","HVM.UI.CardSummary",blurbWidth,blurbHeight))
+                end
                 cta:SetPos(0,math.max(0,full-24))
                 cta:SetSize(layout.w-28,24)
             end
@@ -627,11 +659,6 @@ local function create_frame()
             right:SetPos(ScrW()/2+outer+10,y)
             right:SetSize(38,40)
             right.HVMCarouselArrow, right.HVMDirection = true,1
-            counter = label(content,"","Small",theme.Muted,38)
-            counter:Dock(NODOCK)
-            counter:SetContentAlignment(5)
-            counter:SetPos(ScrW()/2-40,124+centerH+12)
-            counter:SetSize(80,38)
             refresh_navigation()
         end
     end
@@ -711,6 +738,10 @@ local function create_frame()
         end
     end
     frame.OnKeyCodePressed = function(_,key)
+        if IsValid(picker.Confirmation) then
+            if key == KEY_ESCAPE or key == KEY_M then dismiss_confirmation() end
+            return true
+        end
         if key == KEY_ESCAPE and picker.Stage == "details" then show_classes(currentSide) return true end
         if key == KEY_ESCAPE and picker.Stage == "classes" then picker.ShowSides() return true end
         if key == KEY_M or key == KEY_ESCAPE then close_request() return true end
@@ -723,6 +754,7 @@ local function create_frame()
     hook.Add("OnPauseMenuShow","HVM.TeamPicker.BlockPauseMenu",function() if picker.IsOpen then return false end end)
     hook.Add("OnScreenSizeChanged","HVM.TeamPicker.Resize",function()
         if not IsValid(frame) then return end
+        dismiss_confirmation()
         frame:SetSize(ScrW(),ScrH())
         content:SetSize(ScrW(),ScrH())
         status:SetPos(20,ScrH()-44)

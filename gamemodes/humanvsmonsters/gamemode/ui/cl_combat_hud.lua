@@ -26,9 +26,9 @@ hook.Add("HUDPaint", "HVM.CombatHUD.Paint", function()
     local accent = ui.Accent(ply:Team())
     local scale = math.Clamp(ScrH()/1080,0.78,1.25)
     local actions = {}
-    for slot, ability in ipairs(class and class.Abilities or {}) do
+    for _, hint in ipairs(HVM.Classes.ActionHints(class)) do
         -- Future placeholders belong in the class screen, not the live HUD.
-        if not ability.Locked then actions[#actions+1]={Slot=slot,Ability=ability} end
+        if not hint.Ability.Locked then actions[#actions+1]=hint end
     end
     local gap, tile = 14*scale, math.min(144*scale,(ScrW()-48)/math.max(1,#actions)-14*scale)
     local width = #actions*tile+math.max(0,#actions-1)*gap
@@ -36,7 +36,7 @@ hook.Add("HUDPaint", "HVM.CombatHUD.Paint", function()
     local y = ScrH()-((status.BottomOffset or 34)+(status.Height or 42)+94)*scale
     for index, action in ipairs(actions) do
         local ability = action.Ability
-        local id = ply:GetNW2String("HVM.Ability."..action.Slot,ability.ID)
+        local id = action.Slot and ply:GetNW2String("HVM.Ability."..action.Slot,ability.ID) or ability.ID
         local title = ability.Name
         for _, option in ipairs(ability.Options or {}) do if option.ID == id then title=option.Name break end end
         local remaining = IsValid(body) and ability.Cooldown and isfunction(body.GetCooldown)

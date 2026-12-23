@@ -2,6 +2,7 @@
 HVM.Classes = {}
 local classes, ordered = {}, {}
 local dirty = false
+local hintCache = setmetatable({}, {__mode="k"})
 
 local function byOrder(a, b)
     if (a.Order or 100) ~= (b.Order or 100) then return (a.Order or 100) < (b.Order or 100) end
@@ -34,6 +35,23 @@ end
 
 function HVM.Classes.Get(id)
     return classes[id]
+end
+
+-- Selectable slots and extra fixed NPC controls share the same presentation.
+-- Only Abilities have a Slot: Controls never enter the loadout protocol.
+function HVM.Classes.ActionHints(definition)
+    if not definition then return {} end
+    if hintCache[definition] then return hintCache[definition] end
+    local result = {}
+    for slot, ability in ipairs(definition and definition.Abilities or {}) do
+        result[#result+1] = {Slot=slot, Ability=ability}
+    end
+    for _, ability in ipairs(definition and definition.Controls or {}) do
+        result[#result+1] = {Ability=ability}
+    end
+    -- Class files are immutable after registration; HUD consumes this every frame.
+    hintCache[definition] = result
+    return result
 end
 
 function HVM.Classes.List(teamID)

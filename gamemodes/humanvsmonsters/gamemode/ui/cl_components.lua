@@ -18,6 +18,117 @@ function ui.Label(parent, text, font, color, height)
     return panel
 end
 
+-- Full descriptions remeasure at the real available width inside a scroll panel.
+function ui.FlowLabel(parent, text, font, color, padding)
+    local panel = ui.Label(parent,text,font,color,1)
+    panel:SetWrap(false)
+    panel:SetContentAlignment(7)
+    panel.PerformLayout = function(self,w)
+        w = math.max(1,math.floor(w or self:GetWide()))
+        if self.HVMTextWidth == w then return end
+        self.HVMTextWidth = w
+        local wrapped,height = ui.WrapText(text,"HVM.UI."..font,w)
+        self:SetText(wrapped)
+        self:SetTall(height+(padding or 12))
+    end
+    return panel
+end
+
+-- Card summaries reserve whole lines and an ellipsis, never clipping a sentence.
+function ui.BoundedText(text,font,width,height)
+    local wrapped = ui.WrapText(text,font,math.max(1,width))
+    surface.SetFont(font)
+    local _,lineHeight = surface.GetTextSize("Аg")
+    local limit = math.max(0,math.floor(height/math.max(1,lineHeight)))
+    if limit == 0 then return "" end
+    local lines = {}
+    for line in wrapped:gmatch("[^\n]+") do lines[#lines+1]=line end
+    if #lines <= limit then return wrapped end
+    for i=#lines,limit+1,-1 do lines[i]=nil end
+    lines[limit] = ui.FitText(lines[limit].."…",font,width)
+    return table.concat(lines,"\n")
+end
+
+-- A common model pose for picker/profile, with per-class overrides for unusual
+-- model axes. Resolve sequences on the first render, after SetModel has settled.
+function ui.ModelPose(panel,class,defaultYaw)
+    local preview = class and class.Preview or {}
+    panel.HVMYaw = tonumber(preview.Yaw) or defaultYaw or 12
+    panel.LayoutEntity = function(self,ent)
+        if self.HVMPoseEntity ~= ent then
+            local candidates = {}
+            local function add(value)
+                if isstring(value) then candidates[#candidates+1]=value
+                elseif istable(value) then for _,name in ipairs(value) do add(name) end end
+            end
+            add(preview.Sequence)
+            if class and class.EntityClass then
+                add(scripted_ents.GetMember(class.EntityClass,"IdleAnimation"))
+                add(scripted_ents.GetMember(class.EntityClass,"AnimTbl_IdleStand"))
+            end
+            for _,name in ipairs({"idle_all_01","idle","idle1","idle2","stand","day_idle"}) do add(name) end
+            local sequence
+            for _,name in ipairs(candidates) do
+                local id = ent:LookupSequence(name)
+                if id and id >= 0 then sequence=id break end
+            end
+            if not sequence then sequence=ent:SelectWeightedSequence(ACT_IDLE) end
+            if sequence and sequence >= 0 then
+                ent:ResetSequence(sequence)
+                ent:SetCycle(0)
+                ent:SetPlaybackRate(1)
+            end
+            self.HVMPoseEntity = ent
+        end
+        ent:SetAngles(Angle(0,self.HVMYaw,0))
+        self:RunAnimation()
+    end
+end
+
+function ui.Confirm(parent,text,onAccept,accent)
+    local overlay = vgui.Create("EditablePanel",parent)
+    -- DFrame's default dock padding leaves a title strip and a 5px border.
+    -- Explicit geometry covers the whole owner, including those padded edges.
+    overlay:SetPos(0,0)
+    overlay:SetSize(parent:GetWide(),parent:GetTall())
+    overlay:SetZPos(1000)
+    overlay:MakePopup()
+    overlay.HVMConfirmation = true
+    overlay.Paint = function(_,w,h) draw.RoundedBox(0,0,0,w,h,Color(0,0,0,175)) end
+    local box = vgui.Create("DPanel",overlay)
+    box.Paint = function(_,w,h) draw.RoundedBox(10,0,0,w,h,theme.Background) end
+    local question = ui.Label(box,text,"Heading",theme.Text,1)
+    question:Dock(NODOCK)
+    question:SetWrap(false)
+    question:SetContentAlignment(7)
+    local cancel = ui.Button(box,"ОТМЕНА",function() overlay:Remove() end)
+    cancel.HVMConfirmCancel = true
+    local accept = ui.Button(box,"ДА, СМЕНИТЬ",function()
+        overlay:Remove()
+        if IsValid(parent) then onAccept() end
+    end,true)
+    accept.HVMAccent,accept.HVMConfirmAccept = accent,true
+    overlay.PerformLayout = function(self,w,h)
+        w,h = w or self:GetWide(),h or self:GetTall()
+        local width = math.min(540,math.max(180,w-40))
+        local wrapped,height = ui.WrapText(text,"HVM.UI.Heading",width-40)
+        local total = height+100
+        box:SetSize(width,total)
+        box:SetPos((w-width)/2,(h-total)/2)
+        question:SetPos(20,20)
+        question:SetSize(width-40,height)
+        question:SetText(wrapped)
+        cancel:SetPos(20,total-60)
+        cancel:SetSize((width-50)/2,40)
+        accept:SetPos(30+(width-50)/2,total-60)
+        accept:SetSize((width-50)/2,40)
+    end
+    overlay.OnKeyCodePressed = function(self,key)
+        if key == KEY_ESCAPE then self:Remove() return true end
+    end
+    return overlay
+end
+
 function ui.Button(parent, text, callback, accent)
     local button = vgui.Create("DButton", parent)
     button:SetText("")
