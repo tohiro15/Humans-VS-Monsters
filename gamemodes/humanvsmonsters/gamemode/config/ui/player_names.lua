@@ -13,4 +13,9 @@ return {
     PaddingY = 10,
     LineGap = 6,
     Scale = 0.05,
+    ShowTyping = true,
+    ShowVoice = true,
+    CommunicationSize = 48, -- Размер значка в координатах 3D2D, до применения Scale.
+    CommunicationPadding = 8,
+    CommunicationGap = 10,
 }

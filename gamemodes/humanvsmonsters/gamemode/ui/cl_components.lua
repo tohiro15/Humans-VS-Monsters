@@ -295,7 +295,7 @@ function ui.ModelIcon(parent,model,size,zoom,class)
     return icon
 end
 
-function ui.DrawNameplate(name, className, accent, config, opacity)
+function ui.DrawNameplate(name, className, accent, config, opacity, typing, speaking)
     local nameFont,classFont="HVM.PlayerNames.Name","HVM.PlayerNames.Class"
     local paddingX,paddingY=config.PaddingX,config.PaddingY
     local maxWidth=math.max(40,config.MaxWidth)
@@ -308,6 +308,23 @@ function ui.DrawNameplate(name, className, accent, config, opacity)
     local gap=className~="" and config.LineGap or 0
     if className=="" then ch=0 end
     local w,h=math.max(nw,cw)+paddingX*2,nh+ch+gap+paddingY*2
+    local count=(typing and 1 or 0)+(speaking and 1 or 0)
+    if count>0 then
+        local size=math.Clamp(config.CommunicationSize or 48,16,128)
+        local padding=math.Clamp(config.CommunicationPadding or 8,0,24)
+        local spacing=math.Clamp(config.CommunicationGap or 10,0,48)
+        local badge=size+padding*2
+        local x=-(count*badge+(count-1)*spacing)/2
+        local y=-h-badge-spacing
+        for _,kind in ipairs({"typing","voice"}) do
+            if (kind=="typing" and typing) or (kind=="voice" and speaking) then
+                ui.AngularPanel(x,y,badge,badge,Color(theme.Background.r,theme.Background.g,theme.Background.b,config.BackgroundAlpha*opacity))
+                ui.DrawCommunicationIcon(kind,x+padding,y+padding,size,
+                    Color(accent.r,accent.g,accent.b,255*opacity))
+                x=x+badge+spacing
+            end
+        end
+    end
     ui.AngularPanel(-w/2,-h,w,h,Color(theme.Background.r,theme.Background.g,theme.Background.b,config.BackgroundAlpha*opacity))
     draw.SimpleText(name,nameFont,1,-h+paddingY+nh/2+1,Color(0,0,0,150*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     draw.SimpleText(name,nameFont,0,-h+paddingY+nh/2,Color(theme.Text.r,theme.Text.g,theme.Text.b,255*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)

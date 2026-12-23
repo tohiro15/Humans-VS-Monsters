@@ -37,7 +37,7 @@ function hook.Add(event,id,fn) hook.events[event]=hook.events[event] or {};hook.
 function hook.Remove(event,id) if hook.events[event] then hook.events[event][id]=nil end end
 callbacks={}
 timer={Create=function(id,_,_,fn) callbacks[id]=fn end,Remove=function(id) callbacks[id]=nil end}
-surface={CreateFont=noop,PlaySound=noop,SetFont=noop,SetDrawColor=noop,DrawPoly=noop,DrawRect=noop,
+surface={CreateFont=noop,PlaySound=noop,SetFont=noop,SetDrawColor=noop,DrawPoly=noop,DrawRect=noop,DrawOutlinedRect=noop,
  GetTextSize=function(text) return py_len(text)*16,32 end}
 texts={}
 draw={NoTexture=noop,SimpleText=function(text) texts[#texts+1]=text end}
@@ -63,6 +63,8 @@ function entityMethods:IsBot() return true end
 function entityMethods:Frags() return 2 end
 function entityMethods:Deaths() return 1 end
 function entityMethods:Ping() return 30 end
+function entityMethods:IsTyping() return self.typing==true end
+function entityMethods:IsSpeaking() return self.speaking==true end
 function entityMethods:WorldSpaceAABB()
  return Vector(self.pos.x-16,self.pos.y-16,self.pos.z),Vector(self.pos.x+16,self.pos.y+16,self.pos.z+self.height)
 end
@@ -95,7 +97,7 @@ theme = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Theme, g.HVM.Config.UI.Fonts = theme.Theme, theme.Fonts
 g.HVM.Config.UI.PlayerNames = lua.execute((ROOT / "config/ui/player_names.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Scoreboard = lua.execute((ROOT / "config/ui/scoreboard.lua").read_text("utf-8-sig"))
-for path in ("monsters/sh_providers.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_player_names.lua"):
+for path in ("monsters/sh_providers.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_icons.lua", "ui/cl_player_names.lua"):
     lua.execute((ROOT / path).read_text("utf-8-sig"))
 lua.execute(r'''
 assert(HVM.UI.PlayerModel(target)=='actual_drg.mdl')
@@ -105,19 +107,46 @@ assert(HVM.UI.PlayerModel(target)=='fallback_npc.mdl')
 target.body=realBody
 assert(HVM.UI.PlayerModel(friend)=='human.mdl')
 local render=hook.events.PostDrawTranslucentRenderables['HVM.PlayerNames.DrawFriendlyNames']
+local communication,icons=HVM.UI.DrawCommunicationIcon,{}
+HVM.UI.DrawCommunicationIcon=function(kind,x,y,size,color)
+ icons[#icons+1]={kind=kind,x=x,y=y,size=size,alpha=color.a}
+ communication(kind,x,y,size,color)
+end
 render(false,false,false)
 assert(#texts==3 and texts[1]=='Medic' and texts[3]=='Медик' and not in3d)
+assert(#icons==0)
 assert(lastTrace.start.z==90 and lastPosition.z==72+HVM.Config.UI.PlayerNames.HeightOffset)
+friend.typing=true;texts={};render(false,false,false)
+assert(#icons==1 and icons[1].kind=='typing' and icons[1].y+icons[1].size<0 and #texts==3)
+icons={};friend.typing=false;friend.speaking=true
+render(false,false,false);assert(#icons==1 and icons[1].kind=='voice')
+icons={};friend.typing=true
+render(false,false,false)
+assert(#icons==2 and icons[1].kind=='typing' and icons[2].kind=='voice')
+assert(icons[1].x+icons[1].size<icons[2].x and icons[1].y==icons[2].y)
+HVM.Config.UI.PlayerNames.ShowTyping=false;icons={}
+render(false,false,false);assert(#icons==1 and icons[1].kind=='voice')
+HVM.Config.UI.PlayerNames.ShowVoice=false;icons={}
+render(false,false,false);assert(#icons==0)
+HVM.Config.UI.PlayerNames.ShowVoice=true
+HVM.Config.UI.PlayerNames.ShowTyping=true
+icons={};friend.pos=Vector(500,0,0)
+render(false,false,false);assert(#icons==2 and icons[1].alpha>0 and icons[1].alpha<255)
+friend.pos=Vector(100,0,0)
+icons={};occluded=true;render(false,false,false);assert(#icons==0)
+occluded=false;friend.typing=false;friend.speaking=false
 texts={};occluded=true;render(false,false,false);assert(#texts==0)
 occluded=false;texts={};render(true,false,false);assert(#texts==0)
 HVM.TeamPicker.IsOpen=true;render(false,false,false);assert(#texts==0)
 HVM.TeamPicker.IsOpen=false
 viewer.side=2;viewer.class=monster;viewer.pos=Vector(10000,0,0)
 viewer.body=entity(6,'OwnBody',2,'own_npc.mdl',0,300)
+target.typing=true;target.speaking=true;icons={}
 render(false,false,false)
 assert(#texts==3 and texts[1]=='Monster' and texts[3]=='Существо')
+assert(#icons==2) -- communication status belongs to the hidden player, drawn over their body
 assert(lastPosition.z==300+HVM.Config.UI.PlayerNames.HeightOffset)
-texts={};target.body.dormant=true;render(false,false,false);assert(#texts==0)
+texts={};icons={};target.body.dormant=true;render(false,false,false);assert(#texts==0 and #icons==0)
 target.body.dormant=false;target.body=nil;render(false,false,false);assert(#texts==0)
 target.body=realBody
 ''')

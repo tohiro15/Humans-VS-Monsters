@@ -1,5 +1,27 @@
 -- Small deterministic vector icons shared by reticle, killfeed and ability HUD.
 HVM.UI = HVM.UI or {}
+
+-- Status glyphs share the same vector/color system as ability icons. Both fit
+-- inside a square so nameplates can measure their row without overlapping text.
+function HVM.UI.DrawCommunicationIcon(kind,x,y,size,tint)
+    draw.NoTexture()
+    surface.SetDrawColor(tint)
+    if kind=="typing" then
+        surface.DrawOutlinedRect(x+size*.08,y+size*.12,size*.84,size*.58,math.max(1,size*.055))
+        surface.DrawPoly({{x=x+size*.24,y=y+size*.66},{x=x+size*.49,y=y+size*.66},{x=x+size*.24,y=y+size*.9}})
+        for i=0,2 do surface.DrawRect(x+size*(.25+i*.21),y+size*.36,size*.08,size*.08) end
+    elseif kind=="voice" then
+        surface.DrawPoly({{x=x+size*.35,y=y+size*.12},{x=x+size*.41,y=y+size*.06},
+            {x=x+size*.59,y=y+size*.06},{x=x+size*.65,y=y+size*.12},
+            {x=x+size*.65,y=y+size*.5},{x=x+size*.59,y=y+size*.56},
+            {x=x+size*.41,y=y+size*.56},{x=x+size*.35,y=y+size*.5}})
+        surface.DrawRect(x+size*.22,y+size*.4,size*.06,size*.26)
+        surface.DrawRect(x+size*.72,y+size*.4,size*.06,size*.26)
+        surface.DrawRect(x+size*.22,y+size*.63,size*.56,size*.06)
+        surface.DrawRect(x+size*.47,y+size*.69,size*.06,size*.19)
+        surface.DrawRect(x+size*.32,y+size*.88,size*.36,size*.06)
+    end
+end
 function HVM.UI.DrawClaw(x, y, size, tint)
     draw.NoTexture()
     surface.SetDrawColor(tint)

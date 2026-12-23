@@ -34,7 +34,8 @@ local function draw_target(viewer, viewerEntity, target, maxDistance)
     local opacity=1-ui.Ease((math.sqrt(distance)-fadeStart)/(maxDistance-fadeStart))
     local angles=EyeAngles()
     cam.Start3D2D(position,Angle(0,angles.y-90,90),config.Scale)
-        ui.DrawNameplate(name,class and class.Name or "",ui.Accent(target:Team()),config,opacity)
+        ui.DrawNameplate(name,class and class.Name or "",ui.Accent(target:Team()),config,opacity,
+            config.ShowTyping~=false and target:IsTyping(),config.ShowVoice~=false and target:IsSpeaking())
     cam.End3D2D()
 end
 
