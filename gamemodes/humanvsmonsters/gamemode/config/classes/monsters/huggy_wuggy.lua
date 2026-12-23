@@ -11,6 +11,6 @@ return {
     Model = "models/mentrillum/poppyplaytime/gmod_port/huggywuggy.mdl",
     Preview = { Sequence = "idle2", Yaw = 12 },
     Abilities = {
-        { ID = "strike", Name = "Удар", Key = "ЛКМ", Description = "Атака в ближнем бою." },
+        { ID = "strike", Name = "Удар", Key = "ЛКМ", Description = "Хагги резко взмахивает длинными руками и атакует цель перед собой. Подойдите к противнику на расстояние ближнего боя: широкий размах плюшевых лап опасен лишь для тех, кто оказался рядом." },
     },
 }
