@@ -50,6 +50,7 @@ return {
     ID = "medic",
     Model = "models/player/Group03m/female_02.mdl",
     Name = "Медик",
+    StartHint = "Возьми аптечку и помоги раненому товарищу поблизости.",
     Order = 3,
     Weapons = {
         "weapon_fists",

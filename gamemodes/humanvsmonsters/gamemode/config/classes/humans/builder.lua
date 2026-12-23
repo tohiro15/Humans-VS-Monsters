@@ -52,6 +52,7 @@ return {
     ID = "builder",
     Model = "models/player/odessa.mdl",
     Name = "Строитель",
+    StartHint = "Открой меню предметов и подготовь первое укрытие для команды.",
     Order = 1,
     Tools = {
         nocollide = true,

@@ -173,6 +173,21 @@ function ui.EntranceProgress(elapsed, delay, duration)
     return ui.Ease((elapsed-delay)/math.max(0.01,duration))
 end
 
+function ui.DrawPickerSteps(stage,x,y,width,opacity,accent)
+    local active = stage=="sides" and 1 or stage=="classes" and 2 or 3
+    local labels = {"Сторона","Класс","В игру"}
+    local gap = 6
+    local cell = (math.min(450,width)-gap*2)/3
+    local left = x-(cell*3+gap*2)/2
+    for i,name in ipairs(labels) do
+        local tint = i==active and accent or theme.Muted
+        local px = left+(i-1)*(cell+gap)
+        draw.RoundedBox(5,px,y-12,cell,24,Color(tint.r,tint.g,tint.b,(i==active and 45 or 12)*opacity))
+        draw.SimpleText(i.." · "..name,"HVM.UI.Small",px+cell/2,y,
+            Color(tint.r,tint.g,tint.b,255*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
+end
+
 -- Text, not a raster logo: stays sharp at every screen size and during entrance.
 function ui.BrandScale(progress)
     local fonts=HVM.Config.UI.Fonts

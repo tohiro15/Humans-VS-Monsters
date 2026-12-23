@@ -221,7 +221,7 @@ local function create_frame()
         draw.SimpleText(title,"HVM.UI.Title",w/2,Lerp(headingProgress,h/2+12,64),theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         if contentProgress>0 then
             local color=HVM.UI.Accent(picker.SelectedTeam)
-            draw.SimpleText(picker.Stage == "sides" and "01  /  СТОРОНА" or (picker.Stage == "classes" and "02  /  КЛАСС" or "03  /  СНАРЯЖЕНИЕ"), "HVM.UI.Small", w/2, 98,Color(color.r,color.g,color.b,255*contentProgress), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+            HVM.UI.DrawPickerSteps(picker.Stage,w/2,98,math.max(160,w-320),contentProgress,color)
         end
     end
     local content = vgui.Create("DPanel", frame)
@@ -240,6 +240,7 @@ local function create_frame()
     local show_classes, show_detail
     local currentSide
     local cursor = 1
+    local move_class
     local carouselLayer
     local function unavailable(side)
         return side.Joinable == false or (side.ID == HVM.Constants.Team.MONSTERS and not picker.CanJoinMonsters)
@@ -489,6 +490,7 @@ local function create_frame()
         if hints[initialSlot] then open_options(hints[initialSlot].Ability,initialSlot) end
     end
     show_classes = function(side)
+        move_class = nil
         local accent = HVM.UI.Accent(side.ID)
         if unavailable(side) then picker.ShowSides() return end
         local entering = currentSide ~= side
@@ -552,6 +554,7 @@ local function create_frame()
             refresh_navigation()
             play_sound("TeamPickerHover")
         end
+        move_class = move
         for index,class in ipairs(classes) do
             local card = vgui.Create("DButton",carouselLayer)
             cards[index] = card
@@ -737,6 +740,10 @@ local function create_frame()
             if key == KEY_ESCAPE or key == KEY_M then dismiss_confirmation() end
             return true
         end
+        if picker.Stage=="classes" and move_class then
+            if key==KEY_LEFT then move_class(-1) return true end
+            if key==KEY_RIGHT then move_class(1) return true end
+        end
         if key == KEY_ESCAPE and picker.Stage == "details" then show_classes(currentSide) return true end
         if key == KEY_ESCAPE and picker.Stage == "classes" then picker.ShowSides() return true end
         if key == KEY_M or key == KEY_ESCAPE then close_request() return true end
@@ -799,5 +806,9 @@ net.Receive(messages.REJECTED, function()
     picker.StatusText = net.ReadString()
     HVM.Teams.ReadPickerState(picker)
 end)
-net.Receive(messages.CHOSEN, remove_frame)
+net.Receive(messages.CHOSEN, function()
+    local first,classID = not picker.CanClose,picker.SelectedClass
+    remove_frame()
+    if first and HVM.Onboarding then HVM.Onboarding.Show(classID) end
+end)
 net.Receive(messages.CLOSED, remove_frame)

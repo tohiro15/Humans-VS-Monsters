@@ -17,7 +17,7 @@ HVM.Config.QMenu.CreationTabs,HVM.Config.QMenu.ToolTabs=qmenuTabs.CreationTabs,q
 HVM.Config.QMenu.BlockedModels=read("qmenu/blocked_models.lua",true)
 HVM.Config.QMenu.BlockedTools=read("qmenu/blocked_tools.lua",true)
 for key,name in pairs({StatusHUD="status_hud",PlayerNames="player_names",Crosshair="crosshair",
-    TeamPicker="team_picker",Scoreboard="scoreboard",Sounds="sounds"}) do
+    TeamPicker="team_picker",Scoreboard="scoreboard",Sounds="sounds",Onboarding="onboarding"}) do
     HVM.Config.UI[key] = read("ui/"..name..".lua",true)
 end
 local visual = read("ui/theme.lua",true)

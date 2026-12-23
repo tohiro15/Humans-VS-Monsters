@@ -32,7 +32,7 @@ function ScrW() return screenW or 1280 end
 function ScrH() return screenH or 720 end
 TOP=1 BOTTOM=2 FILL=3 NODOCK=0
 TEXT_ALIGN_CENTER=1 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_RIGHT=2 BOX_FRONT=0
-KEY_M=50 KEY_ESCAPE=70
+KEY_M=50 KEY_ESCAPE=70 KEY_LEFT=71 KEY_RIGHT=72
 local fontSizes,currentFont={},16
 surface={CreateFont=function(name,data) fontSizes[name]=data.size end,PlaySound=noop,
  SetFont=function(name) currentFont=fontSizes[name] or 16 end,
@@ -131,7 +131,7 @@ assert(left.visible and right.visible and second.HVMLayout.open==1) -- middle of
 for _,p in ipairs(controls) do
  assert(not (not p.invalid and type(p.text)=='string' and p.text:match('^%d+ / %d+$')))
 end
-left:DoClick();tick(0.31)
+HVM.TeamPicker.Frame:OnKeyCodePressed(KEY_LEFT);tick(0.31)
 assert(not left.visible and right.visible)
 assert(first.HVMLayout.open==1 and second.HVMLayout.open==0)
 assert(first.HVMTitleFont=='HVM.UI.CardTitle.18' and second.HVMTitleFont=='HVM.UI.CardTitle.20')
@@ -144,7 +144,7 @@ assert(name.y>=second.HVMArtHeight+12 and name.y+name.h<=second.h)
 surface.SetFont(second.HVMTitleFont)
 for line in name.text:gmatch('[^\n]+') do assert(surface.GetTextSize(line)<=second.HVMTitleWidth) end
 local x1,x2=first.x,second.x
-right:DoClick()
+HVM.TeamPicker.Frame:OnKeyCodePressed(KEY_RIGHT)
 tick(0.15)
 assert(first.x<x1 and second.x<x2)
 assert(first.HVMLayout.open>0 and first.HVMLayout.open<1)

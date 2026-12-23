@@ -54,6 +54,7 @@ return {
     ID = "fighter",
     Model = "models/player/barney.mdl",
     Name = "Боец",
+    StartHint = "Держись рядом с командой и прикрывай проходы от монстров.",
     Order = 2,
     Weapons = {
         "weapon_pistol",

@@ -16,6 +16,7 @@
 | ui/status_hud.lua | Шкалы здоровья/брони и их анимация |
 | ui/player_names.lua, crosshair.lua | Никнеймы и прицел |
 | ui/team_picker.lua, scoreboard.lua | Меню выбора, камера по умолчанию и TAB |
+| ui/onboarding.lua | Памятка первого спавна: длительность, размеры, включение; StartHint задаётся в классе |
 | ui/theme.lua, sounds.lua | Палитра/шрифты и звуки |
 | server/storage.lua | База данных, загружается только сервером |
 | maps/<имя_карты>.lua | Камера меню и точки появления одной карты, только сервер |
