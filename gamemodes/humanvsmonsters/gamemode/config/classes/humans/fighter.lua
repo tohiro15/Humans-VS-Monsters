@@ -44,6 +44,7 @@ return {
     },
     Ammo = {
         Pistol = 48,
+        Buckshot = 32, -- Патроны Source-дробовика; типа Shotgun не существует.
     },
     Art = "hvm/art/fighter.png",
     Backend = "player",
@@ -56,6 +57,8 @@ return {
     Order = 2,
     Weapons = {
         "weapon_pistol",
+        "weapon_shotgun",
         "weapon_crowbar",
+        "weapon_fists",
     },
 }

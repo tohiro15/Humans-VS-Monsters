@@ -38,7 +38,14 @@ local function apply_team_loadout(ply, teamConfig)
         end
     end
     if class and class.Ammo then
-        for ammo, count in pairs(class.Ammo) do ply:GiveAmmo(count, ammo, true) end
+        for ammo, count in pairs(class.Ammo) do
+            local id = isstring(ammo) and game.GetAmmoID(ammo) or -1
+            if id < 0 or not isnumber(count) or count <= 0 or count ~= count or count == math.huge then
+                HVM.Log.Warn("Invalid class ammo: " .. tostring(class.ID) .. " / " .. tostring(ammo) .. " = " .. tostring(count))
+            else
+                ply:GiveAmmo(math.floor(count), id, true)
+            end
+        end
     end
     if equipment[1] then ply:SelectWeapon(equipment[1]) end
     return true

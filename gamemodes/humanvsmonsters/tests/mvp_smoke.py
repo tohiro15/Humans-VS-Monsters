@@ -95,7 +95,9 @@ resource={AddFile=noop}
 scripted_ents={GetStored=function() return nil end}
 concommand={Add=noop}
 timer={Create=noop,Simple=function(_,f) f() end}
-game={GetMap=function() return 'test' end}
+game={GetMap=function() return 'test' end,GetAmmoID=function(name)
+ return ({Pistol=1,Buckshot=7})[name] or -1
+end}
 ents={FindByClass=function() return {} end}
 function isvector() return false end
 weapons={GetStored=function() return nil end}
@@ -104,7 +106,7 @@ player={GetAll=function() return players end}
 sql={Query=function(s) return py_query(s) end,LastError=function() return py_error() end}
 function sql.SQLStr(s) return "'"..s:gsub("'","''").."'" end
 function NewPlayer(id,bot)
- local p={id=id,side=0,nw='',network={},spawns=0,bot=bot,given={}}
+ local p={id=id,side=0,nw='',network={},spawns=0,bot=bot,given={},ammo={}}
  function p:IsBot() return self.bot==true end
  function p:IsPlayer() return true end
  function p:IsAdmin() return false end
@@ -120,6 +122,8 @@ function NewPlayer(id,bot)
  function p:Spawn() self.spawns=self.spawns+1; GM:PlayerSpawn(self) end
  function p:StripWeapons() self.given={} end
  function p:Give(w) self.lastWeapon=w;self.given[w]=true;return {} end
+ function p:RemoveAllAmmo() self.ammo={} end
+ function p:GiveAmmo(count,id) self.ammo[id]=(self.ammo[id] or 0)+count end
  return setmetatable(p,{__index=function(_,key) if key:sub(1,4)~='HVM_' then return noop end end})
 end
 """)
@@ -194,7 +198,8 @@ assert(p:Team()==0)
 now=1
 t.Choose(p,1,'fighter')
 assert(p:Team()==1 and p.nw=='fighter' and p.spawns==1)
-assert(p.lastWeapon=='weapon_crowbar') -- native weapons do not require Lua registry entries
+for _,weapon in ipairs(HVM.Classes.Get('fighter').Weapons) do assert(p.given[weapon]) end
+assert(p.given.weapon_shotgun and p.ammo[7]==32 and p.ammo[1]==48)
 assert(hook.Run('PlayerSpawnProp',p)==false)
 p.granted=true
 assert(HVM.Access.HasSpawnMenuOverride(p))

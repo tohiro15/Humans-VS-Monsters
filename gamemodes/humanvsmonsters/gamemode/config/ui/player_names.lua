@@ -1,14 +1,16 @@
 -- Настройки: ui/player_names.lua. Логика находится в модулях режима.
 return {
-    BackgroundColor = Color(8, 13, 20, 218),
-    BorderAlpha = 135,
-    CornerRadius = 12,
+    BackgroundAlpha = 70, -- Лёгкая подложка из общей темы, без плотной цветной плашки.
     Enabled = true,
-    FontSize = 96,
-    FontWeight = 650,
-    HeightOffset = 5,
+    FontSize = 48,
+    FontWeight = 600,
+    ClassFontSize = 28,
+    HeightOffset = 8,
     MaxDistance = 650,
-    PaddingX = 13,
-    PaddingY = 7,
-    Scale = 0.045,
+    FadeStart = 450,
+    MaxWidth = 420, -- Длинные никнеймы и классы сокращаются, а не растягивают плашку.
+    PaddingX = 20,
+    PaddingY = 10,
+    LineGap = 6,
+    Scale = 0.05,
 }

@@ -64,11 +64,7 @@ local function get_local_team_key()
 end
 
 local function get_model_path(ply)
-    if not IsValid(ply) then return nil end
-    local model = ply:GetModel()
-    if not isstring(model) or model == "" or model == "models/error.mdl" then return nil end
-    if not util.IsValidModel(model) then return nil end
-    return model
+    return HVM.UI.PlayerModel(ply)
 end
 
 local function get_players_for_team(teamID)
@@ -92,7 +88,7 @@ local function make_signature()
         for _, ply in ipairs(get_players_for_team(config.ID)) do
             parts[#parts + 1] = table.concat({
                 config.Key, tostring(ply:EntIndex()), ply:SteamID64() or "",
-                ply:Nick(), tostring(ply:GetModel())
+                ply:Nick(), tostring(get_model_path(ply)), ply:GetNW2String("HVM.Class", "")
             }, ":")
         end
     end

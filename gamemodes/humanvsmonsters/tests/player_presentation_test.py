@@ -1,0 +1,178 @@
+"""Lua 5.1: actual TAB builders and overhead hooks with player/NPC fixtures.
+
+Model resources, pixel appearance and live GMod visibility remain in-game checks.
+"""
+from pathlib import Path
+from lupa.lua51 import LuaRuntime
+
+ROOT = Path(__file__).resolve().parents[1] / "gamemode"
+lua = LuaRuntime(unpack_returned_tuples=True)
+g = lua.globals()
+g.py_len = len
+g.py_sub = lambda text, start, end: text[int(start)-1:int(end)]
+lua.execute(r'''
+CLIENT=true SERVER=false
+function noop() end
+function IsValid(x) return type(x)=='table' and not x.invalid end
+function isstring(x) return type(x)=='string' end
+function istable(x) return type(x)=='table' end
+function Color(r,g,b,a) return {r=r,g=g,b=b,a=a or 255} end
+color_white=Color(255,255,255)
+utf8={len=function(s) return py_len(s) end,sub=function(s,a,b) return py_sub(s,a,b) end}
+function math.Clamp(x,a,b) return math.max(a,math.min(b,x)) end
+function Lerp(t,a,b) return a+(b-a)*t end
+function FrameTime() return 1/60 end
+local vm={};vm.__index=vm
+function Vector(x,y,z) return setmetatable({x=x,y=y,z=z},vm) end
+function vm:DistToSqr(v) return (self.x-v.x)^2+(self.y-v.y)^2+(self.z-v.z)^2 end
+Angle=Vector
+function isvector(v) return getmetatable(v)==vm end
+function ScrW() return 1920 end
+function ScrH() return 1080 end
+TEXT_ALIGN_CENTER=1 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_RIGHT=2 BOX_FRONT=0 TOP=1 FILL=2 RIGHT=3 BOTTOM=4
+MASK_VISIBLE=123
+GM={}
+hook={events={}}
+function hook.Add(event,id,fn) hook.events[event]=hook.events[event] or {};hook.events[event][id]=fn end
+function hook.Remove(event,id) if hook.events[event] then hook.events[event][id]=nil end end
+callbacks={}
+timer={Create=function(id,_,_,fn) callbacks[id]=fn end,Remove=function(id) callbacks[id]=nil end}
+surface={CreateFont=noop,PlaySound=noop,SetFont=noop,SetDrawColor=noop,DrawPoly=noop,DrawRect=noop,
+ GetTextSize=function(text) return py_len(text)*16,32 end}
+texts={}
+draw={NoTexture=noop,SimpleText=function(text) texts[#texts+1]=text end}
+util={IsValidModel=function(model) return model~='missing.mdl' end,
+ TraceLine=function(data) assert(data.mask==MASK_VISIBLE);lastTrace=data;return {Hit=occluded==true} end}
+gui={EnableScreenClicker=noop}
+local entityMethods={}
+function entityMethods:GetPos() return self.pos end
+function entityMethods:GetModel() return self.model end
+function entityMethods:GetNW2Entity() return self.body end
+function entityMethods:GetNW2String() return self.class.ID end
+function entityMethods:IsPlayer() return self.player==true end
+function entityMethods:Alive() return not self.dead end
+function entityMethods:IsDormant() return self.dormant==true end
+function entityMethods:GetNoDraw() return self.nodraw==true end
+function entityMethods:Team() return self.side end
+function entityMethods:Nick() return self.name end
+function entityMethods:EyeAngles() return Angle(0,0,0) end
+function entityMethods:EntIndex() return self.id end
+function entityMethods:SteamID64() return tostring(self.id) end
+function entityMethods:SteamID() return 'STEAM_'..self.id end
+function entityMethods:IsBot() return true end
+function entityMethods:Frags() return 2 end
+function entityMethods:Deaths() return 1 end
+function entityMethods:Ping() return 30 end
+function entityMethods:WorldSpaceAABB()
+ return Vector(self.pos.x-16,self.pos.y-16,self.pos.z),Vector(self.pos.x+16,self.pos.y+16,self.pos.z+self.height)
+end
+function entity(id,name,side,model,x,height)
+ return setmetatable({id=id,name=name,side=side,model=model,pos=Vector(x,0,0),height=height or 72},
+  {__index=entityMethods})
+end
+human={ID='medic',Name='Медик'}
+monster={ID='monster',Name='Существо',EntityClass='drg_fixture',Model='fallback_npc.mdl'}
+viewer=entity(1,'Viewer',1,'human.mdl',0);viewer.player=true;viewer.class=human
+friend=entity(2,'Medic',1,'human.mdl',100);friend.player=true;friend.class=human
+target=entity(3,'Monster',2,'proxy_zombie.mdl',10000);target.player=true;target.class=monster;target.nodraw=true
+target.body=entity(4,'Body',2,'actual_drg.mdl',100,300)
+far=entity(5,'Far',1,'human.mdl',2000);far.player=true;far.class=human
+players={viewer,friend,target,far}
+player={GetAll=function() return players end,Iterator=function() return ipairs(players) end}
+function LocalPlayer() return viewer end
+function EyePos() return Vector(10,20,90) end
+function EyeAngles() return Angle(0,0,0) end
+cam={Start3D2D=function(pos,angles,scale) lastPosition=pos;in3d=true end,End3D2D=function() in3d=false end}
+local teams={{ID=1,Key='humans',Name='Люди',Color=Color(70,145,235)},
+ {ID=2,Key='monsters',Name='Монстры',Color=Color(225,85,65)}}
+HVM={Config={UI={Sounds={},Fonts={}},Teams={Humans=teams[1],Monsters=teams[2]},General={Name='HVM'}},
+ Constants={Team={HUMANS=1,MONSTERS=2}},Teams={List=function() return teams end,
+ GetConfig=function(id) return teams[id] end,IsPlayableTeam=function(id) return teams[id]~=nil end},
+ Classes={ForPlayer=function(p) return p.class end,PreviewModel=function(c) return c.Model end},
+ Monsters={},TeamPicker={IsOpen=false}}
+''')
+theme = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig"))
+g.HVM.Config.UI.Theme, g.HVM.Config.UI.Fonts = theme.Theme, theme.Fonts
+g.HVM.Config.UI.PlayerNames = lua.execute((ROOT / "config/ui/player_names.lua").read_text("utf-8-sig"))
+g.HVM.Config.UI.Scoreboard = lua.execute((ROOT / "config/ui/scoreboard.lua").read_text("utf-8-sig"))
+for path in ("monsters/sh_providers.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_player_names.lua"):
+    lua.execute((ROOT / path).read_text("utf-8-sig"))
+lua.execute(r'''
+assert(HVM.UI.PlayerModel(target)=='actual_drg.mdl')
+local realBody=target.body
+target.body=nil
+assert(HVM.UI.PlayerModel(target)=='fallback_npc.mdl')
+target.body=realBody
+assert(HVM.UI.PlayerModel(friend)=='human.mdl')
+local render=hook.events.PostDrawTranslucentRenderables['HVM.PlayerNames.DrawFriendlyNames']
+render(false,false,false)
+assert(#texts==3 and texts[1]=='Medic' and texts[3]=='Медик' and not in3d)
+assert(lastTrace.start.z==90 and lastPosition.z==72+HVM.Config.UI.PlayerNames.HeightOffset)
+texts={};occluded=true;render(false,false,false);assert(#texts==0)
+occluded=false;texts={};render(true,false,false);assert(#texts==0)
+HVM.TeamPicker.IsOpen=true;render(false,false,false);assert(#texts==0)
+HVM.TeamPicker.IsOpen=false
+viewer.side=2;viewer.class=monster;viewer.pos=Vector(10000,0,0)
+viewer.body=entity(6,'OwnBody',2,'own_npc.mdl',0,300)
+render(false,false,false)
+assert(#texts==3 and texts[1]=='Monster' and texts[3]=='Существо')
+assert(lastPosition.z==300+HVM.Config.UI.PlayerNames.HeightOffset)
+texts={};target.body.dormant=true;render(false,false,false);assert(#texts==0)
+target.body.dormant=false;target.body=nil;render(false,false,false);assert(#texts==0)
+target.body=realBody
+''')
+print("PASS: actual NPC model/fallback, friendly class labels, hidden owner bodies, range, occlusion and render passes")
+
+# Exercise real scoreboard row/profile creation, not only the shared resolver.
+lua.execute(r'''
+panels={}
+local methods={}
+function methods:SetSize(w,h) self.w,self.h=w,h end
+function methods:SetWide(w) self.w=w end
+function methods:SetTall(h) self.h=h end
+function methods:GetWide() return self.w or 400 end
+function methods:GetTall() return self.h or 400 end
+function methods:GetSize() return self:GetWide(),self:GetTall() end
+function methods:GetChildren() return self.children end
+function methods:GetCanvas() return self end
+function methods:GetVBar() return nil end
+function methods:GetEntity() return nil end -- no actual client model in mocks
+function methods:SetModel(model) self.model=model end
+function methods:SetText(text) self.text=text end
+function methods:Remove()
+ self.invalid=true
+ for _,child in ipairs(self.children) do child:Remove() end
+end
+vgui={Create=function(kind,parent)
+ local panel=setmetatable({kind=kind,parent=parent,children={}},{__index=function(_,key)
+  if key:sub(1,3)=='HVM' or key:sub(-5)=='Value' or key=='invalid' then return nil end
+  return methods[key] or noop
+ end})
+ if parent then parent.children[#parent.children+1]=panel end
+ panels[#panels+1]=panel
+ return panel
+end}
+function profileModel()
+ for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
+  if not panel.invalid and panel.kind=='DModelPanel' then return panel.model end
+ end
+end
+''')
+lua.execute((ROOT / "ui/cl_scoreboard.lua").read_text("utf-8-sig"))
+lua.execute(r'''
+HVM.Scoreboard.Open()
+local function rowFor(ply)
+ for _,row in ipairs(HVM.Scoreboard.Rows) do if row.Player==ply then return row end end
+end
+assert(rowFor(target).ModelIcon.model=='actual_drg.mdl')
+HVM.Scoreboard.SelectedPlayer=target
+HVM.Scoreboard.BuildProfile(target)
+assert(profileModel()=='actual_drg.mdl')
+target.body.model='actual_vj.mdl'
+callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(target).ModelIcon.model=='actual_vj.mdl' and profileModel()=='actual_vj.mdl')
+target.body=nil
+callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(target).ModelIcon.model=='fallback_npc.mdl' and profileModel()=='fallback_npc.mdl')
+''')
+print("PASS: TAB SpawnIcon and profile use NPC body, refresh after model swap, fallback excludes proxy zombie")

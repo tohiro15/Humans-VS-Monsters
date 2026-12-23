@@ -84,3 +84,45 @@ function ui.CarouselAlpha(distance, startDistance, endDistance)
     return 255*(1-ui.Ease((math.abs(distance)-startDistance)/math.max(0.01,endDistance-startDistance)))
 end
 
+-- Presentation follows the controlled body, independent of its NPC backend.
+function ui.PlayerEntity(ply)
+    if not IsValid(ply) then return end
+    return HVM.Monsters.GetBody(ply) or ply
+end
+
+function ui.PlayerModel(ply)
+    local source=ui.PlayerEntity(ply)
+    if not IsValid(source) then return end
+    local class=HVM.Classes.ForPlayer(ply)
+    local model=source:GetModel()
+    -- A missing/not-yet-networked body must not expose the hidden proxy model.
+    if source==ply and class and class.EntityClass then model=HVM.Classes.PreviewModel(class) end
+    if isstring(model) and model~="" and model~="models/error.mdl" and util.IsValidModel(model) then
+        return model
+    end
+end
+
+function ui.DrawNameplate(name, className, accent, config, opacity)
+    local nameFont,classFont="HVM.PlayerNames.Name","HVM.PlayerNames.Class"
+    local paddingX,paddingY=config.PaddingX,config.PaddingY
+    local maxWidth=math.max(40,config.MaxWidth)
+    name=ui.FitText(name,nameFont,maxWidth)
+    className=ui.FitText(className,classFont,maxWidth)
+    surface.SetFont(nameFont)
+    local nw,nh=surface.GetTextSize(name)
+    surface.SetFont(classFont)
+    local cw,ch=surface.GetTextSize(className)
+    local gap=className~="" and config.LineGap or 0
+    if className=="" then ch=0 end
+    local w,h=math.max(nw,cw)+paddingX*2,nh+ch+gap+paddingY*2
+    ui.AngularPanel(-w/2,-h,w,h,Color(theme.Background.r,theme.Background.g,theme.Background.b,config.BackgroundAlpha*opacity))
+    draw.SimpleText(name,nameFont,1,-h+paddingY+nh/2+1,Color(0,0,0,150*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    draw.SimpleText(name,nameFont,0,-h+paddingY+nh/2,Color(theme.Text.r,theme.Text.g,theme.Text.b,255*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    if className~="" then
+        draw.SimpleText(className,classFont,0,-h+paddingY+nh+gap+ch/2,
+            Color(accent.r,accent.g,accent.b,230*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
+    surface.SetDrawColor(accent.r,accent.g,accent.b,170*opacity)
+    surface.DrawRect(-w/2+paddingX,-2,w-paddingX*2,2)
+end
+

@@ -5,6 +5,8 @@
 - `cl_theme.lua`: тема и шрифты из `config/ui/theme.lua`, `Accent(teamID)`, `FitText`, `WrapText`, `ArtUV`, геометрическая маска `RoundedImage`, `AngularPanel`.
 - `cl_components.lua`: `Label(parent,text,font,color,height)`, `Button(parent,text,callback,accent)`, `PlaySound(key)`, `Ease`, `EntranceProgress`, `CarouselAlpha`, текстовый логотип `DrawBrand`.
 - `cl_icons.lua`: векторные пиктограммы действий через `DrawAbilityIcon`.
+- `PlayerEntity(ply)` выбирает реальное NPC-тело или обычного игрока. `PlayerModel(ply)` возвращает модель этого тела; пока NPC-тело не передано клиенту, используется превью активного класса, а не модель скрытого игрока. TAB использует этот же компонент и обновляет строку/профиль при смене модели или активного класса.
+- `DrawNameplate(name,className,accent,config,opacity)` задаёт общий стиль надписей над союзниками: ник, активный класс, лёгкая подложка и акцентная линия. Мир/видимость обрабатывает cl_player_names.lua, настройки — config/ui/player_names.lua. Обычные player, DrGBase и VJ тела проходят один путь. Подписи противников, мёртвых, дальних и скрытых стеной персонажей не показываются.
 
 ```lua
 local button = HVM.UI.Button(parent, "ПРОДОЛЖИТЬ", function() end, true)
