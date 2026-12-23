@@ -53,6 +53,14 @@ Everyday QMenu editing uses config/qmenu/blocked_models.lua and blocked_tools.lu
 Use the shared UI.PlayerEntity/PlayerModel for player portraits; controlled DrGBase/VJ NPCs must not expose the hidden proxy model. Overhead labels show the active class for friendly living players, follow the real body, and keep range/occlusion/render-pass checks. Keep DrawNameplate styling in the mini-library. Ammo config keys are engine ammo names (Buckshot for shotgun); validate them before granting and log invalid entries.
 QMenu permissions live in config/gameplay/qmenu.lua and SAM QMenu; suicide is hvm_suicide under Others. Default users get only the two configured stock prop lists and the Tools tab, admins all section defaults. Always enforce model/section rules server-side, preserve Sandbox limits, class tool ownership and SAM admin-only weapons. Do not mutate saved player spawnlists. Preserve the small HVM bridge in SAM sh_restrictions.lua when updating SAM.
 
+## Сообщения коммитов
+
+Пишите заголовки и описания коммитов по-русски, понятно для коллеги и уведомлений Discord.
+Первая строка — короткий итог. В описании обязательны разделы `Изменения (diff):` и `Проверка:`.
+В diff используйте `+` для добавленного, `~` для изменённого и `-` для удалённого. Перечисляйте конкретные изменения поведения, настроек или файлов; вставлять полный патч не требуется.
+Описывайте фактический состав текущего коммита. Итоги прошлых обновлений в тестовом уведомлении помечайте отдельным разделом с исходным коммитом.
+Указывайте только выполненные проверки. Различайте Lua/mock-проверки и тестирование в игре; явно отмечайте существенные непроверенные части.
+
 ## Implementation checks
 
 Keep gameplay authority on the server. Validate client requests on the server.
