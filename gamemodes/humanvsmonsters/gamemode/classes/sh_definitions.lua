@@ -5,7 +5,7 @@ local root = HVM.LuaRoot .. "config/"
 local function read(path)
     if SERVER then AddCSLuaFile(path) end
     local result = include(path)
-    assert(istable(result), "HVM: config did not return a table: " .. path)
+    assert(result == nil or istable(result), "HVM: config must return a table or be a commented template: " .. path)
     return result
 end
 
@@ -20,11 +20,13 @@ local function register(path)
     local category = classes.Categories[folder]
     assert(category, "HVM: invalid class path: " .. path)
     local definition = read(root .. "classes/" .. path)
+    if definition == nil then return false end -- fully commented examples are inactive
     assert(not definition.Category or definition.Category == folder, "HVM: category mismatch: " .. path)
     definition.Category = folder
     definition.Team = category.Team
     definition.Backend = definition.Backend or "player"
     classes.Register(definition.ID, definition)
+    return true
 end
 
 if SERVER then
@@ -37,8 +39,11 @@ if SERVER then
         end
     end
     table.sort(paths)
-    for _, path in ipairs(paths) do register(path) end
-    local manifest = table.concat(paths, "\n")
+    local activePaths = {}
+    for _, path in ipairs(paths) do
+        if register(path) then activePaths[#activePaths+1]=path end
+    end
+    local manifest = table.concat(activePaths, "\n")
     assert(#manifest <= 60000, "HVM: class paths exceed picker message budget")
 
     function classes.WriteManifest()

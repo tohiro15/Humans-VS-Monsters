@@ -153,6 +153,14 @@ local load_restrictions = function()
 
 			if SERVER then
 				hook(k, "SAM.Spawning." .. k .. name, function(ply, ...)
+					-- HVM owns section/model permissions. Do not return an early true
+					-- here: it would bypass its gate or Sandbox's ordinary limits.
+					local access = HVM and HVM.Access
+					if access and access.ManagedSpawnEvents and access.ManagedSpawnEvents[k] then
+						if access.CheckSandboxSpawn(k, ply, ...) == false then return false end
+						if istable(v) and v.cb and v.cb(GAMEMODE, ply, ...) == false then return false end
+						return
+					end
 					if not ply:HasPermission(name) then
 						no_permission(ply, name)
 						return false

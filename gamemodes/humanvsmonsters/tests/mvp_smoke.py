@@ -1,6 +1,7 @@
 """Run with Python 3 and lupa installed. Uses Lua 5.1 and an in-memory SQLite DB."""
 from pathlib import Path
 import sqlite3
+import re
 from lupa.lua51 import LuaRuntime
 
 ROOT = Path(__file__).resolve().parents[1] / "gamemode"
@@ -46,7 +47,15 @@ g.AddCSLuaFile = lambda name: sent.add(resolve_lua(name))
 def find_lua(pattern, mount):
     assert g.SERVER and mount == "LUA" and pattern.startswith("humanvsmonsters/gamemode/config/classes/")
     return lua.table_from(sorted((p.name for p in ROOT.glob(resolve_lua(pattern))), reverse=True))
-g.file = lua.table(Find=find_lua,Exists=lambda path,mount: (ROOT/resolve_lua(path)).is_file())
+g.file = lua.table(Find=find_lua,Exists=lambda path,mount: (ROOT/resolve_lua(path)).is_file(),
+                  Read=lambda path,mount: (ROOT.parents[2]/path).read_text('utf-8-sig'))
+def keyvalues_spawnlist(text):
+    # Only the native KeyValues parser is mocked; use real shipped model paths.
+    names = re.findall(r'"name"\s+"([^"\n]+)"', text)
+    models = re.findall(r'"model"\s+"([^"\n]+)"', text)
+    return lua.table(name=names[-1], contents=lua.table_from([
+        lua.table(type='model',model=model) for model in models]))
+g.py_keyvalues = keyvalues_spawnlist
 lua.execute("""
 SERVER=true CLIENT=false TEAM_UNASSIGNED=0 TEAM_SPECTATOR=1002
 utf8={len=function(s) return py_utf8_len(s) end,sub=function(s,a,b) return py_utf8_sub(s,a,b) end}
@@ -63,6 +72,8 @@ function CurTime() return now end
 SysTime=CurTime
 RealTime=CurTime
 MsgC=noop
+ErrorNoHalt=noop
+permissionDefaults={}
 GM={BaseClass={PlayerSpawn=noop,PlayerInitialSpawn=noop}}
 function DeriveGamemode(s) assert(s=='sandbox') end
 hooks={}
@@ -77,7 +88,9 @@ function hook.Run(e,...)
 end
 net={Receive=noop,Start=noop,WriteUInt=noop,WriteBool=noop,WriteVector=noop,WriteString=noop,Send=noop}
 team={SetUp=noop,GetName=function() return 'team' end}
-util={AddNetworkString=noop,IsValidModel=function() return true end,PrecacheModel=noop}
+util={AddNetworkString=noop,IsValidModel=function() return true end,PrecacheModel=noop,
+ KeyValuesToTable=function(text) return py_keyvalues(text) end}
+list={GetEntry=function() return nil end}
 resource={AddFile=noop}
 scripted_ents={GetStored=function() return nil end}
 concommand={Add=noop}
@@ -95,7 +108,7 @@ function NewPlayer(id,bot)
  function p:IsBot() return self.bot==true end
  function p:IsPlayer() return true end
  function p:IsAdmin() return false end
- function p:HasPermission(perm) return perm=='hvm_spawnmenu' and rawget(self,'granted')==true end
+ function p:HasPermission(perm) return rawget(self,'granted')==true or permissionDefaults[perm]=='user' end
  function p:SteamID64() return self.id end
  function p:Team() return self.side end
  function p:SetTeam(t) self.side=t end
@@ -113,7 +126,8 @@ lua.execute("""
 sam={permissions={}}
 local permissions={}
 function sam.permissions.add(name,category,rank)
- assert(name=='hvm_spawnmenu' and category=='HumanVsMonsters' and rank=='admin')
+ assert(category=='QMenu' or (name=='hvm_suicide' and category=='Others'))
+ permissionDefaults[name]=rank
  permissions[name]=true
 end
 function sam.permissions.exists(name) return permissions[name]==true end
@@ -123,6 +137,7 @@ include("init.lua")
 assert not any("cl_" in p for p in loaded)
 assert not any(p.endswith("categories.lua") for p in loaded | sent)
 lua.execute("""
+assert(sam.permissions.exists('hvm_qmenu_spawnlists') and sam.permissions.exists('hvm_suicide'))
 for _,side in ipairs(HVM.Teams.List()) do
  local category=HVM.Classes.Categories[side.Key]
  assert(category and category.Team==side.ID and category.Name==side.Name)
@@ -136,7 +151,8 @@ local road=classes.Get('country_road_creature')
 assert(road.EntityClass=='drg_country_road_creature' and road.Adapter=='generic')
 assert(classes.PreviewModel(road)=='models/trevor_henderson/road_creature/road_creature.mdl')
 assert(not classes.IsAvailable(road))
-local fallback=classes.Get('default_monster')
+classes.Register('mock_player',{Team=2,Name='Fixture',Backend='player',Order=-100,Weapons={'weapon_fists'},Abilities={}})
+local fallback=classes.Get('mock_player')
 fallback.Enabled=false
 assert(classes.Default(2)==nil and classes.List(2)[1]==road)
 fallback.Enabled=true
@@ -148,7 +164,8 @@ assert(classes.PreviewModel({EntityClass='mock'})=='mock.mdl')
 scripted_ents=original
 """)
 class_paths = sorted(p.relative_to(ROOT / "config/classes").as_posix()
-                     for p in (ROOT / "config/classes").glob("*/*.lua"))
+                     for p in (ROOT / "config/classes").glob("*/*.lua")
+                     if re.search(r'^return\s*\{', p.read_text('utf-8-sig'), re.M))
 assert g.manifest.splitlines() == class_paths
 assert all("config/classes/" + path in sent for path in class_paths)
 lua.execute("""
@@ -171,7 +188,7 @@ players={p}
 assert(hook.Run('PlayerInitialSpawn',p)==nil)
 GM:PlayerInitialSpawn(p)
 assert(p.HVM_TeamPickerOpen)
-t.Choose(p,1,'default_monster')
+t.Choose(p,1,'mock_player')
 assert(p:Team()==0)
 now=1
 t.Choose(p,1,'fighter')
@@ -194,13 +211,13 @@ p:Spawn()
 assert(p.nw=='medic' and p.lastWeapon=='weapon_medkit')
 p.HVM_TeamPickerOpen=true
 now=3
-t.Choose(p,2,'default_monster')
-assert(p.nw=='default_monster')
+t.Choose(p,2,'mock_player')
+assert(p.nw=='mock_player')
 local q=NewPlayer('76561198000000002')
 players={p,q}
 GM:PlayerInitialSpawn(q)
 now=4
-t.Choose(q,2,'default_monster')
+t.Choose(q,2,'mock_player')
 assert(q:Team()==0) -- last monster slot is occupied
 t.Register({ID=3,Key='test',Name='Test',Color=Color(1,2,3)})
 HVM.Classes.Register('test',{Team=3,Name='Test',Weapons={}})
@@ -305,6 +322,8 @@ for _,resolution in ipairs({{640,480},{1280,720},{1920,1080}}) do
  screenW,screenH=resolution[1],resolution[2]
  QueueRead(manifest,false,false,Vector(0,0,0),1,0,true)
  net.receivers[HVM.Teams.Messages.OPEN]()
+ now=now+1
+ HVM.TeamPicker.Frame:Think() -- complete the first-connection entrance
  assert(HVM.TeamPicker.IsOpen)
  assert(HVM.TeamPicker.Stage=='sides')
  for _,panel in ipairs(controls) do
@@ -547,6 +566,6 @@ surface.SetTexture=noop
 surface.DrawTexturedRect=function(x,y,w,h) rect={w,h} end
 HVM.UI.DrawWeaponIcon({GetClass=function() return 'custom_test' end,WepSelectIcon=91},0,0,180,60,255)
 assert(rect and rect[1]==30 and rect[2]==60) -- preserve 1:2 texture aspect, never stretch to 180:60
-assert(HVM.Classes.Get('country_road_creature').Abilities~=HVM.Classes.Get('default_monster').Abilities)
+assert(HVM.Classes.Get('country_road_creature').Abilities~=HVM.Classes.Get('medic').Abilities)
 """)
 print("PASS: texture aspect ratio and independent class definitions")

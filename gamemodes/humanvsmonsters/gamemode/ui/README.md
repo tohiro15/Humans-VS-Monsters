@@ -1,0 +1,21 @@
+# Мини-библиотека HVM.UI
+
+Общие компоненты загружаются перед экранами в shared.lua. Новые экраны используют их, а не копируют реализации из меню выбора. Внешних UI-зависимостей нет.
+
+- `cl_theme.lua`: тема и шрифты из `config/ui/theme.lua`, `Accent(teamID)`, `FitText`, `WrapText`, `ArtUV`, геометрическая маска `RoundedImage`, `AngularPanel`.
+- `cl_components.lua`: `Label(parent,text,font,color,height)`, `Button(parent,text,callback,accent)`, `PlaySound(key)`, `Ease`, `EntranceProgress`, `CarouselAlpha`, `EdgeVeil`, текстовый логотип `DrawBrand`.
+- `cl_icons.lua`: векторные пиктограммы действий через `DrawAbilityIcon`.
+
+```lua
+local button = HVM.UI.Button(parent, "ПРОДОЛЖИТЬ", function() end, true)
+button.HVMAccent = HVM.UI.Accent(teamID)
+button:Dock(BOTTOM)
+button:SetTall(46)
+local text = HVM.UI.Label(parent, "Описание", "Body", HVM.UI.Theme.Muted, 48)
+```
+
+Имена шрифтов в Label задаются без префикса HVM.UI. Третий элемент записи шрифта в theme.lua необязателен и задаёт семейство. Логотип использует Russo One, обычный текст — Roboto. Шрифты создаются при загрузке, не внутри Paint.
+
+`RoundedImage(radius,x,y,w,h,paint)` вызывается только из Paint для 2D-содержимого; не оборачивайте им отдельный 3D-проход DModelPanel. Для затухания портрета выставляйте alpha самой DModelPanel: её 3D blend не наследует прозрачность родителя.
+
+`config/ui/team_picker.lua` управляет первым появлением и краями карусели. При первом обязательном выборе заголовок переезжает из центра вверх, затем появляются стороны; повторное открытие и resize не запускают вступление заново. Исчезающие карточки достигают нулевой прозрачности до SetVisible(false); существующие панели продолжают двигаться, без копий.

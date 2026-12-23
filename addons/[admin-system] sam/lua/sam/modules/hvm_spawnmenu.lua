@@ -1,4 +1,14 @@
 if SAM_LOADED then return end
 
--- Visible in SAM -> Ranks -> HumanVsMonsters. Explicit rank overrides are preserved.
-sam.permissions.add("hvm_spawnmenu", "HumanVsMonsters", "admin")
+-- SAM can be initialized before the gamemode or after it.
+function sam.hvm_register_permissions(defaults)
+    sam.permissions.add("hvm_spawnmenu", "QMenu", "admin")
+    for key, rank in pairs(defaults) do
+        sam.permissions.add("hvm_qmenu_" .. key, "QMenu", rank)
+    end
+    sam.permissions.add("hvm_suicide", "Others", "admin")
+end
+
+if HVM and HVM.Config and HVM.Config.QMenu then
+    sam.hvm_register_permissions(HVM.Config.QMenu.Defaults)
+end

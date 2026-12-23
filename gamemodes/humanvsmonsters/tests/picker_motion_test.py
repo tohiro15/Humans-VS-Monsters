@@ -42,7 +42,7 @@ hook={Add=noop,Remove=noop}
 concommand={Add=noop}
 function Material() return {IsError=function() return true end} end
 net={receivers={},Receive=function(n,f) net.receivers[n]=f end,
- ReadBool=function() return true end,ReadVector=function() return Vector(0,0,0) end,
+ ReadBool=function() return canCloseRead~=false end,ReadVector=function() return Vector(0,0,0) end,
  ReadFloat=function() return 75 end}
 controls={}
 local methods={}
@@ -53,6 +53,7 @@ function methods:GetWide() return self.w or 400 end
 function methods:GetTall() return self.h or 400 end
 function methods:SetText(s) self.text=s end
 function methods:SetVisible(v) self.visible=v end
+function methods:SetAlpha(v) self.alpha=v end
 function methods:SetModel(s) self.model=s;self.modelCalls=(self.modelCalls or 0)+1 end
 function methods:GetEntity() return self.entity end
 function methods:IsHovered() return false end
@@ -98,7 +99,7 @@ function find(key,value)
  error('missing '..key..' '..tostring(value))
 end
 ''')
-for path in (ROOT / "ui/cl_theme.lua", ROOT / "ui/cl_team_picker.lua"):
+for path in (ROOT / "ui/cl_theme.lua", ROOT / "ui/cl_components.lua", ROOT / "ui/cl_team_picker.lua"):
     text = path.read_text("utf-8-sig")
     lua.execute("assert(loadstring(...))", text)
     lua.execute(text)
@@ -109,8 +110,8 @@ local first,second,third=find('HVMClassID','class1'),find('HVMClassID','class2')
 local left,right=find('HVMDirection',-1),find('HVMDirection',1)
 assert(not left.visible and right.visible)
 assert(first.HVMLayout.open==1 and second.HVMLayout.open==0)
-assert(first.HVMTitleFont=='HVM.UI.CardTitle.19' and second.HVMTitleFont=='HVM.UI.CardTitle.23')
-assert(second.HVMTitleHeight>27) -- long side title reserves multiple lines
+assert(first.HVMTitleFont=='HVM.UI.CardTitle.18' and second.HVMTitleFont=='HVM.UI.CardTitle.21')
+assert(second.HVMTitleHeight>25) -- long side title reserves multiple lines
 local name=find('HVMClassTitle',true)
 for _,p in ipairs(controls) do
  if p.parent==second and rawget(p,'HVMClassTitle') then name=p end
@@ -124,17 +125,23 @@ tick(0.15)
 assert(first.x<x1 and second.x<x2)
 assert(first.HVMLayout.open>0 and first.HVMLayout.open<1)
 assert(second.HVMLayout.open>0 and second.HVMLayout.open<1)
+assert(third.HVMEdgeAlpha>0 and third.HVMEdgeAlpha<255)
+for _,p in ipairs(controls) do
+ if p.parent==third and p.kind=='DModelPanel' then assert(p.alpha==third.HVMEdgeAlpha) end
+end
 tick(0.16)
 assert(find('HVMClassID','class1')==first and find('HVMClassID','class2')==second)
 assert(first.HVMLayout.open==0 and second.HVMLayout.open==1)
-assert(first.HVMTitleFont=='HVM.UI.CardTitle.23' and second.HVMTitleFont=='HVM.UI.CardTitle.19')
+assert(first.HVMTitleFont=='HVM.UI.CardTitle.21' and second.HVMTitleFont=='HVM.UI.CardTitle.18')
 assert(left.visible and right.visible)
 -- Previous moves the actual existing panels right, without rebuilding them.
 x1,x2=first.x,second.x
 left:DoClick();tick(0.15)
 assert(first.x>x1 and second.x>x2)
+assert(third.visible and third.HVMEdgeAlpha>0 and third.HVMEdgeAlpha<255)
 tick(0.16)
 assert(not left.visible and first.HVMLayout.open==1)
+assert(third.HVMEdgeAlpha==0 and not third.visible)
 left:DoClick();tick(0.31)
 assert(first.HVMLayout.open==1) -- no wrap even if hidden callback is invoked
 for i=1,3 do right:DoClick();tick(0.31) end
@@ -172,6 +179,35 @@ for _,p in ipairs(controls) do
   assert(p.y>=narrow.HVMArtHeight+12 and p.y+p.h<=narrow.h)
  end
 end
+
+-- Entrance appears once, blocks side selection while revealing, and is complete
+-- before a repeat open. Resize does not restart this connection's animation.
+HVM.TeamPicker.HasSeenIntro=nil
+canCloseRead=false
+net.receivers.open()
+assert(find('HVMIntroContent',true).alpha==0)
+find('HVMSideID',1):DoClick()
+assert(HVM.TeamPicker.Stage=='sides')
+tick(0.25)
+assert(find('HVMIntroContent',true).alpha==0)
+tick(0.4)
+assert(find('HVMIntroContent',true).alpha>0 and find('HVMIntroContent',true).alpha<255)
+tick(0.5)
+assert(find('HVMIntroContent',true).alpha==255)
+find('HVMSideID',1):DoClick()
+assert(HVM.TeamPicker.Stage=='classes')
+net.receivers.open()
+assert(find('HVMIntroContent',true).alpha==255)
+assert(HVM.UI.CarouselAlpha(-2,1.02,1.9)==0 and HVM.UI.CarouselAlpha(1,1.02,1.9)==255)
+-- Logo uses one static large font and a balanced matrix stack, not one font per size.
+local drawn,stack=0,0
+draw.SimpleText=function() drawn=drawn+1 end
+function Matrix() return {Translate=noop,Scale=noop} end
+cam={PushModelMatrix=function(_,multiply) assert(multiply);stack=stack+1 end,
+ PopModelMatrix=function() stack=stack-1 end}
+assert(HVM.UI.BrandScale(0)==1 and HVM.UI.BrandScale(1)<1)
+HVM.UI.DrawBrand(320,120,'HVM.UI.IntroBrand',HVM.UI.BrandScale(1))
+assert(drawn==6 and stack==0)
 -- Geometric stencil has cut-out corners, unlike textured RoundedBox masks.
 local polygon
 draw.NoTexture=function() noTexture=true end

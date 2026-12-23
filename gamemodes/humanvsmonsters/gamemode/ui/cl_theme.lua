@@ -101,16 +101,16 @@ function HVM.UI.RoundedImage(radius, x, y, w, h, paint)
 end
 for name, data in pairs(HVM.Config.UI.Fonts) do
     surface.CreateFont("HVM.UI." .. name, {
-        font = "Roboto", size = data[1], weight = data[2], extended = true, antialias = true
+        font = data[3] or "Roboto", size = data[1], weight = data[2], extended = true, antialias = true
     })
 end
 
 local fonts = HVM.Config.UI.Fonts
-local activeSize = (fonts.CardTitle or {19})[1]
-local sideSize = (fonts.CardSideTitle or {23})[1]
+local activeSize = (fonts.CardTitle or {18})[1]
+local sideSize = (fonts.CardSideTitle or {21})[1]
 for size = math.min(activeSize,sideSize), math.max(activeSize,sideSize) do
     surface.CreateFont("HVM.UI.CardTitle." .. size, {
-        font="Roboto", size=size, weight=(fonts.CardTitle or {19,700})[2], extended=true, antialias=true
+        font="Roboto", size=size, weight=(fonts.CardTitle or {18,700})[2], extended=true, antialias=true
     })
 end
 function HVM.UI.CardTitleFont(open)

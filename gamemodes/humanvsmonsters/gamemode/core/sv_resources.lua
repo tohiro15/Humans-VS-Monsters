@@ -3,3 +3,4 @@
 for _, name in ipairs({ "faction_humans", "faction_monsters", "builder", "fighter", "medic" }) do
     resource.AddFile("materials/hvm/art/" .. name .. ".png")
 end
+resource.AddFile("resource/fonts/RussoOne-Regular.ttf")

@@ -8,7 +8,8 @@ local function read(path, shared)
     return value
 end
 for key,path in pairs({General="general.lua",Teams="gameplay/teams.lua",
-    MonsterSlots="gameplay/monster_slots.lua",Progression="gameplay/progression.lua",Rounds="gameplay/rounds.lua"}) do
+    MonsterSlots="gameplay/monster_slots.lua",Progression="gameplay/progression.lua",Rounds="gameplay/rounds.lua",
+    QMenu="gameplay/qmenu.lua"}) do
     HVM.Config[key] = read(path,true)
 end
 for key,name in pairs({StatusHUD="status_hud",PlayerNames="player_names",Crosshair="crosshair",

@@ -7,6 +7,7 @@
 | general.lua | Название и версия |
 | gameplay/teams.lua | Стороны, цвета, цели, политика ботов; Key задаёт папку классов |
 | gameplay/monster_slots.lua | Лимит монстров и его увеличение |
+| gameplay/qmenu.lua | Права разделов QMenu, вкладки и разрешённые spawnlists; docs/QMENU.md |
 | gameplay/progression.lua, rounds.lua | Заготовки прогрессии и вылазок |
 | classes/humans/, classes/monsters/ | Отдельный файл каждой роли, автоматическое обнаружение |
 | ui/status_hud.lua | Шкалы здоровья/брони и их анимация |

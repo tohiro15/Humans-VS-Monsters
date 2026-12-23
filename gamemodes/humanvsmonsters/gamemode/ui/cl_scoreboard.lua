@@ -45,13 +45,7 @@ surface.CreateFont("HVM.Scoreboard.StatValue", {
     font = "Roboto", size = 19, weight = 800, antialias = true
 })
 
-local function play_ui_sound(key)
-    local sounds = HVM.Config and HVM.Config.UI and HVM.Config.UI.Sounds
-    local path = sounds and sounds[key]
-    if isstring(path) and path ~= "" then
-        surface.PlaySound(path)
-    end
-end
+local play_ui_sound = HVM.UI.PlaySound
 
 local function get_team_config(key)
     return HVM.Config and HVM.Config.Teams and HVM.Config.Teams[key]

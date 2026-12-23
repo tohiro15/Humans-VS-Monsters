@@ -6,10 +6,7 @@ local messages, theme = HVM.Teams.Messages, HVM.UI.Theme
 if IsValid(picker.Frame) then picker.Frame:Remove() end
 picker.Frame, picker.IsOpen, picker.StatusText = nil, false, ""
 
-local function play_sound(key)
-    local sound = HVM.Config.UI.Sounds[key]
-    if sound then surface.PlaySound(sound) end
-end
+local play_sound, label, action = HVM.UI.PlaySound, HVM.UI.Label, HVM.UI.Button
 
 local function remove_frame()
     if IsValid(picker.Frame) then picker.Frame:Remove() end
@@ -25,28 +22,6 @@ local function close_request()
     if not picker.CanClose then return end
     net.Start(messages.CLOSE_REQUEST)
     net.SendToServer()
-end
-
-local function label(parent, text, font, color, height)
-    local control = vgui.Create("DLabel", parent)
-    control:Dock(TOP)
-    control:SetTall(height)
-    control:SetFont("HVM.UI." .. font)
-    control:SetText(text)
-    control:SetTextColor(color or theme.Text)
-    control:SetWrap(true)
-    control:SetMouseInputEnabled(false)
-    return control
-end
-
-local function outlined_panel(self, w, h, color, selected)
-    draw.RoundedBox(3, 0, 0, w, h, selected and theme.Raised or theme.Surface)
-    surface.SetDrawColor(selected and color or theme.Border)
-    surface.DrawOutlinedRect(0, 0, w, h)
-    if selected then
-        surface.SetDrawColor(color)
-        surface.DrawRect(0, 0, 3, h)
-    end
 end
 
 local function attach_camera()
@@ -217,19 +192,6 @@ local function portrait(parent, side, class, material, interactive)
     end
     return panel
 end
-local function action(parent, text, callback, accent)
-    local button = vgui.Create("DButton", parent)
-    button:SetText("")
-    button.Paint = function(self, w, h)
-        local enabled = self:IsEnabled()
-        local color = accent and (self.HVMAccent or theme.Danger) or theme.Text
-        if enabled == false then color = theme.Muted end
-        HVM.UI.AngularPanel(0,0,w,h, enabled == false and theme.Raised or (accent and color or (self:IsHovered() and theme.Raised or theme.Surface)))
-        draw.SimpleText(text, "HVM.UI.Body", w/2, h/2, enabled ~= false and accent and theme.Background or color, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-    end
-    button.DoClick = callback
-    return button
-end
 local function create_frame()
     remove_frame()
     picker.IsOpen, picker.Stage = true, "sides"
@@ -241,19 +203,37 @@ local function create_frame()
     frame:SetTitle("")
     frame:ShowCloseButton(false)
     frame:SetDraggable(false)
+    local introConfig = HVM.Config.UI.TeamPicker.Intro or {}
+    local introStarted = not picker.HasSeenIntro and not picker.CanClose and introConfig.Enabled ~= false and RealTime() or nil
+    picker.HasSeenIntro = true
+    local headingProgress, contentProgress = introStarted and 0 or 1, introStarted and 0 or 1
+    picker.IntroUntil = introStarted and introStarted+(introConfig.CardsDelay or 0.48)+(introConfig.CardsDuration or 0.40) or 0
     frame.Paint = function(_, w, h)
         surface.SetDrawColor(11, 18, 27, 218)
         surface.DrawRect(0, 0, w, h)
         surface.SetDrawColor(89, 128, 160, 12)
         for x = 0, w, 64 do surface.DrawRect(x, 0, 1, h) end
-        draw.SimpleText("ЛЮДИ ПРОТИВ МОНСТРОВ", "HVM.UI.Small", w/2, 23, theme.Muted, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+        HVM.UI.DrawBrand(w/2,Lerp(headingProgress,h/2-34,23),"HVM.UI.IntroBrand",HVM.UI.BrandScale(headingProgress))
         local title = picker.Stage == "sides" and "НА ЧЬЕЙ ТЫ СТОРОНЕ?" or (picker.Stage == "classes" and "НАЙДИ СВОЮ РОЛЬ" or "ТВОЯ РОЛЬ В КОМАНДЕ")
-        draw.SimpleText(title, "HVM.UI.Title", w/2, 64, theme.Text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-        draw.SimpleText(picker.Stage == "sides" and "01  /  СТОРОНА" or (picker.Stage == "classes" and "02  /  КЛАСС" or "03  /  СНАРЯЖЕНИЕ"), "HVM.UI.Small", w/2, 98, HVM.UI.Accent(picker.SelectedTeam), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+        draw.SimpleText(title,"HVM.UI.Title",w/2,Lerp(headingProgress,h/2+12,64),theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        if contentProgress>0 then
+            local color=HVM.UI.Accent(picker.SelectedTeam)
+            draw.SimpleText(picker.Stage == "sides" and "01  /  СТОРОНА" or (picker.Stage == "classes" and "02  /  КЛАСС" or "03  /  СНАРЯЖЕНИЕ"), "HVM.UI.Small", w/2, 98,Color(color.r,color.g,color.b,255*contentProgress), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+        end
     end
     local content = vgui.Create("DPanel", frame)
     content:SetSize(ScrW(), ScrH())
     content.Paint = nil
+    content:SetAlpha(255*contentProgress)
+    frame.Think = function()
+        if not introStarted then return end
+        local elapsed=RealTime()-introStarted
+        headingProgress=HVM.UI.EntranceProgress(elapsed,introConfig.Hold or 0.20,introConfig.MoveDuration or 0.65)
+        contentProgress=HVM.UI.EntranceProgress(elapsed,introConfig.CardsDelay or 0.48,introConfig.CardsDuration or 0.40)
+        content:SetAlpha(255*contentProgress)
+        if headingProgress>=1 and contentProgress>=1 then introStarted=nil end
+    end
+    content.HVMIntroContent = true
     local show_classes, show_detail
     local currentSide
     local cursor = 1
@@ -515,7 +495,9 @@ local function create_frame()
         local centerW = #classes==1 and math.min(420,w*0.8) or math.min(350,(w-120-2*gap)/(1+2*ratio))
         local centerH = math.min(490,h-58)
         local cards, left, right, counter = {}
-        local duration = 0.30
+        local carouselConfig = HVM.Config.UI.TeamPicker.Carousel or {}
+        local duration = math.max(0.01,carouselConfig.Duration or 0.30)
+        local spacing = centerW/2+centerW*ratio/2+gap
         local function target(index)
             local offset = index-cursor
             local central = offset==0
@@ -526,7 +508,7 @@ local function create_frame()
                 -- Narrow windows need extra room for a multi-line side title.
                 ch=math.max(ch,math.min(centerH,titleH+72))
             end
-            return {x=ScrW()/2-cw/2+offset*(centerW/2+centerW*ratio/2+gap),
+            return {x=ScrW()/2-cw/2+offset*spacing,
                 y=124+(centerH-ch)/2,w=cw,h=ch,open=central and 1 or 0}
         end
         local function refresh_navigation()
@@ -585,7 +567,7 @@ local function create_frame()
             end
             card.Think = function(self)
                 local t = self.HVMStarted and math.min(1,(RealTime()-self.HVMStarted)/duration) or 1
-                t=t*t*(3-2*t)
+                t=HVM.UI.Ease(t)
                 local a,b = self.HVMFrom or self.HVMTarget,self.HVMTarget
                 local layout = {}
                 for _,key in ipairs({"x","y","w","h","open"}) do layout[key]=Lerp(t,a[key],b[key]) end
@@ -593,6 +575,9 @@ local function create_frame()
                 self:SetPos(layout.x,layout.y)
                 self:SetSize(layout.w,layout.h)
                 self:SetZPos(index==cursor and 5 or 1)
+                local distance=(layout.x+layout.w/2-ScrW()/2)/spacing
+                self.HVMEdgeAlpha=HVM.UI.CarouselAlpha(distance,carouselConfig.FadeStart or 1.02,carouselConfig.FadeEnd or 1.90)
+                self:SetAlpha(self.HVMEdgeAlpha)
                 if t>=1 then self:SetVisible(math.abs(index-cursor)<=1) end
                 local font = HVM.UI.CardTitleFont(layout.open)
                 local titleWidth = math.floor(layout.w-28)
@@ -608,6 +593,8 @@ local function create_frame()
                 local artH = math.max(40,layout.h-titleH-32-visible)
                 self.HVMArtHeight = artH
                 if IsValid(model) then
+                    -- DModelPanel's 3D blend uses its own alpha, not its parent's.
+                    model:SetAlpha(self.HVMEdgeAlpha)
                     model:SetPos(10,8)
                     model:SetSize(layout.w-20,artH-12)
                 end
@@ -628,6 +615,13 @@ local function create_frame()
                 elseif math.abs(index-cursor)==1 then move(index-cursor) end
             end
             card:Think()
+        end
+        if #classes>1 then
+            local edge=carouselConfig.EdgeWidth or 34
+            local outer=centerW/2+centerW*ratio+gap
+            local veil=HVM.UI.EdgeVeil(carouselLayer,ScrW()/2-outer-edge,124,
+                2*(outer+edge),centerH,edge*2,carouselConfig.EdgeColor or Color(11,18,27,210))
+            veil.HVMCarouselVeil = true
         end
         if #classes>1 then
             local y = 124+centerH/2-20
@@ -687,7 +681,11 @@ local function create_frame()
                 self:SetPos(x-cw*(grow-1)/2,y-ch*(grow-1)/2)
                 objective:SetPos(22,self:GetTall()*0.64+38)
                 objective:SetSize(self:GetWide()-44,math.max(30,self:GetTall()*0.25-40))
-                if IsValid(model) then model:SetPos(0,0) model:SetSize(self:GetWide(),self:GetTall()*0.63) end
+                if IsValid(model) then
+                    model:SetAlpha(255*contentProgress)
+                    model:SetPos(0,0)
+                    model:SetSize(self:GetWide(),self:GetTall()*0.63)
+                end
             end
             button.Paint = function(self,aw,ah)
                 draw.RoundedBox(12,0,0,aw,ah,self:IsHovered() and HVM.UI.Accent(side.ID) or theme.Border)
@@ -712,6 +710,7 @@ local function create_frame()
             end
             button.OnCursorEntered = function() play_sound("TeamPickerHover") end
             button.DoClick = function()
+                if (picker.IntroUntil or 0)>RealTime() then return end
                 if unavailable(side) then return end
                 show_classes(side)
                 play_sound("TeamPickerSelect")
