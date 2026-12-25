@@ -89,6 +89,15 @@ ents = {Create=function(name)
         CallOnRemove=function(b,_,fn) b.onremove=fn end,
         Remove=function(b) if b.onremove then b.onremove() end b.removed=true end,
         IsMarkedForDeletion=function(b) return b.removed end,
+        DrG_DeathNotice=function(b,attacker,inflictor)
+            npcNotices=(npcNotices or 0)+1
+            if events.OnNPCKilled then events.OnNPCKilled(b,attacker,inflictor) end
+        end,
+        DrG_RagdollDeath=function(b,dmg)
+            b:Remove()
+            b:DrG_DeathNotice(dmg:GetAttacker(),dmg:GetInflictor())
+            return {}
+        end,
         SetAIDisabled=function(b,disabled) b.disabled=disabled end,
         GetPossessor=function(b) return b.owner or NULL end,
         IsPossessor=function(b,p) return b.owner==p end,
@@ -174,5 +183,20 @@ for _,event in ipairs({'PlayerDeath','PlayerSilentDeath','PlayerDisconnected'}) 
     events[event](ply) flush()
     assert(last.removed and not ply.hidden and ply.deaths==2)
 end
+-- Ordinary addon NPC grabs our controlled body: actual DrG Remove -> notice.
+local ordinary={IsPlayer=function() return false end}
+ply.alive=true
+assert(m.SpawnBody(ply,class))
+local grab=DamageInfo();grab:SetAttacker(ordinary);grab:SetInflictor(ordinary)
+last:DrG_RagdollDeath(grab)
+flush()
+assert(ply.deaths==3 and ply.killer==ordinary and not npcNotices)
+-- Also accept explicit OnNPCKilled coming after a generic removal in same tick.
+ply.alive=true;assert(m.SpawnBody(ply,class))
+last:Remove()
+assert(events.OnNPCKilled(last,ordinary,ordinary)==true)
+flush()
+assert(ply.deaths==4 and ply.killer==ordinary)
+assert(events.OnNPCKilled(ordinary,killer,killer)==nil) -- don't affect ordinary NPC notices
 """)
 print("DrG adapter mocks passed")

@@ -9,7 +9,7 @@ local function combatant(ent)
     if session and session.body == ent then return owner end -- body still spawning
 end
 
-local function damage_owner(ent)
+function monsters.ResolveDamageOwner(ent)
     -- Projectiles/weapons may carry the source as an owner chain. Do not follow
     -- NPC owners/creators: spawning an ordinary NPC does not turn it into a player.
     for _ = 1, 4 do
@@ -26,7 +26,7 @@ end
 hook.Add("EntityTakeDamage", "HVM.Combat.MonsterFriendlyFire", function(victim, damage)
     local target = combatant(victim)
     if not target then return end
-    local attacker = damage_owner(damage:GetAttacker()) or damage_owner(damage:GetInflictor())
+    local attacker = monsters.ResolveDamageOwner(damage:GetAttacker()) or monsters.ResolveDamageOwner(damage:GetInflictor())
     if monsters.IsFriendlyFire(attacker, target) then
         damage:SetDamage(0)
         damage:SetDamageForce(Vector(0,0,0))
@@ -42,6 +42,9 @@ function monsters.ProtectTargetActions(body)
         if isfunction(original) then
             body[name] = function(self, target, ...)
                 if monsters.IsFriendlyFire(self, target) then return end
+                -- Grab/Jumpscare may remove props directly without DamageInfo.
+                -- Frozen constructions must instead be damaged by real hits.
+                if HVM.Building and HVM.Building.IsProtectedProp(target) then return end
                 return original(self, target, ...)
             end
         end

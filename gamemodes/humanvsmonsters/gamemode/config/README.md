@@ -8,6 +8,8 @@
 | gameplay/teams.lua | Стороны, цвета, цели, политика ботов; Key задаёт папку классов |
 | gameplay/monster_slots.lua | Лимит монстров и его увеличение |
 | gameplay/qmenu.lua | Права разделов QMenu, вкладки и разрешённые spawnlists; docs/QMENU.md |
+| gameplay/building.lua | Число слотов строителя, прочность, восстановление, HP по модели |
+| gameplay/chat.lua | Локальный радиус, ограничения длины/частоты, история, CloseAfterSend и отключение нативного чата |
 | qmenu/blocked_models.lua | Список запрещённых пропов: вставьте строку из меню ПКМ |
 | qmenu/blocked_tools.lua | Список запрещённых инструментов: ID из ПКМ → Копировать |
 | qmenu/tabs.lua | Технические ID левых/правых вкладок; обычно менять не нужно |

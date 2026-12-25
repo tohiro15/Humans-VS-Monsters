@@ -62,6 +62,7 @@ utf8={len=function(s) return py_utf8_len(s) end,sub=function(s,a,b) return py_ut
 now=0
 function noop() end
 function isstring(x) return type(x)=='string' end
+function string.Trim(s) return (s:gsub('^%s+',''):gsub('%s+$','')) end
 function isnumber(x) return type(x)=='number' end
 function istable(x) return type(x)=='table' end
 function isfunction(x) return type(x)=='function' end
@@ -69,6 +70,7 @@ function IsValid(x) return type(x)=='table' and not rawget(x,'invalid') end
 function Color(r,g,b,a) return {r=r,g=g,b=b,a=a or 255} end
 Vector=Color
 function CurTime() return now end
+function math.Clamp(x,a,b) return math.min(b,math.max(a,x)) end
 SysTime=CurTime
 RealTime=CurTime
 MsgC=noop
@@ -94,7 +96,7 @@ list={GetEntry=function() return nil end}
 resource={AddFile=noop}
 scripted_ents={GetStored=function() return nil end}
 concommand={Add=noop}
-timer={Create=noop,Simple=function(_,f) f() end}
+timer={Create=noop,Remove=noop,Simple=function(_,f) f() end}
 game={GetMap=function() return 'test' end,GetAmmoID=function(name)
  return ({Pistol=1,Buckshot=7})[name] or -1
 end}
@@ -131,7 +133,7 @@ lua.execute("""
 sam={permissions={}}
 local permissions={}
 function sam.permissions.add(name,category,rank)
- assert(category=='QMenu' or (name=='hvm_suicide' and category=='Others'))
+ assert(category=='QMenu' or (name=='hvm_suicide' and category=='Others') or (name=='hvm_chat_announce' and category=='HumanVsMonsters'))
  permissionDefaults[name]=rank
  permissions[name]=true
 end
@@ -142,7 +144,7 @@ include("init.lua")
 assert not any("cl_" in p for p in loaded)
 assert not any(p.endswith("categories.lua") for p in loaded | sent)
 lua.execute("""
-assert(sam.permissions.exists('hvm_qmenu_spawnlists') and sam.permissions.exists('hvm_suicide'))
+assert(sam.permissions.exists('hvm_qmenu_spawnlists') and sam.permissions.exists('hvm_suicide') and sam.permissions.exists('hvm_chat_announce'))
 for _,side in ipairs(HVM.Teams.List()) do
  local category=HVM.Classes.Categories[side.Key]
  assert(category and category.Team==side.ID and category.Name==side.Name)
@@ -178,7 +180,10 @@ assert g.manifest.splitlines() == class_paths
 assert all("config/classes/" + path in sent for path in class_paths)
 lua.execute("""
 local t=HVM.Teams
-assert(t.GetMonsterSlotLimit(4)==1 and t.GetMonsterSlotLimit(5)==2)
+local slots=HVM.Config.MonsterSlots
+local threshold=slots.PlayersPerMonster+2
+assert(t.GetMonsterSlotLimit(threshold-1)==slots.Initial and t.GetMonsterSlotLimit(threshold)==slots.Initial+1)
+assert(t.GetMonsterSlotLimit(threshold+slots.PlayersPerMonster-1)==slots.Initial+1)
 assert(#HVM.Classes.List(1)==3 and HVM.Classes.Get('medic').Team==1)
 -- Independent validation fixture: the user may remove Siren from the catalog.
 local siren={Backend='drgbase',EntityClass='npc_test_missing',Abilities={
@@ -315,6 +320,7 @@ function vgui.Create(kind,parent)
  controls[#controls+1]=panel
  return panel
 end
+chat={AddText=noop}
 net={receivers={},Receive=function(name,f) net.receivers[name]=f end,
  Start=function(name) sentName=name end,
  WriteUInt=function(n,bits) if bits==8 then sentTeam=n; sentStrings={} else sentAbilityCount=n end end,
@@ -479,6 +485,14 @@ now=100
 assert(hook.Run('AddDeathNotice','Монстр',2,'weapon_fists','Человек',1)==true)
 local feed=HVM.Killfeed.Entries
 assert(#feed==1 and feed[1].Monster and feed[1].AttackerColor.r==HVM.Config.Teams.Monsters.Color.r)
+QueueRead('Монстр','Человек','weapon_fists','Хагги Ваги (Монстр)','Человек')
+net.receivers['HVM.KillFeedLabels']()
+hook.Run('AddDeathNotice','Монстр',2,'weapon_fists','Человек',1)
+assert(#feed==2 and feed[2].Attacker=='Хагги Ваги (Монстр)')
+QueueRead('Боец','Монстр','weapon_pistol','Боец','Фредди Фасбер (Монстр)')
+net.receivers['HVM.KillFeedLabels']()
+hook.Run('AddDeathNotice','Боец',1,'weapon_pistol','Монстр',2)
+assert(#feed==3 and feed[3].Victim=='Фредди Фасбер (Монстр)')
 now=100.3
 GM:DrawDeathNotice()
 assert(claws>3)
@@ -545,6 +559,27 @@ hooks.HUDPaint['HVM.StatusHUD.Paint']()
 hooks.HUDPaint['HVM.CombatHUD.Paint']()
 assert(lastTexts['9000'] and lastTexts['1.5'] and not lastTexts['12'])
 assert(lastTexts['Кнопка аддона'] and lastTexts['R'])
+-- If stock HUD is toggled or a foreign HUDPaint hook returns early, custom
+-- controls remain alongside the custom HP/armor.
+local getConVar=GetConVar
+GetConVar=function(name)
+ if name=='cl_drawhud' then return {GetBool=function() return false end} end
+ return getConVar(name)
+end
+local frameNumber=5
+function FrameNumber() return frameNumber end
+lastTexts={}
+hooks.HUDPaint['HVM.CombatHUD.Paint']()
+assert(lastTexts['Кнопка аддона'])
+lastTexts={}
+hooks.PostDrawHUD['HVM.CombatHUD.Fallback']()
+assert(next(lastTexts)==nil) -- already painted that frame
+frameNumber=frameNumber+1
+p:SetNW2String('HVM.Class','')
+hooks.PostDrawHUD['HVM.CombatHUD.Fallback']()
+assert(lastTexts['Кнопка аддона'] and lastTexts['R']) -- temporary NW2 gap
+p:SetNW2String('HVM.Class','test_body_hud')
+GetConVar=getConVar
 local freddy=HVM.Classes.Get('fnaf1_freddy')
 local hints=HVM.Classes.ActionHints(freddy)
 assert(#hints==5 and hints[3].Slot==3 and hints[4].Slot==nil and hints[5].Slot==nil)

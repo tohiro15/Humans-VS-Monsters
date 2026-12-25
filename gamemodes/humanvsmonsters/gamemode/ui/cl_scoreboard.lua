@@ -75,6 +75,89 @@ local function can_admin_action(name)
     return command and (not command.permission or viewer:HasPermission(command.permission)) or false
 end
 
+local function is_muted(ply)
+    return IsValid(ply) and ply.GetNW2Bool and ply:GetNW2Bool("HVM.TextMuted",false) or false
+end
+
+local function can_target_action(action,ply)
+    return can_admin_action(action.Command)
+        and (action.Muted==nil or action.Muted==is_muted(ply))
+end
+
+local function open_admin_action(action,ply,targetID)
+    local steam64=IsValid(ply) and not ply:IsBot() and ply:SteamID64() or nil
+    local function valid_target()
+        return IsValid(ply) and ply:UserID()==targetID
+            and (not steam64 or ply:SteamID64()==steam64) and can_target_action(action,ply)
+    end
+    local function run(reason,minutes)
+        if not valid_target() then return end
+        -- SAM supports exact SteamID64; unlike an entity index it cannot be
+        -- reused by another human between the client click and server receipt.
+        local args={"sam",action.Command,steam64 or ("#"..ply:EntIndex())}
+        if action.Duration then args[#args+1]=tostring(math.Clamp(math.floor(tonumber(minutes) or 0),0,5256000)) end
+        if action.Reason then
+            -- Do not allow typed console separators/quotes to alter SAM's args.
+            reason=string.Trim(tostring(reason or ""):gsub("[%c;\"\\]"," "))
+            local length=utf8.len(reason)
+            reason=length and utf8.sub(reason,1,math.min(120,length)) or ""
+            if reason~="" then args[#args+1]=reason end
+        end
+        RunConsoleCommand(unpack(args))
+    end
+    if not valid_target() then return end
+    if not action.Reason then run() return end
+    if IsValid(scoreboard.ActionDialog) then scoreboard.ActionDialog:Remove() end
+    local frame=vgui.Create("DFrame")
+    scoreboard.ActionDialog=frame
+    frame:SetTitle(action.Label.." · "..ply:Nick())
+    frame:SetSize(math.min(400,ScrW()-32),action.Duration and 210 or 165)
+    frame:Center()
+    frame:MakePopup()
+    frame:SetZPos(32767)
+    local reasonLabel=HVM.UI.Label(frame,"Причина","Small",C.Text,1)
+    reasonLabel:Dock(NODOCK)
+    reasonLabel:SetPos(16,36)
+    reasonLabel:SetSize(frame:GetWide()-32,22)
+    local reason=vgui.Create("DTextEntry",frame)
+    reason:SetPos(16,61)
+    reason:SetSize(frame:GetWide()-32,30)
+    reason:SetPlaceholderText("Укажите причину")
+    local minutes
+    if action.Duration then
+        local label=HVM.UI.Label(frame,"Срок в минутах (0 — бессрочно)","Small",C.Text,1)
+        label:Dock(NODOCK)
+        label:SetPos(16,96)
+        label:SetSize(frame:GetWide()-32,22)
+        minutes=vgui.Create("DNumberWang",frame)
+        minutes:SetPos(16,121)
+        minutes:SetSize(frame:GetWide()-32,26)
+        minutes:SetMinMax(0,5256000)
+        minutes:SetDecimals(0)
+        minutes:SetValue(30)
+    end
+    local accept=HVM.UI.Button(frame,"Подтвердить",function()
+        if not valid_target() then frame:Remove() return end
+        run(reason:GetValue(),IsValid(minutes) and minutes:GetValue() or nil)
+        frame:Remove()
+    end,true)
+    accept:SetPos(16,frame:GetTall()-46)
+    accept:SetSize(frame:GetWide()-32,32)
+    frame.Think=function(self)
+        if not valid_target() then self:Remove() end
+    end
+    frame.OnKeyCodePressed=function(self,key)
+        if key==KEY_ESCAPE then self:Remove() end
+    end
+    frame.OnRemove=function(self)
+        if scoreboard.ActionDialog==self then
+            scoreboard.ActionDialog=nil
+            if not IsValid(scoreboard.Frame) then gui.EnableScreenClicker(false) end
+        end
+    end
+    reason:RequestFocus()
+end
+
 local function get_players_for_team(teamID)
     local result = {}
     for _, ply in ipairs(player.GetAll()) do
@@ -99,7 +182,8 @@ local function make_signature()
         for _, ply in ipairs(get_players_for_team(config.ID)) do
             parts[#parts + 1] = table.concat({
                 config.Key, tostring(ply:EntIndex()), ply:SteamID64() or "",
-                ply:Nick(), tostring(get_model_path(ply)), ply:GetNW2String("HVM.Class", "")
+                ply:Nick(), tostring(get_model_path(ply)), ply:GetNW2String("HVM.Class", ""),
+                tostring(is_muted(ply))
             }, ":")
         end
     end
@@ -116,6 +200,7 @@ end
 
 local function select_player(ply)
     if not IsValid(ply) then return end
+    if scoreboard.SelectedPlayer~=ply and IsValid(scoreboard.ActionDialog) then scoreboard.ActionDialog:Remove() end
     scoreboard.SelectedPlayer = ply
     play_ui_sound("ScoreboardPlayerSelect")
     if IsValid(scoreboard.Profile) then
@@ -198,7 +283,8 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
         local monster=teamConfig.ID==HVM.Constants.Team.MONSTERS
         local size=math.max(12,math.min(tonumber(monster and config.MonsterIconSize or config.IconSize) or 36,row:GetTall()-4))
         local icon = HVM.UI.ModelIcon(row,model,size,monster and config.MonsterIconZoom or 1,
-            monster and HVM.Classes.ForPlayer(targetPlayer) or nil)
+            monster and HVM.Classes.ForPlayer(targetPlayer) or nil,
+            monster and function() return HVM.UI.PlayerEntity(targetPlayer) end or nil)
         icon:SetPos(5,(row:GetTall()-size)/2)
         row.ModelIcon = icon
         nameLeft = size+12
@@ -238,7 +324,9 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     row.PerformLayout = function(self,w,h)
         layout(self,w,h)
         name:SetSize(math.max(20,w-nameLeft-70),22)
+        name:SetText(HVM.UI.FitText(targetPlayer:Nick(),"HVM.Scoreboard.PlayerName",math.max(20,w-nameLeft-70)))
         role:SetSize(math.max(20,w-nameLeft-70),18)
+        role:SetText(HVM.UI.FitText(class and class.Name or teamConfig.Name,"HVM.Scoreboard.Meta",math.max(20,w-nameLeft-70)))
     end
 
     update_row_state(row)
@@ -421,11 +509,13 @@ function scoreboard.BuildProfile(ply)
     end
 
     local y = 34
+    local config=HVM.Config.UI.Scoreboard
+    local previewHeight=math.min(tonumber(config.ProfilePreviewHeight) or 150,math.max(100,profile:GetWide()*0.55))
     local model = get_model_path(ply)
     if model then
         local preview = vgui.Create("DModelPanel", canvas)
         preview:SetPos(12, y)
-        preview:SetSize(profile:GetWide() - 24, 190)
+        preview:SetSize(profile:GetWide() - 24, previewHeight)
         preview:SetMouseInputEnabled(false)
         preview:SetKeyboardInputEnabled(false)
         preview:SetModel(model)
@@ -438,7 +528,7 @@ function scoreboard.BuildProfile(ply)
             return drawModel(self,w,h)
         end
         get_model_preview_camera(preview)
-        y = y + 196
+        y = y + previewHeight + 8
     end
 
     local name = vgui.Create("DLabel", canvas)
@@ -446,7 +536,7 @@ function scoreboard.BuildProfile(ply)
     name:SetSize(profile:GetWide() - 32, 28)
     name:SetFont("HVM.Scoreboard.ProfileName")
     name:SetTextColor(C.Text)
-    name:SetText(ply:Nick())
+    name:SetText(HVM.UI.FitText(ply:Nick(),"HVM.Scoreboard.ProfileName",profile:GetWide()-32))
     name:SetMouseInputEnabled(false)
     y = y + 31
 
@@ -545,7 +635,7 @@ function scoreboard.BuildProfile(ply)
     y = y+126
     local actions = {}
     for _,action in ipairs(HVM.Config.UI.Scoreboard.AdminActions or {}) do
-        if can_admin_action(action.Command) then actions[#actions+1]=action end
+        if can_target_action(action,ply) then actions[#actions+1]=action end
     end
     if #actions>0 then
         local heading = vgui.Create("DLabel",canvas)
@@ -556,17 +646,17 @@ function scoreboard.BuildProfile(ply)
         heading:SetText("ДЕЙСТВИЯ АДМИНИСТРАТОРА")
         y = y+30
         local targetID = ply:UserID()
+        local height=tonumber(config.AdminButtonHeight) or 36
+        local gap=tonumber(config.AdminButtonGap) or 6
         for i,action in ipairs(actions) do
-            local button = HVM.UI.Button(canvas,action.Label,function()
-                -- Recheck after a rank change/disconnect; SAM remains the authority
-                -- for permissions, immunity, target filters and command execution.
-                if not IsValid(ply) or ply:UserID()~=targetID or not can_admin_action(action.Command) then return end
-                RunConsoleCommand("sam",action.Command,"#"..ply:EntIndex())
-            end)
-            button.HVMAdminAction = action.Command
-            button:SetPos(16,y+(i-1)*40)
-            button:SetSize(profile:GetWide()-32,34)
-            button.Think = function(self) self:SetEnabled(IsValid(ply) and can_admin_action(action.Command)) end
+            local button=HVM.UI.Button(canvas,action.Label,function() open_admin_action(action,ply,targetID) end)
+            button.HVMAdminAction=action.Command
+            button.HVMOutlined=true
+            button:SetPos(16,y+(i-1)*(height+gap))
+            button:SetSize(profile:GetWide()-32,height)
+            button.Think=function(self)
+                self:SetEnabled(IsValid(ply) and ply:UserID()==targetID and can_target_action(action,ply))
+            end
         end
     end
 
@@ -707,8 +797,9 @@ function scoreboard.Open()
     local config = HVM.Config.UI.Scoreboard or {}
     local width = math.min(tonumber(config.Width) or 1160, ScrW() - 40)
     local height = math.min(tonumber(config.Height) or 720, ScrH() - 40)
-    width = math.max(720, width)
-    height = math.max(480, height)
+    -- Respect actual screen bounds, including small 640x480 windows.
+    width = math.max(1,width)
+    height = math.max(1,height)
 
     local frame = vgui.Create("DPanel")
     frame:SetSize(width, height)
@@ -731,7 +822,9 @@ function scoreboard.Open()
     local contentX, contentY = 12, 54
     local contentW, contentH = width - 24, height - 66
     local gap = 12
-    local profileWidth = math.Clamp(tonumber(config.ProfileWidth) or 340, 300, 390)
+    local preferred=tonumber(config.ProfileWidth) or 330
+    local profileWidth=math.floor(math.min(preferred,contentW*(tonumber(config.ProfileShare) or 0.34)))
+    profileWidth=math.max(math.min(230,contentW*0.42),profileWidth)
     local rosterWidth = contentW - profileWidth - gap
 
     local roster = vgui.Create("DPanel", frame)
@@ -791,7 +884,8 @@ function scoreboard.Close()
     scoreboard.Rows = {}
     scoreboard.Signature = nil
     scoreboard.SelectedPlayer = nil
-    gui.EnableScreenClicker(false)
+    if IsValid(scoreboard.ActionDialog) then scoreboard.ActionDialog:MakePopup()
+    else gui.EnableScreenClicker(false) end
 end
 
 function GM:ScoreboardShow()

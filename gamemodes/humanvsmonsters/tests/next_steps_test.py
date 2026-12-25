@@ -1,0 +1,223 @@
+"""Regression checks for the next HVM development pass (GLua API mocks)."""
+from pathlib import Path
+from lupa.lua51 import LuaRuntime
+
+ROOT = Path(__file__).resolve().parents[1] / "gamemode"
+lua = LuaRuntime(unpack_returned_tuples=True)
+g = lua.globals()
+g.py_len = len
+lua.execute(r'''
+SERVER=true CLIENT=false
+function noop() end
+function isstring(x) return type(x)=='string' end
+function istable(x) return type(x)=='table' end
+function isfunction(x) return type(x)=='function' end
+function IsValid(x) return type(x)=='table' and not x.removed and not x.invalid end
+function math.Clamp(x,a,b) return math.max(a,math.min(b,x)) end
+function string.Trim(s) return (s:gsub('^%s+',''):gsub('%s+$','')) end
+utf8={len=function(s) return py_len(s) end}
+NULL={invalid=true}
+now=10
+CurTime=function() return now end
+SysTime=CurTime
+local vec={}
+vec.__index=vec
+function vec:DistToSqr(v) return (self.x-v.x)^2 end
+local function vector(x) return setmetatable({x=x},vec) end
+hooks={}
+hook={}
+function hook.Add(e,id,f) hooks[e]=hooks[e] or {}; hooks[e][id]=f end
+function hook.Run(e,...)
+  for _,f in pairs(hooks[e] or {}) do local ret=f(...);if ret~=nil then return ret end end
+  if GM[e] then return GM[e](GM,...) end
+end
+pending={}
+timers={}
+timer={Create=function(id,_,_,f) timers[id]=f end,Simple=function(delay,f) pending[#pending+1]={when=now+delay,fn=f} end}
+function advance(dt)
+  now=now+dt
+  local old=pending;pending={}
+  for _,item in ipairs(old) do if item.when<=now then item.fn() else pending[#pending+1]=item end end
+end
+local E={}
+function E:IsPlayer() return self.player==true end
+function E:IsNPC() return self.npc==true end
+function E:IsNextBot() return self.npc==true end
+function E:Alive() return not self.dead end
+function E:GetPos() return self.pos end
+function E:Team() return self.side end
+function E:Nick() return self.name end
+function E:Name() return self.name end
+function E:GetNW2String(key,default) return self.nw[key] or default end
+function E:GetClass() return self.npc and 'npc_fixture' or 'player' end
+function E:GetOwner() return self.owner end
+function E:GetModel() return self.model end
+function E:CallOnRemove(_,fn) self.onRemove=fn end
+function E:Remove() if self.removed then return end self.removed=true;if self.onRemove then self.onRemove() end end
+function E:SetNW2Bool(k,v) self.nw[k]=v end
+function E:GetNW2Bool(k,d) if self.nw[k]~=nil then return self.nw[k] end return d end
+function E:SetNW2Int(k,v) self.nw[k]=v end
+function E:GetNW2Entity() return self.body end
+function E:IsAdmin() return self.admin==true end
+function E:HasPermission(key) return self.admin==true and key=='hvm_chat_announce' end
+function E:sam_get_pdata() return self.mutedUntil end
+function E:IsBot() return false end
+function E:SteamID64() return self.id end
+function E:AddFrags(n) self.frags=(self.frags or 0)+n end
+function E:AddDeaths(n) self.deaths=(self.deaths or 0)+n end
+function E:KillSilent() self.dead=true;hook.Run('PlayerSilentDeath',self) end
+function E:Say(text) self.said=text end
+function entity(name,player,side,x)
+  return setmetatable({name=name,player=player,side=side,pos=vector(x or 0),model='models/props/test.mdl',
+    nw={},id='7656119800000000'..tostring(side or 0),HVM_SpawnSerial=1},{__index=E})
+end
+builder=entity('Builder',true,1,0);builder.class={CanBuild=true}
+monster=entity('Monster',true,2,10000)
+monster.body=entity('Controlled NPC',false,2,600);monster.body.npc=true;monster.body.HVM_BodyOwner=monster
+far=entity('Far',true,1,1600);far.id='76561198000000003'
+victim=entity('Victim',true,1,50);victim.id='76561198000000004'
+listPlayers={builder,monster,far,victim}
+player={GetAll=function() return listPlayers end}
+util={AddNetworkString=noop}
+sent={}
+net={receivers={}}
+function net.Start(name) net.current={name=name,values={}} end
+local function write(v) table.insert(net.current.values,v) end
+net.WriteBool=write net.WriteUInt=write net.WriteString=write net.WriteEntity=write net.WriteFloat=write
+function net.Send(recipients) net.current.recipients=recipients;sent[#sent+1]=net.current;net.current=nil end
+function net.Broadcast() net.Send(listPlayers) end
+function net.Receive(name,f) net.receivers[name]=f end
+reads={}
+local function read() return table.remove(reads,1) end
+net.ReadBool=read net.ReadUInt=read net.ReadString=read
+function GMbaseDeath(_,ply,inflictor,attacker) ply.lastKiller=attacker;ply.notices=(ply.notices or 0)+1 end
+GM={BaseClass={
+  SendDeathNotice=function(_,attacker,icon,victim,flags) lastStockNotice={attacker,icon,victim,flags} end,
+  PlayerDeath=GMbaseDeath,
+  DoPlayerDeath=function(_,ply,attacker,damage) ply:AddDeaths(1);if attacker and attacker:IsPlayer() then attacker:AddFrags(1) end end,
+  OnPhysgunFreeze=function(_,weapon,phys,ent,ply) if phys.deny then return false end phys.moving=false end
+}}
+HVM={Config={},Classes={ForPlayer=function(p) return p.class end},Monsters={},Constants={Team={MONSTERS=2,HUMANS=1}},
+  Teams={IsPlayableTeam=function(id) return id==1 or id==2 end},
+  Storage={},Log={Warn=noop},Events={Add=noop}}
+function HVM.Monsters.GetBody(p) return p.body end
+function HVM.Monsters.ResolvePlayer(ent)
+  if not IsValid(ent) then return end
+  if ent:IsPlayer() then return ent end
+  local owner=ent.HVM_BodyOwner
+  if IsValid(owner) and owner.body==ent then return owner end
+end
+function HVM.Monsters.IsFriendlyFire() return false end
+sam={permissions={exists=function(key) return key=='hvm_chat_announce' end},
+ command={get_command=function(name) return (name=='pm' or name=='asay') and {} or false end}}
+function damage(attacker,amount)
+  return {GetAttacker=function() return attacker end,GetInflictor=function() return attacker end,
+    GetDamage=function() return amount end,SetDamage=function(self,n) self.damage=n end}
+end
+function physics()
+  return {moving=true,IsMoveable=function(self) return self.moving end}
+end
+''')
+def load(name):
+    return lua.execute((ROOT / name).read_text("utf-8-sig"), name=name)
+
+g.HVM.Config.Building = load("config/gameplay/building.lua")
+g.HVM.Config.Chat = load("config/gameplay/chat.lua")
+load("building/sv_props.lua")
+load("players/sv_damage.lua")
+lua.execute(r'''
+local b=HVM.Building
+local props={}
+for i=1,10 do
+  assert(b.CanSpawn(builder));props[i]=entity('Prop',false,nil,0);b.Register(builder,props[i].model,props[i])
+end
+assert(not b.CanSpawn(builder))
+b.Register(builder,props[1].model,props[1]) -- duplicate hook: no extra slot
+local extra=entity('Extra',false,nil,0);b.Register(builder,extra.model,extra);advance(0);assert(extra.removed)
+local p=props[1]
+local phys=physics()
+phys.deny=true;GM:OnPhysgunFreeze(nil,phys,p,builder);assert(not b.IsProtectedProp(p))
+phys.deny=false;GM:OnPhysgunFreeze(nil,phys,p,monster);assert(not b.IsProtectedProp(p))
+phys.moving=true;GM:OnPhysgunFreeze(nil,phys,p,builder);assert(b.IsProtectedProp(p) and p.nw['HVM.PropHP']==100)
+local grabCalls=0
+monster.body.Grab=function() grabCalls=grabCalls+1 end
+HVM.Monsters.ProtectTargetActions(monster.body)
+monster.body:Grab(p);assert(grabCalls==0 and not p.removed)
+monster.body:Grab(builder);assert(grabCalls==1)
+local hit=damage(monster.body,40)
+assert(hook.Run('EntityTakeDamage',p,hit)==true and p.nw['HVM.PropHP']==60 and hit.damage==0)
+phys.moving=true;GM:OnPhysgunFreeze(nil,phys,p,builder);assert(p.nw['HVM.PropHP']==60)
+hook.Run('EntityTakeDamage',p,damage(monster.body,60));assert(p.removed and not b.CanSpawn(builder))
+advance(HVM.Config.Building.RecoverySeconds-0.1);assert(not b.CanSpawn(builder))
+advance(0.2);assert(b.CanSpawn(builder))
+local selfProp=props[2];GM:OnPhysgunFreeze(nil,physics(),selfProp,builder)
+hook.Run('EntityTakeDamage',selfProp,damage(builder,100));assert(selfProp.removed and b.CanSpawn(builder))
+props[3]:Remove();assert(b.States[builder].slots[3]==nil)
+local flat=props[4];assert(not b.IsProtectedProp(flat))
+assert(hook.Run('EntityTakeDamage',flat,damage(monster,100))==nil)
+hook.Run('PostCleanupMap');assert(b.CanSpawn(builder) and not b.IsProtectedProp(props[5]))
+''')
+print("PASS: ten slots, duplicate/overflow, owner-only real freeze, HP, grab protection, recovery, undo and map reset")
+
+load("chat/sh_chat.lua")
+load("chat/sv_chat.lua")
+load("players/sv_admin_state.lua")
+lua.execute(r'''
+local c=HVM.Chat
+local function sentTo(p,entry)
+ for _,recipient in ipairs(entry.recipients) do if recipient==p then return true end end
+ return false
+end
+assert(c.Route(builder,'локальное','local'))
+local entry=sent[#sent]
+assert(entry.name==c.MessageNet and entry.values[4]=='local')
+assert(sentTo(builder,entry) and sentTo(monster,entry) and sentTo(victim,entry) and not sentTo(far,entry))
+assert(not c.Route(builder,'too fast','local'))
+advance(1);assert(c.Route(builder,'/g <b>текст</b>','local'))
+entry=sent[#sent];assert(entry.values[4]=='global' and entry.values[5]=='<b>текст</b>' and sentTo(far,entry))
+advance(1);assert(not c.Route(builder,'/announce hello','local'))
+builder.admin=true;advance(1);assert(c.Route(builder,'/announce attention','global'))
+entry=sent[#sent];assert(entry.values[4]=='announce' and sentTo(far,entry))
+assert(not c.Route(builder,'/announce spam','local'))
+advance(1);builder.mutedUntil=now+2;assert(not c.Route(builder,'/g blocked','local'))
+hook.Run('SAM.RanCommand',builder,'mute',nil,nil,{{builder}})
+assert(builder:GetNW2Bool('HVM.TextMuted',false))
+advance(3);timers['HVM.Admin.MuteExpiration']();assert(not builder:GetNW2Bool('HVM.TextMuted',true))
+assert(c.Parse(string.rep('x',281),'local')==nil and c.Parse('/g','local')==nil)
+reads={0,'!pm Friend hello'};net.receivers[c.SubmitNet](180,builder);assert(builder.said=='!pm Friend hello')
+reads={true};net.receivers[c.TypingNet](1,builder);assert(builder:GetNW2Bool('HVM.ChatTyping',false))
+advance(HVM.Config.Chat.TypingTimeout+1);timers['HVM.Chat.TypingTimeout']()
+assert(not builder:GetNW2Bool('HVM.ChatTyping',true))
+''')
+print("PASS: local real NPC distance, global/announce, authorisation, mute expiry, text limit, SAM route, typing expiry")
+
+load("players/sv_killcredit.lua")
+load("players/sv_stats.lua")
+lua.execute(r'''
+-- DrG_RagdollDeath runs KillSilent then a synthetic PlayerDeath with the
+-- active body; ensure normal base accounting is neither missing nor duplicated.
+victim:KillSilent()
+hook.Run('PlayerDeath',victim,monster.body,monster.body)
+assert(victim.lastKiller==monster and victim.notices==1 and monster.frags==1 and victim.deaths==1)
+hook.Run('PlayerDeath',victim,monster.body,monster.body)
+assert(victim.notices==1 and monster.frags==1 and victim.deaths==1)
+assert(HVM.Stats.Records[monster.id].Pending.kills==1 and HVM.Stats.Records[victim.id].Pending.deaths==1)
+victim.dead=false;victim.HVM_SpawnSerial=2
+GM:DoPlayerDeath(victim,far,{})
+hook.Run('PlayerDeath',victim,far,far)
+assert(victim.lastKiller==far and victim.notices==2 and far.frags==1 and victim.deaths==2)
+victim.dead=false;victim.HVM_SpawnSerial=3
+HVM.KillCredit.ForceSilent(victim,monster,monster.body)
+assert(victim.lastKiller==monster and victim.notices==3 and monster.frags==2 and victim.deaths==3)
+local npc=entity('Ordinary NPC',false,2,0);npc.npc=true
+assert(HVM.KillCredit.Resolve(npc)==npc)
+monster.nw['HVM.Class']='huggy'
+HVM.Classes.Get=function(id) if id=='huggy' then return {Name='Хагги Ваги',Team=2} end end
+GM:SendDeathNotice(monster,'weapon_fists',victim,0)
+local meta=sent[#sent]
+assert(meta.name=='HVM.KillFeedLabels' and meta.values[4]=='Хагги Ваги (Monster)')
+assert(lastStockNotice[1]==monster and lastStockNotice[3]==victim) -- one stock notice retains achievements
+GM:SendDeathNotice(victim,'weapon_pistol',monster,0)
+assert(sent[#sent].values[5]=='Хагги Ваги (Monster)')
+''')
+print("PASS: active controlled body attribution, direct DrG death/frag, duplicate prevention, ordinary killer and forced fallback")

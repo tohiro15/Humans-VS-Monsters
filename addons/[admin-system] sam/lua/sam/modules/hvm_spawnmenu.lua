@@ -7,6 +7,7 @@ function sam.hvm_register_permissions(defaults)
         sam.permissions.add("hvm_qmenu_" .. key, "QMenu", rank)
     end
     sam.permissions.add("hvm_suicide", "Others", "admin")
+    sam.permissions.add("hvm_chat_announce", "HumanVsMonsters", "admin")
 end
 
 if HVM and HVM.Config and HVM.Config.QMenu then

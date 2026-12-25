@@ -2,7 +2,11 @@
 return {
     ActiveTeamSpaceShare = 0.7,
     Height = 720,
-    ProfileWidth = 340,
+    ProfileWidth = 330,
+    ProfileShare = 0.34,
+    ProfilePreviewHeight = 150,
+    AdminButtonHeight = 36,
+    AdminButtonGap = 6,
     RefreshInterval = 0.5,
     RowHeight = 56,
     IconSize = 36,
@@ -17,5 +21,9 @@ return {
         {Command="bring",Label="Призвать к себе"},
         {Command="freeze",Label="Заморозить"},
         {Command="unfreeze",Label="Разморозить"},
+        {Command="kick",Label="Кикнуть",Reason=true},
+        {Command="ban",Label="Забанить",Reason=true,Duration=true},
+        {Command="mute",Label="Замьютить",Reason=true,Duration=true,Muted=false},
+        {Command="unmute",Label="Размьютить",Muted=true},
     },
 }

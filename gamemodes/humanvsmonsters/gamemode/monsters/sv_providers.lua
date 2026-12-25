@@ -1,27 +1,38 @@
 local monsters = HVM.Monsters
 local providers = { drgbase = monsters.DrG, vjbase = monsters.VJ }
+local managedBodies=setmetatable({},{__mode="k"})
+
+local function collision_mask(body,ply)
+    return body==ply and MASK_PLAYERSOLID or MASK_NPCSOLID
+end
 
 function monsters.HasRoom(body, ply, pos, mins, maxs)
     local tr = util.TraceHull({
-        start = pos, endpos = pos, filter = { ply, body }, mask = MASK_NPCSOLID,
+        start = pos, endpos = pos, filter = { ply, body }, mask = collision_mask(body,ply),
         mins = mins, maxs = maxs
     })
     return not tr.Hit and not tr.StartSolid and not tr.AllSolid
 end
 
-function monsters.FindSpawn(body, ply, mins, maxs)
-    local origin = ply:GetPos() + Vector(0, 0, 32)
+function monsters.FindSpawn(body, ply, mins, maxs, destination, targetBody)
+    local origin = (destination or ply:GetPos()) + Vector(0, 0, 32)
+    local floorFilter={ply,body}
+    -- Do not mistake the destination monster's head/shoulder for terrain.
+    -- The hull test below still collides with that monster.
+    if IsValid(targetBody) then floorFilter[#floorFilter+1]=targetBody end
     local function try_point(point)
         local floor = util.TraceLine({
             start = point, endpos = point - Vector(0, 0, 192),
-            filter = { ply, body }, mask = MASK_NPCSOLID
+            filter = floorFilter, mask = collision_mask(body,ply)
         })
         if not floor.Hit or floor.StartSolid or floor.HitNormal.z < 0.7 then return end
         local pos = floor.HitPos + Vector(0, 0, 2)
         if util.IsInWorld(pos) and monsters.HasRoom(body, ply, pos, mins, maxs) then return pos end
     end
-    local pos = try_point(origin)
-    if pos then return pos end
+    if not IsValid(targetBody) then
+        local pos=try_point(origin)
+        if pos then return pos end
+    end
     for _, distance in ipairs({ 128, 256, 512 }) do
         for yaw = 0, 315, 45 do
             local point = origin + Angle(0, yaw, 0):Forward() * distance
@@ -29,7 +40,7 @@ function monsters.FindSpawn(body, ply, mins, maxs)
                 start = origin, endpos = point, filter = { ply, body }, mask = MASK_SOLID_BRUSHONLY
             })
             if not path.Hit then
-                pos = try_point(point)
+                local pos = try_point(point)
                 if pos then return pos end
             end
         end
@@ -43,6 +54,7 @@ function monsters.Cleanup(ply)
     ply.HVM_BodySession = nil
     ply:SetNW2Entity("HVM.Body", NULL)
     local body = session.body
+    managedBodies[body]=nil
     session.provider.Release(ply, session)
     if IsValid(body) and not body:IsMarkedForDeletion() then body:Remove() end
 end
@@ -52,16 +64,21 @@ for _, event in ipairs({ "PlayerDeath", "PlayerSilentDeath", "PlayerDisconnected
 end
 
 function monsters.BodyDied(ply, session, damage)
-    if not IsValid(ply) or ply.HVM_BodySession ~= session or session.dying then return end
-    session.dying = true
-    -- DamageInfo is shared by the engine. Finish the current hit before issuing
-    -- a new one, and detach first so the controller no longer shields the player.
-    local attacker = damage and damage:GetAttacker()
-    attacker = monsters.ResolvePlayer(attacker) or attacker
-    local inflictor = damage and damage:GetInflictor()
-    local damageType = damage and damage:GetDamageType() or DMG_GENERIC
+    if not IsValid(ply) or ply.HVM_BodySession ~= session then return end
+    -- Snapshot the engine's shared DamageInfo before deletion. If CallOnRemove
+    -- fired first, a subsequent explicit death notice can still fill the record
+    -- before the sole deferred player death; first real damage wins.
+    if damage and not session.deathCredit then
+        local attacker=damage:GetAttacker()
+        attacker=HVM.KillCredit and HVM.KillCredit.Resolve(attacker) or monsters.ResolvePlayer(attacker) or attacker
+        session.deathCredit={attacker=attacker,inflictor=damage:GetInflictor(),damageType=damage:GetDamageType()}
+    end
+    if session.dying then return end
+    session.dying=true
     timer.Simple(0, function()
         if not IsValid(ply) or ply.HVM_BodySession ~= session then return end
+        local credit=session.deathCredit or {}
+        local attacker,inflictor=credit.attacker,credit.inflictor
         monsters.Cleanup(ply)
         if not ply:Alive() then return end
         local serial = ply.HVM_SpawnSerial
@@ -69,12 +86,34 @@ function monsters.BodyDied(ply, session, damage)
         if not IsValid(attacker) then attacker = game.GetWorld() end
         hit:SetAttacker(attacker)
         hit:SetInflictor(IsValid(inflictor) and inflictor or attacker)
-        hit:SetDamageType(damageType)
+        hit:SetDamageType(credit.damageType or DMG_GENERIC)
         hit:SetDamage((ply:Health() + ply:Armor() + 1) * 10)
         ply:TakeDamageInfo(hit)
-        if IsValid(ply) and ply:Alive() and ply.HVM_SpawnSerial == serial then ply:Kill() end
+        if IsValid(ply) and ply:Alive() and ply.HVM_SpawnSerial == serial then
+            if HVM.KillCredit then HVM.KillCredit.ForceSilent(ply,attacker,IsValid(inflictor) and inflictor or attacker)
+            else ply:Kill() end
+        end
     end)
 end
+
+function monsters.BodyDeathNotice(ply,session,attacker,inflictor)
+    local damage=DamageInfo()
+    attacker=IsValid(attacker) and attacker or game.GetWorld()
+    damage:SetAttacker(attacker)
+    damage:SetInflictor(IsValid(inflictor) and inflictor or attacker)
+    damage:SetDamageType(DMG_GENERIC)
+    monsters.BodyDied(ply,session,damage)
+end
+
+-- Third-party NPCs may issue an explicit OnNPCKilled after removing a managed
+-- victim. The entity can already be invalid; use the session registration,
+-- not IsValid(npc). Ordinary NPCs still reach the stock path unchanged.
+hook.Add("OnNPCKilled","HVM.Monsters.ManagedNPCDeath",function(npc,attacker,inflictor)
+    local entry=managedBodies[npc]
+    if not entry or not IsValid(entry.ply) or entry.ply.HVM_BodySession~=entry.session then return end
+    monsters.BodyDeathNotice(entry.ply,entry.session,attacker,inflictor)
+    return true
+end)
 
 function monsters.SpawnBody(ply, class)
     if not IsValid(ply) or not ply:IsPlayer() or not ply:Alive() or not class
@@ -96,6 +135,7 @@ function monsters.SpawnBody(ply, class)
     if not IsValid(body) then return false, "Не удалось создать тело монстра." end
     local session = { body = body, provider = provider }
     ply.HVM_BodySession = session
+    managedBodies[body]={ply=ply,session=session}
     body.HVM_BodyOwner = ply
     body:CallOnRemove("HVM.Monsters.Removed", function() monsters.BodyDied(ply, session) end)
     body:SetAngles(Angle(0, ply:EyeAngles().y, 0))

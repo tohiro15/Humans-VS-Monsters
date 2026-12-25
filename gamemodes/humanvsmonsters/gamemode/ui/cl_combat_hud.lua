@@ -1,7 +1,23 @@
 local ui, theme = HVM.UI, HVM.UI.Theme
+-- Persistent HVM indicators follow the same visibility rule as HP/armor.
+-- A stock/addon cl_drawhud toggle or a temporarily unlinked body must not
+-- make only our control hints vanish.
 local function ready(ply)
     return IsValid(ply) and ply:Alive() and not (HVM.TeamPicker and HVM.TeamPicker.IsOpen)
-        and GetConVar("cl_drawhud"):GetBool()
+        and (not gui.IsGameUIVisible or not gui.IsGameUIVisible())
+end
+local knownPlayer,knownTeam,knownClass
+local function active_class(ply)
+    local side,id=ply:Team(),ply:GetNW2String("HVM.Class","")
+    if knownPlayer~=ply or knownTeam~=side then knownPlayer,knownTeam,knownClass=ply,side,nil end
+    if id~="" then
+        local exact=HVM.Classes.Get(id)
+        if exact and exact.Team==side then knownClass=exact return exact end
+    elseif knownClass then
+        -- The NW2 class can be absent for a frame during a spawn/body handoff.
+        return knownClass
+    end
+    return HVM.Classes.ForPlayer(ply)
 end
 local function text(value,font,x,y,tint,align)
     draw.SimpleTextOutlined(value,font,x,y,tint,align or TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER,1,Color(0,0,0,160))
@@ -19,16 +35,17 @@ function GM:HUDDrawPickupHistory() end
 GM.PickupHistory = {}
 
 local ammo = {}
-hook.Add("HUDPaint", "HVM.CombatHUD.Paint", function()
+local lastPaintFrame
+local function draw_combat()
     local ply = LocalPlayer()
     if not ready(ply) then return end
-    local class, body = HVM.Classes.ForPlayer(ply), HVM.Monsters.GetBody(ply)
+    local class, body = active_class(ply), HVM.Monsters.GetBody(ply)
     local accent = ui.Accent(ply:Team())
     local scale = math.Clamp(ScrH()/1080,0.78,1.25)
     local actions = {}
     for _, hint in ipairs(HVM.Classes.ActionHints(class)) do
         -- Future placeholders belong in the class screen, not the live HUD.
-        if not hint.Ability.Locked then actions[#actions+1]=hint end
+        if hint.Ability and not hint.Ability.Locked then actions[#actions+1]=hint end
     end
     local gap, tile = 14*scale, math.min(144*scale,(ScrW()-48)/math.max(1,#actions)-14*scale)
     local width = #actions*tile+math.max(0,#actions-1)*gap
@@ -40,20 +57,21 @@ hook.Add("HUDPaint", "HVM.CombatHUD.Paint", function()
         local title = ability.Name
         for _, option in ipairs(ability.Options or {}) do if option.ID == id then title=option.Name break end end
         local remaining = IsValid(body) and ability.Cooldown and isfunction(body.GetCooldown)
-            and body:GetCooldown(ability.Cooldown) or 0
+            and tonumber(body:GetCooldown(ability.Cooldown)) or 0
+        if remaining~=remaining or remaining==math.huge or remaining<0 then remaining=0 end
         local tint = remaining>0 and theme.Muted or accent
         local cx = (ScrW()-width)/2+(index-1)*(tile+gap)+tile/2
         local size = 50*scale
         ui.AngularPanel(cx-size/2,y,size,size,Color(12,20,29,100))
         ui.DrawAbilityIcon(id,cx-size*.35,y+size*.1,size*.7,Color(tint.r,tint.g,tint.b,remaining>0 and 80 or 245))
-        text(ui.FitText(title,"HVM.UI.Small",tile),"HVM.UI.Small",cx,y-13*scale,theme.Text,TEXT_ALIGN_CENTER)
+        text(ui.FitText(tostring(title or ""),"HVM.UI.Small",tile),"HVM.UI.Small",cx,y-13*scale,theme.Text,TEXT_ALIGN_CENTER)
         if remaining>0 then text(string.format("%.1f",remaining),"HVM.UI.Heading",cx,y+size/2,theme.Text,TEXT_ALIGN_CENTER) end
         surface.SetDrawColor(tint)
         surface.DrawRect(cx-size/2,y+size+3, size,2)
-        text(ability.Key,"HVM.UI.Small",cx,y+size+15*scale,tint,TEXT_ALIGN_CENTER)
+        text(tostring(ability.Key or ""),"HVM.UI.Small",cx,y+size+15*scale,tint,TEXT_ALIGN_CENTER)
     end
-    if IsValid(body) then
-        if not class or class.Adapter ~= "siren_head" then return end
+    if class and class.Backend and class.Backend~="player" then
+        if not IsValid(body) or class.Adapter~="siren_head" then return end
         local climb = GetConVar("drgbase_possession_climb")
         local key = climb and input.GetKeyName(climb:GetInt()) or "C"
         -- The Siren addon's IsCrouching is server-only; its NW2 state is shared.
@@ -65,14 +83,15 @@ hook.Add("HUDPaint", "HVM.CombatHUD.Paint", function()
     end
     local weapon = ply:GetActiveWeapon()
     if not IsValid(weapon) then return end
-    local clip, ammoType = weapon:Clip1(), weapon:GetPrimaryAmmoType()
+    local clip=tonumber(weapon:Clip1()) or -1
+    local ammoType=tonumber(weapon:GetPrimaryAmmoType()) or -1
     if clip<0 and ammoType<0 then return end
     local reserve = ammoType>=0 and ply:GetAmmoCount(ammoType) or nil
     local x, ay, w = ScrW()-208*scale, ScrH()-70*scale, 184*scale
     local value = clip>=0 and clip or reserve
-    local maxClip = isfunction(weapon.GetMaxClip1) and weapon:GetMaxClip1() or math.max(1,clip)
+    local maxClip = isfunction(weapon.GetMaxClip1) and tonumber(weapon:GetMaxClip1()) or math.max(1,clip)
     local target = clip>=0 and math.Clamp(clip/math.max(1,maxClip),0,1) or 1
-    if ammo.Weapon~=weapon then ammo.Weapon,ammo.Fill=weapon,target end
+    if ammo.Weapon~=weapon or ammo.Fill==nil then ammo.Weapon,ammo.Fill=weapon,target end
     ammo.Fill = Lerp(1-math.exp(-FrameTime()*14),ammo.Fill,target)
     local title = reserve and "БОЕЗАПАС" or "ЗАРЯД"
     text(title,"HVM.UI.Small",x,ay-14*scale,theme.Muted)
@@ -80,9 +99,22 @@ hook.Add("HUDPaint", "HVM.CombatHUD.Paint", function()
     if clip>=0 and reserve then text("/ "..reserve,"HVM.UI.Body",x+w,ay+16*scale,theme.Muted,TEXT_ALIGN_RIGHT) end
     ui.AngularPanel(x,ay+35*scale,w,4*scale,Color(accent.r,accent.g,accent.b,45))
     if ammo.Fill>0 then ui.AngularPanel(x,ay+35*scale,w*ammo.Fill,4*scale,accent) end
-    local secondary = weapon:GetSecondaryAmmoType()
+    local secondary = tonumber(weapon:GetSecondaryAmmoType()) or -1
     if secondary>=0 and ply:GetAmmoCount(secondary)>0 then
         text("ДОП. "..ply:GetAmmoCount(secondary),"HVM.UI.Small",x+w,ay-14*scale,theme.Muted,TEXT_ALIGN_RIGHT)
+    end
+end
+hook.Add("HUDPaint","HVM.CombatHUD.Paint",function()
+    draw_combat()
+    if FrameNumber then lastPaintFrame=FrameNumber() end
+end)
+-- Some Workshop HUDPaint hooks can return a value and short-circuit later
+-- hooks. Give our indicators a second rendering opportunity, but never draw
+-- twice in one frame when the ordinary hook ran.
+hook.Add("PostDrawHUD","HVM.CombatHUD.Fallback",function()
+    if FrameNumber and lastPaintFrame~=FrameNumber() then
+        draw_combat()
+        lastPaintFrame=FrameNumber()
     end
 end)
 
@@ -105,7 +137,8 @@ hook.Add("Think","HVM.CombatHUD.ResetSelection",function()
     if not ready(ply) or IsValid(HVM.Monsters.GetBody(ply)) then reset() end
 end)
 hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,pressed)
-    if not pressed or not ready(ply) or vgui.CursorVisible() or IsValid(HVM.Monsters.GetBody(ply)) then return end
+    if not pressed or not ready(ply) or vgui.CursorVisible() or (HVM.Chat and HVM.Chat.IsOpen)
+        or IsValid(HVM.Monsters.GetBody(ply)) then return end
     local list=weapon_list(ply)
     local exists=false
     for _, weapon in ipairs(list) do if weapon==switch.Selected then exists=true break end end

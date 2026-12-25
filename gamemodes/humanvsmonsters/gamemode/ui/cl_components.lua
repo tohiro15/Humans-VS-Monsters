@@ -70,37 +70,114 @@ end
 
 -- A common model pose for picker/profile, with per-class overrides for unusual
 -- model axes. Resolve sequences on the first render, after SetModel has settled.
-function ui.ModelPose(panel,class,defaultYaw)
+function ui.ModelPose(panel,class,defaultYaw,portraitSource)
     local preview = class and class.Preview or {}
     panel.HVMYaw = tonumber(preview.Yaw) or defaultYaw or 12
+    if portraitSource and panel.SetAnimated then panel:SetAnimated(true) end
+    local candidates = {}
+    local function add(value)
+        if isstring(value) then candidates[#candidates+1]=value
+        elseif istable(value) then for _,name in ipairs(value) do add(name) end end
+    end
+    add(preview.Sequence)
+    if class and class.EntityClass and scripted_ents and scripted_ents.GetMember then
+        add(scripted_ents.GetMember(class.EntityClass,"IdleAnimation"))
+        add(scripted_ents.GetMember(class.EntityClass,"AnimTbl_IdleStand"))
+    end
+    for _,name in ipairs({"idle_all_01","idle","idle1","idle2","stand","day_idle"}) do add(name) end
+    -- A newly created DModelPanel can report no sequences until its model
+    -- finishes loading. Don't permanently cache an unsuccessful first lookup.
+    panel.HVMPoseState = nil
     panel.LayoutEntity = function(self,ent)
-        if self.HVMPoseEntity ~= ent then
-            local candidates = {}
-            local function add(value)
-                if isstring(value) then candidates[#candidates+1]=value
-                elseif istable(value) then for _,name in ipairs(value) do add(name) end end
+        local now = RealTime()
+        local state = self.HVMPoseState
+        if not state or state.entity ~= ent or state.model ~= ent:GetModel() then
+            state = {entity=ent,model=ent:GetModel(),deadline=now+2,nextTry=now}
+            self.HVMPoseState = state
+        end
+        local liveCycle
+        if portraitSource and preview.PortraitLive then
+            local source=portraitSource()
+            if IsValid(source) and source.GetSequenceName and source.GetCycle
+                and source:GetModel()==ent:GetModel() then
+                local sequenceName=source:GetSequenceName(source:GetSequence())
+                local live=isstring(sequenceName) and sequenceName~="" and ent:LookupSequence(sequenceName)
+                if live and live>=0 then
+                    if ent:GetSequence()~=live then
+                        ent:ResetSequence(live)
+                        state.nextBoneUpdate=0
+                    end
+                    state.sequence,state.started=live,now
+                    state.pending,state.ready,state.wasLive=nil,true,true
+                    liveCycle=tonumber(source:GetCycle())
+                end
             end
-            add(preview.Sequence)
-            if class and class.EntityClass then
-                add(scripted_ents.GetMember(class.EntityClass,"IdleAnimation"))
-                add(scripted_ents.GetMember(class.EntityClass,"AnimTbl_IdleStand"))
+            if state.wasLive and liveCycle==nil then
+                -- The real body left PVS or changed class; resume configured idle.
+                state.wasLive,state.ready,state.finished=nil,false,false
+                state.deadline,state.nextTry=now+2,now
             end
-            for _,name in ipairs({"idle_all_01","idle","idle1","idle2","stand","day_idle"}) do add(name) end
-            local sequence
-            for _,name in ipairs(candidates) do
-                local id = ent:LookupSequence(name)
-                if id and id >= 0 then sequence=id break end
+        end
+        if not state.ready and not state.finished then
+            if state.pending ~= nil then
+                if ent:GetSequence() == state.pending then state.ready = true end
+                state.pending = nil
             end
-            if not sequence then sequence=ent:SelectWeightedSequence(ACT_IDLE) end
-            if sequence and sequence >= 0 then
-                ent:ResetSequence(sequence)
-                ent:SetCycle(0)
-                ent:SetPlaybackRate(1)
+            if not state.ready and now >= state.deadline then state.finished = true end
+            if not state.ready and not state.finished and now >= state.nextTry then
+                local sequence,static
+                local function consider(name)
+                    if not isstring(name) or name=="" then return end
+                    local id=ent:LookupSequence(name)
+                    if not id or id<0 then return end
+                    if portraitSource and ent.SequenceDuration and (tonumber(ent:SequenceDuration(id)) or 0)<=0 then
+                        static=static or id
+                    else sequence=id end
+                end
+                -- Configured idle wins. If the tiny model has not yet loaded
+                -- its idle, the actual active body provides a valid sequence.
+                for _,name in ipairs(candidates) do
+                    consider(name)
+                    if sequence~=nil then break end
+                end
+                if sequence==nil and portraitSource then
+                    local source=portraitSource()
+                    if IsValid(source) and source.GetSequenceName and source:GetModel()==ent:GetModel() then
+                        consider(source:GetSequenceName(source:GetSequence()))
+                    end
+                end
+                if sequence==nil then
+                    local id=ent:SelectWeightedSequence(ACT_IDLE)
+                    if id and id>=0 then sequence=id else sequence=static end
+                end
+                if sequence and sequence >= 0 then
+                    ent:ResetSequence(sequence)
+                    ent:SetCycle(portraitSource and 0.18 or 0)
+                    ent:SetPlaybackRate(portraitSource and 0 or 1)
+                    state.pending = sequence
+                    state.sequence,state.started=sequence,now
+                    state.nextBoneUpdate=0
+                end
+                state.nextTry = now+0.1
             end
-            self.HVMPoseEntity = ent
         end
         ent:SetAngles(Angle(0,self.HVMYaw,0))
-        self:RunAnimation()
+        if portraitSource and state.sequence~=nil then
+            -- Tiny DModelPanels can report the correct sequence yet retain a
+            -- cached reference-pose skeleton. Drive cycle and bones explicitly,
+            -- without restarting the sequence on every paint. 15 Hz is enough
+            -- for the small portrait and avoids heavy full-rate bone setup.
+            if now>=(state.nextBoneUpdate or 0) then
+                local duration=ent.SequenceDuration and tonumber(ent:SequenceDuration(state.sequence)) or 0
+                local cycle=liveCycle~=nil and math.max(0,math.min(1,liveCycle))
+                    or (duration and duration>0 and (0.18+(now-state.started)/duration)%1 or 0.18)
+                if ent:GetSequence()~=state.sequence then ent:ResetSequence(state.sequence) end
+                ent:SetCycle(cycle)
+                if ent.InvalidateBoneCache then ent:InvalidateBoneCache() end
+                if ent.SetupBones then ent:SetupBones() end
+                state.nextBoneUpdate=now+1/15
+            end
+        else self:RunAnimation() end
     end
 end
 
@@ -155,8 +232,15 @@ function ui.Button(parent, text, callback, accent)
         local enabled = self:IsEnabled()
         local color = accent and (self.HVMAccent or theme.Danger) or theme.Text
         if enabled == false then color = theme.Muted end
-        ui.AngularPanel(0,0,w,h,enabled == false and theme.Raised
-            or (accent and color or (self:IsHovered() and theme.Raised or theme.Surface)))
+        if self.HVMOutlined and not accent then
+            -- Dense admin panels need visible button boundaries even at rest.
+            ui.AngularPanel(0,0,w,h,Color(theme.Border.r,theme.Border.g,theme.Border.b,
+                enabled==false and 55 or (self:IsHovered() and 230 or 150)))
+            ui.AngularPanel(1,1,w-2,h-2,enabled==false and theme.Surface or theme.Raised)
+        else
+            ui.AngularPanel(0,0,w,h,enabled == false and theme.Raised
+                or (accent and color or (self:IsHovered() and theme.Raised or theme.Surface)))
+        end
         draw.SimpleText(text,"HVM.UI.Body",w/2,h/2,
             enabled ~= false and accent and theme.Background or color,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
@@ -249,7 +333,7 @@ end
 
 -- Zoom the local image inside its clipped icon, without rebuilding the shared
 -- spawnicon texture or changing how the model appears elsewhere in QMenu.
-function ui.ModelIcon(parent,model,size,zoom,class)
+function ui.ModelIcon(parent,model,size,zoom,class,portraitSource)
     if class then
         -- SpawnIcon renders sequence zero into a shared texture. NPC portraits
         -- need their actual idle pose; keep humans on the inexpensive stock path.
@@ -260,12 +344,14 @@ function ui.ModelIcon(parent,model,size,zoom,class)
         icon:SetKeyboardInputEnabled(false)
         icon:SetAmbientLight(Color(150,165,185))
         icon:SetDirectionalLight(BOX_FRONT,Color(230,235,245))
-        ui.ModelPose(icon,class,12)
+        ui.ModelPose(icon,class,12,portraitSource or function() end)
         local pose = icon.LayoutEntity
         icon.LayoutEntity = function(self,ent)
             pose(self,ent)
-            if self.HVMIconFit == ent then return end
+            local state=self.HVMPoseState
+            if self.HVMIconFit==ent and self.HVMIconFitReady==(state and state.ready) then return end
             local minimum,maximum = ent:GetRenderBounds()
+            if not isvector(minimum) or not isvector(maximum) then minimum,maximum=ent:OBBMins(),ent:OBBMaxs() end
             local center = (minimum+maximum)*0.5
             local height = math.max(32,maximum.z-minimum.z)
             local extent = math.max(height,maximum.x-minimum.x,maximum.y-minimum.y)
@@ -274,7 +360,7 @@ function ui.ModelIcon(parent,model,size,zoom,class)
             self:SetFOV(40)
             self:SetLookAt(focus)
             self:SetCamPos(focus+Vector(extent*1.65/closeup,extent*0.25/closeup,extent*0.1/closeup))
-            self.HVMIconFit = ent
+            self.HVMIconFit,self.HVMIconFitReady=ent,state and state.ready
         end
         return icon
     end

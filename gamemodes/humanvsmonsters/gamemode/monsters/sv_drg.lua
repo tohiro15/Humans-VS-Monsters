@@ -118,6 +118,9 @@ function drg.Spawn(ply, class, session)
     body.OnDealtDamage = function(self, victim, damage)
         if session.dying or monsters.ResolvePlayer(self) ~= ply then return true end
         if monsters.IsFriendlyFire(self, victim) then return true end
+        -- Addon callbacks may issue a death notice or apply the hit themselves.
+        -- Publish player attribution before entering them, not afterwards.
+        damage:SetAttacker(ply)
         local result
         if not siren and onDamage then result = onDamage(self, victim, damage) end
         damage:SetAttacker(ply)
@@ -125,6 +128,26 @@ function drg.Spawn(ply, class, session)
     end
     body.OnKilled = function(_, damage) monsters.BodyDied(ply, session, damage) end
     body.OnFatalDamage = body.OnKilled
+    -- DrG_RagdollDeath (e.g. grab by an ordinary NPC) bypasses OnKilled:
+    -- it removes the victim, then calls DrG_DeathNotice/OnNPCKilled. Preserve
+    -- its real damage data before removal and suppress only our body's NPC
+    -- notice; the owner will receive the single regular PlayerDeath.
+    local ragdollDeath,deathNotice=body.DrG_RagdollDeath,body.DrG_DeathNotice
+    if isfunction(ragdollDeath) then
+        body.DrG_RagdollDeath=function(self,damage)
+            if ply.HVM_BodySession==session then monsters.BodyDied(ply,session,damage) end
+            return ragdollDeath(self,damage)
+        end
+    end
+    if isfunction(deathNotice) then
+        body.DrG_DeathNotice=function(self,attacker,inflictor)
+            if ply.HVM_BodySession==session then
+                monsters.BodyDeathNotice(ply,session,attacker,inflictor)
+                return
+            end
+            return deathNotice(self,attacker,inflictor)
+        end
+    end
     body:SetPos(pos)
     body:Spawn()
     if not IsValid(body) or body:IsMarkedForDeletion() then return false, "NextBot удалён при создании." end

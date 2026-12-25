@@ -1,0 +1,164 @@
+local config=HVM.Config.Building
+local building={States={},Entities={}}
+HVM.Building=building
+
+local count=math.Clamp(math.floor(tonumber(config.MaxProps) or 10),1,63)
+local snapshotName,requestName="HVM.BuildingSlots","HVM.BuildingRequest"
+util.AddNetworkString(snapshotName)
+util.AddNetworkString(requestName)
+
+local function is_builder(ply)
+    local class=IsValid(ply) and HVM.Classes.ForPlayer(ply)
+    return config.Enabled and class and class.CanBuild==true and ply:Alive() and not ply.HVM_ChoosingTeam
+end
+
+local function state_for(ply)
+    if not building.States[ply] then building.States[ply]={slots={}} end
+    return building.States[ply]
+end
+
+local function write_slot(index,slot)
+    net.WriteUInt(index,6)
+    if not slot then net.WriteUInt(0,2) return end
+    if slot.ent then
+        net.WriteUInt(1,2)
+        net.WriteEntity(IsValid(slot.ent) and slot.ent or NULL)
+        net.WriteString(slot.model or "")
+        net.WriteUInt(math.max(0,slot.hp or 0),16)
+        net.WriteUInt(slot.maxHealth or 0,16)
+        net.WriteFloat(slot.flashUntil or 0)
+    else
+        net.WriteUInt(2,2)
+        net.WriteFloat(slot.untilTime)
+    end
+end
+
+local function send(ply, index)
+    if not IsValid(ply) then return end
+    local state=state_for(ply)
+    net.Start(snapshotName)
+    net.WriteBool(index==nil)
+    net.WriteUInt(index and 1 or count,6)
+    if index then write_slot(index,state.slots[index])
+    else for i=1,count do write_slot(i,state.slots[i]) end end
+    net.Send(ply)
+end
+
+local function clear_slot(ply,state,index,slot,recovery)
+    if building.States[ply]~=state or state.slots[index]~=slot then return end
+    if slot.ent then building.Entities[slot.ent]=nil end
+    if recovery and (tonumber(config.RecoverySeconds) or 0)>0 then
+        local wait={untilTime=CurTime()+config.RecoverySeconds}
+        state.slots[index]=wait
+        timer.Simple(config.RecoverySeconds,function()
+            if building.States[ply]~=state or state.slots[index]~=wait then return end
+            state.slots[index]=nil
+            send(ply,index)
+        end)
+    else state.slots[index]=nil end
+    send(ply,index)
+end
+
+local function free_slot(state)
+    for i=1,count do
+        if not state.slots[i] then return i end
+    end
+end
+
+function building.IsProtectedProp(ent)
+    local slot=building.Entities[ent]
+    return slot~=nil and slot.maxHealth~=nil
+end
+
+function building.CanSpawn(ply)
+    if not is_builder(ply) then return true end
+    return free_slot(state_for(ply))~=nil
+end
+
+function building.Register(ply,model,ent)
+    if not is_builder(ply) or not IsValid(ent) or building.Entities[ent] then return end
+    local state=state_for(ply)
+    local index=free_slot(state)
+    if not index then
+        -- A duplicator or extension can commit its spawn after a separate
+        -- pre-check. Reject the excess even if it missed the first gate.
+        timer.Simple(0,function() if IsValid(ent) then ent:Remove() end end)
+        return
+    end
+    local slot={owner=ply,state=state,index=index,ent=ent,model=ent:GetModel() or model}
+    state.slots[index]=slot
+    building.Entities[ent]=slot
+    ent:CallOnRemove("HVM.Building.Slot",function()
+        clear_slot(ply,state,index,slot,false)
+    end)
+    send(ply,index)
+end
+
+hook.Add("PlayerSpawnedProp","HVM.Building.Register",building.Register)
+
+-- Register HP only after Sandbox actually permits and performs the freeze.
+function GM:OnPhysgunFreeze(weapon,phys,ent,ply)
+    local moving=IsValid(phys) and phys:IsMoveable()
+    local result=self.BaseClass.OnPhysgunFreeze(self,weapon,phys,ent,ply)
+    local slot=building.Entities[ent]
+    if moving and IsValid(phys) and not phys:IsMoveable() and result~=false
+        and slot and slot.owner==ply and not slot.maxHealth and is_builder(ply) then
+        local model=string.lower(ent:GetModel() or slot.model or "")
+        local overrides=config.HealthByModel or {}
+        slot.maxHealth=math.Clamp(math.floor(tonumber(overrides[model] or config.DefaultHealth) or 100),1,65535)
+        slot.hp=slot.maxHealth
+        ent:SetNW2Int("HVM.PropHP",slot.hp)
+        ent:SetNW2Int("HVM.PropMaxHP",slot.maxHealth)
+        send(ply,slot.index)
+    end
+    return result
+end
+
+hook.Add("EntityTakeDamage","HVM.Building.Damage",function(ent,damage)
+    local slot=building.Entities[ent]
+    if not slot or not slot.maxHealth or slot.destroying then return end
+    local amount=damage:GetDamage()
+    if amount~=amount or amount<=0 then return end
+    -- Own HP replaces native prop-break damage. Fractional hits still count.
+    slot.hp=math.max(0,slot.hp-math.max(1,math.floor(amount+0.5)))
+    slot.flashUntil=CurTime()+(config.DamageFlashSeconds or 2.5)
+    ent:SetNW2Int("HVM.PropHP",slot.hp)
+    local attacker=damage:GetAttacker()
+    local owner=HVM.Monsters.ResolveDamageOwner(attacker)
+        or HVM.Monsters.ResolveDamageOwner(damage:GetInflictor())
+    damage:SetDamage(0)
+    if slot.hp==0 then
+        slot.destroying=true
+        local recovery
+        if owner then recovery=owner~=slot.owner or config.SelfDamageCooldown==true
+        elseif IsValid(attacker) and (attacker:IsNPC() or attacker:IsNextBot()) then recovery=true
+        else recovery=config.WorldDamageCooldown==true end
+        clear_slot(slot.owner,slot.state,slot.index,slot,recovery)
+        ent:Remove()
+    else send(slot.owner,slot.index) end
+    return true
+end)
+
+net.Receive(requestName,function(_,ply)
+    if not IsValid(ply) or (ply.HVM_NextBuildingRequest or 0)>CurTime() then return end
+    ply.HVM_NextBuildingRequest=CurTime()+1
+    send(ply)
+end)
+HVM.Events.Add("PlayerSpawned","HVM.Building.Snapshot",function(ply)
+    send(ply)
+end)
+hook.Add("PlayerDisconnected","HVM.Building.Disconnect",function(ply)
+    local state=building.States[ply]
+    building.States[ply]=nil -- invalidate all cooldown callbacks
+    if not state then return end
+    for _,slot in pairs(state.slots) do
+        if slot.ent then
+            building.Entities[slot.ent]=nil
+            if IsValid(slot.ent) then slot.ent:Remove() end
+        end
+    end
+end)
+hook.Add("PostCleanupMap","HVM.Building.Reset",function()
+    building.States,building.Entities={},{}
+    for _,ply in ipairs(player.GetAll()) do send(ply) end
+end)

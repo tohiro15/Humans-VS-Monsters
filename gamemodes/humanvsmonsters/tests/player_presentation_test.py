@@ -15,6 +15,7 @@ CLIENT=true SERVER=false
 function noop() end
 function IsValid(x) return type(x)=='table' and not x.invalid end
 function isstring(x) return type(x)=='string' end
+function string.Trim(s) return (s:gsub('^%s+',''):gsub('%s+$','')) end
 function istable(x) return type(x)=='table' end
 function Color(r,g,b,a) return {r=r,g=g,b=b,a=a or 255} end
 color_white=Color(255,255,255)
@@ -168,6 +169,8 @@ function methods:GetVBar() return nil end
 function methods:GetEntity() return nil end -- no actual client model in mocks
 function methods:SetModel(model) self.model=model end
 function methods:SetText(text) self.text=text end
+function methods:SetValue(value) self.value=value end
+function methods:GetValue() return self.value end
 function methods:SetPos(x,y) self.x,self.y=x,y end
 function methods:Remove()
  self.invalid=true
@@ -178,8 +181,9 @@ function methods:Clear()
 end
 vgui={Create=function(kind,parent)
  local panel=setmetatable({kind=kind,parent=parent,children={}},{__index=function(_,key)
+  if methods[key] then return methods[key] end
   if key:sub(1,3)=='HVM' or key:sub(-5)=='Value' or key=='invalid' then return nil end
-  return methods[key] or noop
+  return noop
  end})
  if parent then parent.children[#parent.children+1]=panel end
  panels[#panels+1]=panel
@@ -228,15 +232,53 @@ for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
   assert(panel.HVMAdminAction=='goto');shortcut=panel
  end
 end
-assert(shortcut)
+assert(shortcut and shortcut.HVMOutlined==true)
 shortcut:DoClick()
 assert(#calls==1 and calls[1][1]=='sam' and calls[1][2]=='goto' and calls[1][3]=='#3')
 permissions.goto=false;shortcut:DoClick();assert(#calls==1)
 permissions.goto=true;target.uid=32;shortcut:DoClick();assert(#calls==1)
+local function action(name)
+ for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
+  if not panel.invalid and rawget(panel,'HVMAdminAction')==name then return panel end
+ end
+end
+permissions.ban=true;permissions.kick=true;permissions.mute=true;permissions.unmute=true
+target.GetNW2Bool=function(self,key,default) return self.muted==true end
+target.muted=false
+HVM.Scoreboard.BuildProfile(target)
+assert(action('mute') and not action('unmute'))
+action('ban'):DoClick()
+local dialog=HVM.Scoreboard.ActionDialog
+local confirm
+for _,panel in ipairs(dialog.children) do
+ if panel.kind=='DTextEntry' then panel.GetValue=function() return 'тест; "причина"' end
+ elseif panel.kind=='DNumberWang' then panel.GetValue=function() return 15 end
+ elseif panel.kind=='DButton' then confirm=panel end
+end
+assert(confirm);confirm:DoClick()
+assert(#calls==2 and calls[2][2]=='ban' and calls[2][3]=='#3' and calls[2][4]=='15')
+assert(not calls[2][5]:find(';',1,true) and not calls[2][5]:find('"',1,true))
+target.muted=true;HVM.Scoreboard.BuildProfile(target)
+assert(not action('mute') and action('unmute'))
+action('unmute'):DoClick();assert(#calls==3 and calls[3][2]=='unmute')
+action('kick'):DoClick();dialog=HVM.Scoreboard.ActionDialog
+for _,panel in ipairs(dialog.children) do if panel.kind=='DButton' then confirm=panel end end
+permissions.kick=false;confirm:DoClick();assert(#calls==3)
+target.IsBot=function() return false end
+target.SteamID64=function() return '76561198000000003' end
+HVM.Scoreboard.BuildProfile(target)
+action('goto'):DoClick()
+assert(#calls==4 and calls[4][3]=='76561198000000003')
 viewer.IsAdmin=function() return false end
 HVM.Scoreboard.BuildProfile(target)
 for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
  assert(panel.invalid or not rawget(panel,'HVMAdminAction'))
 end
+HVM.Scoreboard.Close()
+function ScrW() return 640 end
+function ScrH() return 480 end
+HVM.Scoreboard.Open()
+assert(HVM.Scoreboard.Frame:GetWide()<=640 and HVM.Scoreboard.Frame:GetTall()<=480)
+assert(HVM.Scoreboard.Roster:GetWide()>0 and HVM.Scoreboard.Profile:GetWide()>180)
 ''')
-print("PASS: TAB SpawnIcon and profile use NPC body, refresh after model swap, fallback excludes proxy zombie")
+print("PASS: TAB NPC portraits, small resolution, SAM actions, reason/duration, mute state and revoked permissions")

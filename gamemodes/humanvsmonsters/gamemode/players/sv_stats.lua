@@ -79,8 +79,13 @@ hook.Add("PlayerDisconnected", "HVM.Stats.Disconnect", function(ply)
 end)
 hook.Add("PlayerDeath", "HVM.Stats.Death", function(victim, _, attacker)
     if not HVM.Teams.IsPlayableTeam(victim:Team()) then return end
+    local serial=victim.HVM_SpawnSerial
+    if serial~=nil and victim.HVM_StatsDeathSerial==serial then return end
+    victim.HVM_StatsDeathSerial=serial
     stats.Add(victim, "deaths")
-    -- Total PvP kills, including bot victims. Suicide/world kills have no killer.
+    -- Total PvP kills, including bot victims. DrG's synthetic PlayerDeath
+    -- can identify the controlled NPC rather than its player.
+    if HVM.KillCredit then attacker = HVM.KillCredit.Resolve(attacker) end
     if IsValid(attacker) and attacker:IsPlayer() and attacker ~= victim then stats.Add(attacker, "kills") end
 end)
 HVM.Events.Add("PlayerJoinedTeam", "HVM.Stats.Side", function(ply, teamID, previousTeam)

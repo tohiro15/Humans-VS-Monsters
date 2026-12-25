@@ -31,6 +31,7 @@ for event in pairs(access.SpawnSections) do access.ManagedSpawnEvents[event]=tru
 -- SAM calls this same gate before its own early-return spawning handlers.
 function access.CheckSandboxSpawn(event, ply, argument)
     if not access.CanOpenMenu(ply) then return false end
+    if event=="PlayerSpawnProp" and HVM.Building and not HVM.Building.CanSpawn(ply) then return false end
     local section = access.SpawnSections[event]
     if section then
         if (section == "npcs" or section == "entities") and isstring(argument)

@@ -2,6 +2,26 @@
 HVM.Killfeed = { Entries = {} }
 local feed = HVM.Killfeed.Entries
 local theme = HVM.UI.Theme
+local pending={}
+net.Receive("HVM.KillFeedLabels",function()
+    pending[#pending+1]={a=net.ReadString(),v=net.ReadString(),icon=net.ReadString(),
+        labelA=net.ReadString(),labelV=net.ReadString(),time=RealTime()}
+    while #pending>8 do table.remove(pending,1) end
+end)
+
+local function labels_for(attacker,victim,inflictor)
+    local now=RealTime()
+    local i=1
+    while i<=#pending do
+        local entry=pending[i]
+        if now-entry.time>2 then table.remove(pending,i)
+        elseif entry.a==tostring(attacker or "") and entry.v==tostring(victim or "")
+            and entry.icon==tostring(inflictor or "") then
+            table.remove(pending,i)
+            return entry.labelA,entry.labelV
+        else i=i+1 end
+    end
+end
 
 local function color_for(teamID)
     local config = HVM.Teams.GetConfig(teamID)
@@ -9,16 +29,18 @@ local function color_for(teamID)
 end
 
 hook.Add("AddDeathNotice", "HVM.Killfeed.Capture", function(attacker, attackerTeam, inflictor, victim, victimTeam)
+    local aLabel,vLabel=labels_for(attacker,victim,inflictor)
     local lifetime = math.Clamp(GetConVar("hud_deathnotice_time"):GetFloat(), 0, 30)
     if lifetime <= 0 then return true end
     local selfKill = inflictor == "suicide"
     local icon = tostring(inflictor or "")
     if not killicon.Exists(icon) and killicon.Exists("weapon_" .. icon) then icon = "weapon_" .. icon end
     feed[#feed + 1] = {
-        Attacker = selfKill and "" or tostring(attacker or "Окружение"),
-        Victim = tostring(victim or ""),
+        Attacker = selfKill and "" or (aLabel and aLabel~="" and aLabel or tostring(attacker or "Окружение")),
+        Victim = vLabel and vLabel~="" and vLabel or tostring(victim or ""),
         AttackerColor = color_for(attackerTeam), VictimColor = color_for(victimTeam),
         Monster = not selfKill and attacker ~= nil and attackerTeam == HVM.Constants.Team.MONSTERS,
+        VictimMonster = victimTeam == HVM.Constants.Team.MONSTERS,
         Icon = icon, Start = RealTime(), Lifetime = lifetime
     }
     while #feed > 5 do table.remove(feed, 1) end
@@ -44,14 +66,15 @@ function GM:DrawDeathNotice()
         if now - feed[i].Start >= feed[i].Lifetime then table.remove(feed, i) end
     end
     local maxNameWidth = math.min(200, ScrW() * 0.22)
+    local monsterNameWidth = math.min(310, ScrW()*0.33)
     for index, entry in ipairs(feed) do
         local age = now - entry.Start
         local opacity = math.Clamp(math.min(age / 0.15, (entry.Lifetime - age) / 0.5), 0, 1)
         local alpha = math.floor(opacity * 255)
-        if entry.NameWidth ~= maxNameWidth then
-            entry.LeftName = clipped_name(entry.Attacker, maxNameWidth)
-            entry.RightName = clipped_name(entry.Victim, maxNameWidth)
-            entry.NameWidth = maxNameWidth
+        if entry.NameWidth ~= maxNameWidth or entry.MonsterNameWidth~=monsterNameWidth then
+            entry.LeftName = clipped_name(entry.Attacker,entry.Monster and monsterNameWidth or maxNameWidth)
+            entry.RightName = clipped_name(entry.Victim,entry.VictimMonster and monsterNameWidth or maxNameWidth)
+            entry.NameWidth,entry.MonsterNameWidth=maxNameWidth,monsterNameWidth
         end
         local attacker, victim = entry.LeftName, entry.RightName
         surface.SetFont("HVM.UI.Body")

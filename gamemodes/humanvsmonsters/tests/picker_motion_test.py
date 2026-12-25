@@ -306,8 +306,10 @@ assert(HVM.UI.BoundedText(long,'HVM.UI.Body',160,1)=='')
 -- Poses select the addon idle after model creation and continue advancing it.
 ACT_IDLE=1
 local resetCount,frames=0,0
-local ent={LookupSequence=function(_,name) return name=='idle2' and 0 or -1 end,
- ResetSequence=function(_,seq) assert(seq==0);resetCount=resetCount+1 end,
+local ent={GetModel=function() return 'model.mdl' end,
+ GetSequence=function(self) return self.sequence end,
+ LookupSequence=function(_,name) return name=='idle2' and 0 or -1 end,
+ ResetSequence=function(self,seq) assert(seq==0);self.sequence=seq;resetCount=resetCount+1 end,
  SetCycle=function(_,n) assert(n==0) end,SetPlaybackRate=function(_,rate) assert(rate==1) end,
  SetAngles=function(_,angle) lastYaw=angle.y end}
 local preview={RunAnimation=function() frames=frames+1 end}
@@ -319,9 +321,41 @@ HVM.UI.ModelPose(preview,{EntityClass='fixture'},38)
 preview.HVMPoseEntity=nil
 preview:LayoutEntity(ent)
 assert(resetCount==2 and lastYaw==38)
-local other={LookupSequence=function() return -1 end,SelectWeightedSequence=function() return 7 end,
- ResetSequence=function(_,seq) assert(seq==7) end,SetCycle=noop,SetPlaybackRate=noop,SetAngles=noop}
+local other={GetModel=function() return 'other.mdl' end,GetSequence=function(self) return self.sequence end,
+ LookupSequence=function() return -1 end,SelectWeightedSequence=function() return 7 end,
+ ResetSequence=function(self,seq) assert(seq==7);self.sequence=seq end,SetCycle=noop,SetPlaybackRate=noop,SetAngles=noop}
 preview:LayoutEntity(other) -- changed entity and activity fallback
+local delayed={GetModel=function() return 'delayed.mdl' end,GetSequence=function(self) return self.sequence end,
+ LookupSequence=function(self,name) return self.loaded and name=='idle2' and 4 or -1 end,
+ SelectWeightedSequence=function() return -1 end,
+ ResetSequence=function(self,seq) assert(seq==4);self.sequence=seq end,
+ SetCycle=noop,SetPlaybackRate=noop,SetAngles=noop}
+HVM.UI.ModelPose(preview,{Preview={Sequence='idle2'}},12)
+preview:LayoutEntity(delayed);assert(not delayed.sequence)
+delayed.loaded=true;now=now+0.11;preview:LayoutEntity(delayed)
+assert(delayed.sequence==4);preview:LayoutEntity(delayed);assert(preview.HVMPoseState.ready)
+-- Small portraits advance cycle/bones independently of the DModelPanel's
+-- automatic animation, so a sequence-zero reference pose is not cached.
+local tiny={GetModel=function() return 'huggy.mdl' end,GetSequence=function(self) return self.sequence end,
+ LookupSequence=function(_,name) return name=='idle2' and 4 or -1 end,
+ SequenceDuration=function() return 2 end,
+ ResetSequence=function(self,seq) self.sequence=seq;self.resets=(self.resets or 0)+1 end,
+ SetCycle=function(self,n) self.cycle=n end,SetPlaybackRate=function(self,n) self.rate=n end,
+ SetAngles=noop,InvalidateBoneCache=function(self) self.invalidations=(self.invalidations or 0)+1 end,
+ SetupBones=function(self) self.bones=(self.bones or 0)+1 end}
+HVM.UI.ModelPose(preview,{Preview={Sequence='idle2'}},12,function() end)
+preview:LayoutEntity(tiny)
+assert(tiny.sequence==4 and tiny.cycle>0 and tiny.bones==1 and tiny.rate==0)
+preview:LayoutEntity(tiny);assert(tiny.resets==1 and tiny.bones==1)
+local cycle=tiny.cycle
+now=now+0.12;preview:LayoutEntity(tiny)
+assert(tiny.bones==2 and tiny.cycle>cycle and tiny.resets==1)
+local live={GetModel=function() return 'huggy.mdl' end,GetSequence=function() return 7 end,
+ GetSequenceName=function() return 'live_idle' end,GetCycle=function() return 0.41 end}
+tiny.LookupSequence=function(_,name) return name=='live_idle' and 7 or name=='idle2' and 4 or -1 end
+HVM.UI.ModelPose(preview,{Preview={Sequence='idle2',PortraitLive=true}},12,function() return live end)
+preview:LayoutEntity(tiny)
+assert(tiny.sequence==7 and math.abs(tiny.cycle-0.41)<0.0001)
 ''')
 print("PASS: full flowing descriptions, bounded UTF-8 summaries, explicit/addon idle poses and sequence-zero handling")
 
