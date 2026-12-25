@@ -57,7 +57,7 @@ return {
     -- HVM: Звук набора текста; путь относительно sound/.
     ChatKey = "hvm/ui/typing_tick.wav",
     -- HVM: Громкость 0…1; 0 отключает этот звук.
-    ChatKeyVolume = 0.04,
+    ChatKeyVolume = 0.1,
     -- HVM: Echo принятого сервером local/global/admin сообщения отправителю; путь относительно sound/.
     ChatSend = "hvm/ui/chat_send_pop.wav", -- SFXMint Soft Pop UI Element Appear 02
     -- HVM: Громкость 0…0.2; 0 отключает этот звук.

@@ -98,9 +98,21 @@ local function is_muted(ply)
     return IsValid(ply) and ply.GetNW2Bool and ply:GetNW2Bool("HVM.TextMuted",false) or false
 end
 
+local function is_frozen(ply)
+    -- SAM publishes this state to every client, including late joiners.
+    -- Do not infer it from movement speed or toggle optimistically.
+    return IsValid(ply) and type(ply.sam_get_nwvar)=="function"
+        and ply:sam_get_nwvar("frozen",false)==true or false
+end
+
 local function can_target_action(action,ply)
+    local frozen=action.Frozen
+    -- Partial Lua refresh may still have the older config without Frozen.
+    if action.Command=="freeze" then frozen=false
+    elseif action.Command=="unfreeze" then frozen=true end
     return can_admin_action(action.Command)
         and (action.Muted==nil or action.Muted==is_muted(ply))
+        and (frozen==nil or frozen==is_frozen(ply))
 end
 
 local function open_admin_action(action,ply,targetID)
@@ -736,6 +748,9 @@ function scoreboard.BuildProfile(ply)
                 open_admin_action(action,ply,targetID)
             end)
             button.HVMAdminAction=action.Command
+            if action.Command=="freeze" or action.Command=="unfreeze" then
+                button:SetTooltip(action.Label)
+            end
             button.HVMOutlined=true
             button.HVMIcon=action.Icon or action.Command
             icon_button(button,action.Label,button.HVMIcon,action.Danger and C.RedText or C.BlueText,false)

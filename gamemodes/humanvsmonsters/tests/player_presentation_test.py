@@ -392,6 +392,27 @@ target.SteamID64=function() return '76561198000000003' end
 HVM.Scoreboard.BuildProfile(target)
 action('goto'):DoClick()
 assert(#calls==4 and calls[4][3]=='76561198000000003')
+-- Single authoritative SAM freeze switch; clicking does not fake a state.
+permissions.freeze=true;permissions.unfreeze=true
+target.sam_get_nwvar=function(self,key,default) assert(key=='frozen');return self.frozen==true end
+callbacks['HVM.Scoreboard.Refresh']()
+local freeze=action('freeze')
+assert(freeze and not action('unfreeze') and freeze.HVMIcon=='freeze')
+freeze:DoClick();assert(#calls==5 and calls[5][2]=='freeze' and action('freeze')==freeze)
+target.frozen=true -- update from SAM, possibly another administrator
+freeze:DoClick();assert(#calls==5) -- old action refuses once state changes
+callbacks['HVM.Scoreboard.Refresh']()
+local unfreeze=action('unfreeze')
+assert(unfreeze and not action('freeze') and unfreeze.HVMIcon=='unfreeze')
+unfreeze:DoClick();assert(#calls==6 and calls[6][2]=='unfreeze' and action('unfreeze')==unfreeze)
+target.frozen=false;callbacks['HVM.Scoreboard.Refresh']()
+assert(action('freeze') and not action('unfreeze'))
+-- Revoked permission and connection change never let an old control act.
+permissions.freeze=false;local stale=action('freeze');stale:DoClick();assert(#calls==6)
+callbacks['HVM.Scoreboard.Refresh']();assert(not action('freeze') and not action('unfreeze'))
+permissions.freeze=true;callbacks['HVM.Scoreboard.Refresh']();freeze=action('freeze')
+target.uid=33;freeze:DoClick();assert(#calls==6)
+callbacks['HVM.Scoreboard.Refresh']();assert(action('freeze') and action('freeze')~=freeze)
 viewer.IsAdmin=function() return false end
 HVM.Scoreboard.BuildProfile(target)
 for _,panel in ipairs(HVM.Scoreboard.Profile.children) do

@@ -58,7 +58,8 @@ function E:Remove() if self.removed then return end self.removed=true;if self.on
 function E:SetNW2Bool(k,v) self.nw[k]=v end
 function E:GetNW2Bool(k,d) if self.nw[k]~=nil then return self.nw[k] end return d end
 function E:SetNW2Int(k,v) self.nw[k]=v end
-function E:GetNW2Entity() return self.body end
+function E:SetNW2Entity(k,v) self.nw[k]=v end
+function E:GetNW2Entity(k) return self.nw[k] or self.body end
 function E:IsAdmin() return self.admin==true end
 function E:HasPermission(key)
   return (self.admin==true and key=='hvm_chat_announce') or (self.seeAdmin==true and key=='see_admin_chat')
@@ -156,6 +157,8 @@ for i=1,10 do
   assert(b.CanSpawn(builder));props[i]=entity('Prop',false,nil,0);b.Register(builder,props[i].model,props[i])
 end
 assert(not b.CanSpawn(builder))
+assert(b.IsOwnedProp(builder,props[1]) and not b.IsOwnedProp(monster,props[1]))
+assert(props[1]:GetNW2Entity('HVM.PropOwner')==builder)
 b.Register(builder,props[1].model,props[1]) -- duplicate hook: no extra slot
 local extra=entity('Extra',false,nil,0);b.Register(builder,extra.model,extra);advance(0);assert(extra.removed)
 local p=props[1]
@@ -189,6 +192,7 @@ local b=HVM.Building
 local p=props[1]
 local phys=physics()
 assert(b.IsRemovalLocked(p) and b.IsProtectedProp(p) and not b.CanSpawn(builder))
+assert(b.IsOwnedProp(builder,p) and p:GetNW2Entity('HVM.PropOwner')==builder)
 assert(hook.Run('CanUndo',builder,{Owner=builder,Entities={p}})==false)
 local hit=damage(monster.body,39)
 assert(hook.Run('EntityTakeDamage',p,hit)==true and p.nw['HVM.PropHP']==60 and hit.damage==0)

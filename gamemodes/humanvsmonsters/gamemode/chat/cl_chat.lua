@@ -2,6 +2,13 @@
 -- not work reliably on the actual client. Reuse the prototype's visual style
 -- while keeping input, dragging, copy and network submission in GLua.
 local cfg,hvm=HVM.Config.Chat,HVM.Chat
+-- Preserve the visible old window position even when this version is first
+-- hot-loaded over the earlier, session-only placement implementation.
+local previousPosition
+if IsValid(hvm.Frame) then
+    local x,y=hvm.Frame:GetPos()
+    previousPosition={x=x,y=y,w=hvm.Frame:GetWide(),h=hvm.Frame:GetTall(),sw=ScrW(),sh=ScrH()}
+end
 -- Remove the previous implementation before checking Enabled. AutoRefresh
 -- otherwise leaves the old hooks hiding the stock chat indefinitely.
 if hvm.CloseUI then hvm.CloseUI() end
@@ -9,7 +16,8 @@ local oldWrapper=hvm.AddTextWrapper
 if hvm.NativeAddText and (not oldWrapper or chat.AddText==oldWrapper) then
     chat.AddText=hvm.NativeAddText
 end
-hvm.AddTextWrapper,hvm.CloseUI,hvm.Frame=nil,nil,nil
+hvm.AddTextWrapper,hvm.CloseUI,hvm.Frame,hvm.GetTypingMotionStatus=nil,nil,nil,nil
+hvm.SettingsPanel,hvm.GetChatPreferences,hvm.GetTypingPreferences=nil,nil,nil
 hvm.IsOpen=false
 for event,id in pairs({
     PlayerBindPress="HVM.Chat.Key", StartChat="HVM.Chat.NativeOpen",
@@ -24,6 +32,130 @@ local generation=(hvm.UIGeneration or 0)+1
 hvm.UIGeneration=generation
 if not cfg.Enabled then hvm.NativeAddText=nil return end
 local function current() return generation==hvm.UIGeneration and HVM.Config.Chat.Enabled end
+
+-- Local saved preferences only. -1 is an explicit inherit sentinel, not a
+-- copy of today's defaults, so reset/future server config updates stay live.
+local optionNames={Enabled="hvm_chat_typing_animation",Duration="hvm_chat_typing_duration",
+    MessageSounds="hvm_chat_message_sounds", -- old aggregate override, migrate as fallback
+    LocalSounds="hvm_chat_sound_local",GlobalSounds="hvm_chat_sound_global",
+    AdminSounds="hvm_chat_sound_admin",SystemSounds="hvm_chat_sound_system",
+    TypingSounds="hvm_chat_sound_typing",AnnouncementSounds="hvm_chat_sound_announce",
+    PosX="hvm_chat_pos_x",PosY="hvm_chat_pos_y"}
+local options={}
+hvm.PreferenceFallback=hvm.PreferenceFallback or {}
+for key,name in pairs(optionNames) do
+    -- CreateClientConVar can fail if the name already exists, e.g. after
+    -- AutoRefresh. Reuse its real archived client ConVar instead of falling
+    -- back to an unrelated in-memory value on every script refresh.
+    local cv=GetConVar and GetConVar(name)
+    if not cv or not cv.GetString then
+        cv=CreateClientConVar and CreateClientConVar(name,"-1",true,false,"HVM local chat preference (-1 = server default)")
+    end
+    if cv and cv.GetString then
+        options[key]=cv
+        -- A previous hot-refreshed version may have stored the user's last
+        -- action only in its fallback table. Save it once, then use real CVar.
+        if hvm.PreferenceFallback[key]~=nil and cv.SetString then
+            cv:SetString(tostring(hvm.PreferenceFallback[key]))
+            hvm.PreferenceFallback[key]=nil
+        end
+    end
+end
+local function read_option(key)
+    local cv=options[key]
+    return cv and cv:GetString() or hvm.PreferenceFallback[key] or "-1"
+end
+local function write_option(key,value)
+    value=tostring(value)
+    if read_option(key)==value then return end
+    local cv=options[key]
+    if cv and cv.SetString then
+        -- Lua-created client ConVar: direct synchronous write, so this exact
+        -- mouse action changes rendering before the next Paint/typed glyph.
+        cv:SetString(value)
+    elseif cv and RunConsoleCommand then RunConsoleCommand(optionNames[key],value)
+    else hvm.PreferenceFallback[key]=value end
+end
+local function read_bool(key,default)
+    local value=tonumber(read_option(key))
+    if value==1 then return true end
+    if value==0 then return false end
+    return default~=false
+end
+local function clamp_duration(value)
+    local n=tonumber(value)
+    if not n or n~=n then n=.15 end
+    return math.Clamp(n,.08,.35)
+end
+local effective,typingEffective={},{}
+local soundDefaultKeys={LocalSounds="Local",GlobalSounds="Global",AdminSounds="Admin",
+    SystemSounds="System",TypingSounds="Typing",AnnouncementSounds="Announcement"}
+local ordinaryKeys={"LocalSounds","GlobalSounds","AdminSounds","SystemSounds"}
+function hvm.GetTypingPreferences()
+    local motion=(HVM.Config.Chat or {}).TypingAnimation or {}
+    local duration=tonumber(read_option("Duration"))
+    if not duration or duration~=duration or duration<=0 then duration=motion.Duration end
+    typingEffective.Enabled=read_bool("Enabled",motion.Enabled)
+    typingEffective.Duration=clamp_duration(duration)
+    typingEffective.MaxGlyphs=motion.MaxGlyphs or 4
+    return typingEffective
+end
+local function sound_enabled(key)
+    local base=HVM.Config.Chat or {}
+    local defaults=base.SoundPreferences or {}
+    local preset=defaults[soundDefaultKeys[key]]
+    if key~="TypingSounds" and key~="AnnouncementSounds" then
+        -- Previous aggregate ordinary override remains a fallback until the
+        -- individual channel is chosen. No writes merely opening settings.
+        local legacy=tonumber(read_option("MessageSounds"))
+        if legacy==0 or legacy==1 then preset=legacy==1
+        elseif preset==nil then preset=base.MessageSounds end
+    end
+    return read_bool(key,preset)
+end
+local function all_ordinary()
+    for _,key in ipairs(ordinaryKeys) do if not sound_enabled(key) then return false end end
+    return true
+end
+function hvm.GetChatPreferences()
+    local typing=hvm.GetTypingPreferences()
+    effective.Enabled,effective.Duration,effective.MaxGlyphs=typing.Enabled,typing.Duration,typing.MaxGlyphs
+    for key in pairs(soundDefaultKeys) do effective[key]=sound_enabled(key) end
+    effective.MessageSounds=effective.LocalSounds and effective.GlobalSounds and effective.AdminSounds and effective.SystemSounds
+    return effective
+end
+local function set_duration(value)
+    local duration=math.floor(clamp_duration(value)*100+.5)/100
+    write_option("Duration",string.format("%.2f",duration))
+    return duration
+end
+local function reset_preferences()
+    for key in pairs(optionNames) do
+        if key~="PosX" and key~="PosY" then write_option(key,"-1") end
+    end
+end
+
+local function chat_dimensions(sw,sh)
+    return math.max(80,math.min(570,sw-30)),math.max(86,math.min(410,sh-55))
+end
+local function saved_position(w,h,sw,sh)
+    local mx,my=math.max(0,sw-w),math.max(0,sh-h)
+    local fx,fy=tonumber(read_option("PosX")),tonumber(read_option("PosY"))
+    local x=fx and fx==fx and fx>=0 and math.floor(math.Clamp(fx,0,1)*mx+.5) or 16
+    local y=fy and fy==fy and fy>=0 and math.floor(math.Clamp(fy,0,1)*my+.5) or sh-h-28
+    return math.Clamp(x,0,mx),math.Clamp(y,0,my)
+end
+local function store_position(x,y,w,h,sw,sh)
+    local mx,my=math.max(0,sw-w),math.max(0,sh-h)
+    -- Normalized placement stays on the same side of the screen when the
+    -- player changes resolution, and never saves an out-of-bounds offset.
+    if mx>0 then write_option("PosX",string.format("%.6f",math.Clamp(x/mx,0,1))) end
+    if my>0 then write_option("PosY",string.format("%.6f",math.Clamp(y/my,0,1))) end
+end
+if previousPosition and read_option("PosX")=="-1" and read_option("PosY")=="-1" then
+    local p=previousPosition
+    store_position(p.x,p.y,p.w,p.h,p.sw,p.sh)
+end
 local ui,theme=HVM.UI,HVM.UI.Theme
 if ui.RefreshSoundConfig then ui.RefreshSoundConfig() end
 local limit=math.Clamp(cfg.MaxCharacters or 280,1,1000)
@@ -34,8 +166,14 @@ local history,historyAt,draft=publicHistory,1,""
 local filter="all"
 local tabs,commands,matches={}, {}, {}
 local active,dismissed=1,false
-local frame,entry,log,suggestions,suggestionList,counter,notice,contextMenu
-local savedX,savedY
+local frame,entry,log,suggestions,suggestionList,counter,notice,contextMenu,settingsPanel
+local typingMotion
+hvm.GetTypingMotionStatus=function()
+    if not IsValid(entry) or not typingMotion then return end
+    local scroll=entry.GetScrollStartIndexes and entry:GetScrollStartIndexes() or 0
+    return typingMotion.Version or "legacy",#typingMotion.Active,scroll
+end
+local motionWasEnabled
 local open,updating=false,false
 local localID,lastStaffKey=0,nil
 hvm.IsOpen=false
@@ -94,7 +232,13 @@ local function send_tint()
     return channelColors[alias or default_channel()]
 end
 local nextSoundTime,nextAnnouncementSound=0,0
-local function chat_sound(key)
+local soundChannels={["local"]="LocalSounds",global="GlobalSounds",admin="AdminSounds",system="SystemSounds"}
+local function chat_sound(key,channel)
+    if key=="ChatSend" or key=="ChatReceive" then
+        local option=soundChannels[channel]
+        if not option or not sound_enabled(option) then return end
+    elseif key=="ChatAnnouncement" and not sound_enabled("AnnouncementSounds") then return
+    elseif key=="ChatKey" and not sound_enabled("TypingSounds") then return end
     local sounds=HVM.Config.UI.Sounds or {}
     local path=sounds[key]
     local volume=math.Clamp(tonumber(sounds[key.."Volume"]) or 0,0,0.2)
@@ -119,7 +263,7 @@ end
 -- Keep one chime for each unique ID, serialized to avoid stacking sounds.
 local pendingAnnouncementSounds=0
 local function flush_announcement_sound()
-    if not current() then pendingAnnouncementSounds=0 return end
+    if not current() or not sound_enabled("AnnouncementSounds") then pendingAnnouncementSounds=0 return end
     if pendingAnnouncementSounds==0 or RealTime()<nextAnnouncementSound then return end
     pendingAnnouncementSounds=pendingAnnouncementSounds-1
     if not chat_sound("ChatAnnouncement") then pendingAnnouncementSounds=0 end
@@ -146,6 +290,23 @@ local function visible(m)
 end
 local function focus_input()
     if open and valid(entry) then entry:RequestFocus() end
+    -- On small screens the auxiliary panel may overlap the chat. Restoring
+    -- input focus must not bury the separate controls under that popup.
+    if open and valid(settingsPanel) and settingsPanel.MoveToFront then settingsPanel:MoveToFront() end
+end
+local function close_settings()
+    local old=settingsPanel
+    settingsPanel,hvm.SettingsPanel=nil,nil
+    if valid(old) then
+        local slider=old.HVMControls and old.HVMControls.duration
+        if valid(slider) then
+            slider:SetDragging(false)
+            slider:MouseCapture(false)
+            if valid(slider.Knob) then slider.Knob:MouseCapture(false) end
+        end
+        old:Remove()
+    end
+    focus_input()
 end
 local function copy_menu(m)
     if not open or (m.channel=="admin" and not staff()) then return end
@@ -239,10 +400,12 @@ local function add_message(m)
         if follow then scroll_bottom() end
     end
     if m.channel=="announce" then
-        pendingAnnouncementSounds=pendingAnnouncementSounds+1
-        flush_announcement_sound()
+        if sound_enabled("AnnouncementSounds") then
+            pendingAnnouncementSounds=pendingAnnouncementSounds+1
+            flush_announcement_sound()
+        end
     elseif m.serverChat then
-        chat_sound("ChatReceive")
+        chat_sound("ChatReceive","system")
     elseif m.channel=="local" or m.channel=="global" or m.channel=="admin" then
         -- Only the authoritative accepted message triggers the sound, even
         -- after the sender's chat closes or the recipient is not viewing it.
@@ -250,7 +413,7 @@ local function add_message(m)
         local sender=tonumber(m.id:match(":u(%d+)$"))
         local ply=LocalPlayer()
         if sender and sender>=0 and IsValid(ply) then
-            chat_sound(sender==ply:UserID() and "ChatSend" or "ChatReceive")
+            chat_sound(sender==ply:UserID() and "ChatSend" or "ChatReceive",m.channel)
         end
     end
 end
@@ -337,6 +500,14 @@ local function set_typing(value)
     net.SendToServer()
 end
 
+local function save_frame_position(target)
+    if not IsValid(target) then return end
+    local x,y=target:GetPos()
+    if x==target.HVMInitialX and y==target.HVMInitialY then return end
+    store_position(x,y,target:GetWide(),target:GetTall(),target.HVMViewportW or ScrW(),target.HVMViewportH or ScrH())
+    target.HVMInitialX,target.HVMInitialY=x,y
+end
+
 local function close()
     if not open then return end
     open,hvm.IsOpen=false,false
@@ -345,12 +516,15 @@ local function close()
     if valid(entry) then draft=entry:GetText();entry:KillFocus() end
     if valid(contextMenu) then contextMenu:Remove() end
     contextMenu=nil
+    close_settings()
     local old=frame
     frame,entry,log,suggestions,suggestionList,counter,notice=nil,nil,nil,nil,nil,nil,nil
+    typingMotion=nil
+    motionWasEnabled=nil
     hvm.Frame=nil
     rows,tabs={},{}
     if valid(old) then
-        savedX,savedY=old:GetPos()
+        save_frame_position(old)
         old:MouseCapture(false)
         old:SetKeyboardInputEnabled(false)
         old:SetMouseInputEnabled(false)
@@ -367,6 +541,7 @@ local refresh_suggestions
 local function set_input(text)
     if not valid(entry) then return end
     updating=true
+    if typingMotion then typingMotion:Reset(text) end
     entry:SetText(text)
     entry:SetCaretPos(utf8.len(text) or 0)
     updating=false
@@ -598,6 +773,231 @@ local function submit(closeEmpty)
     focus_input()
 end
 
+-- Prefer the right of the chat; choose the left/another safe edge only
+-- when the actual screen cannot fit it there. No movement of the chat itself.
+local function layout_settings()
+    if not valid(settingsPanel) or not valid(frame) then return end
+    local x,y=frame:GetPos()
+    local w,h=frame:GetWide(),frame:GetTall()
+    local pw,ph=settingsPanel:GetWide(),settingsPanel:GetTall()
+    local sw,sh=ScrW(),ScrH()
+    local gap=8
+    local px,py=x+w+gap,y
+    if px+pw>sw-gap then
+        if x-gap-pw>=gap then px=x-gap-pw
+        elseif y-gap-ph>=gap then px=x+w-pw;py=y-gap-ph
+        elseif y+h+gap+ph<=sh-gap then px=x+w-pw;py=y+h+gap
+        else px=sw-pw-gap end
+    end
+    px=math.Clamp(px,0,math.max(0,sw-pw))
+    py=math.Clamp(py,0,math.max(0,sh-ph))
+    local bx,by=settingsPanel:GetPos()
+    if bx~=px or by~=py then settingsPanel:SetPos(px,py) end
+end
+
+local function open_settings()
+    if not open or not valid(frame) then return end
+    if valid(settingsPanel) then close_settings();return end
+    local panel=vgui.Create("EditablePanel")
+    if not valid(panel) then return end
+    panel.HVMControls={}
+    settingsPanel,hvm.SettingsPanel=panel,panel
+    local pw=math.min(266,math.max(210,ScrW()-16))
+    panel:SetSize(pw,389)
+    panel:SetMouseInputEnabled(true)
+    panel:SetKeyboardInputEnabled(false)
+    panel.Paint=function(_,w,h)
+        draw.RoundedBox(10,0,0,w,h,opacity(theme.Border,145))
+        draw.RoundedBox(9,1,1,w-2,h-2,opacity(palette.Window,250))
+        draw.RoundedBox(8,2,2,w-4,33,palette.Header)
+        draw.SimpleText("НАСТРОЙКИ ЧАТА",font.Title,12,17,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        local pref=hvm.GetTypingPreferences()
+        draw.SimpleText("Длительность",font.ChannelTab,14,92,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.SimpleText(string.format("%.2f с",pref.Duration),font.Meta,w-14,92,blue,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+        draw.SimpleText("Быстрее",font.Meta,14,133,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.SimpleText("Дольше",font.Meta,w-14,133,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+        draw.SimpleText("ЗВУКИ",font.ChannelTag,12,154,blue,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+    end
+    panel.OnRemove=function(self)
+        if settingsPanel==self then settingsPanel,hvm.SettingsPanel=nil,nil;focus_input() end
+    end
+    local function button(id,text,x,y,w,h,action)
+        local b=vgui.Create("DButton",panel)
+        b.HVMChatSetting=id
+        b:SetPos(x,y);b:SetSize(w,h);b:SetText("")
+        b:SetTooltip(text)
+        b:SetKeyboardInputEnabled(false)
+        b.Paint=function(self,bw,bh)
+            draw.RoundedBox(5,0,0,bw,bh,opacity(palette.Card,self:IsHovered() and 240 or 160))
+            draw.SimpleText(text,font.ChannelTab,bw/2,bh/2,theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        end
+        b.DoClick=function()
+            action()
+            focus_input()
+        end
+        sound_button(b)
+        panel.HVMControls[id]=b
+        return b
+    end
+    local dismiss=button("close","×",pw-29,4,25,25,close_settings)
+    dismiss:SetTooltip("Закрыть настройки")
+
+    local slider,sync_slider
+    local function reset_motion()
+        motionWasEnabled=hvm.GetTypingPreferences().Enabled
+        if typingMotion and valid(entry) then typingMotion:Cancel();typingMotion:Reset(entry:GetText()) end
+    end
+    local green,gray,dark=Color(110,215,149),Color(100,111,125),Color(14,32,24)
+    local function on_state(key)
+        if key=="Enabled" then return hvm.GetTypingPreferences().Enabled end
+        return sound_enabled(key)
+    end
+    local function toggle(id,label,y,key,tooltip,rowH)
+        local b=button(id,label,10,y,pw-20,rowH or 28,function()
+            local enabled=not on_state(key)
+            write_option(key,enabled and "1" or "0")
+            if key=="Enabled" then reset_motion() end
+            if key=="AnnouncementSounds" and not enabled then pendingAnnouncementSounds=0 end
+        end)
+        b:SetTooltip(tooltip)
+        b.Paint=function(self,w,h)
+            local on=on_state(key)
+            local fill=on and green or gray
+            draw.RoundedBox(6,0,0,w,h,opacity(palette.Card,self:IsHovered() and 235 or 160))
+            draw.SimpleText(label,font.ChannelTab,10,h/2,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+            -- Opaque green/gray pills with a contrasting, explicit state.
+            draw.RoundedBox(5,w-56,4,48,h-8,fill)
+            draw.SimpleText(on and "ВКЛ" or "ВЫКЛ",font.Meta,w-32,h/2,
+                on and dark or theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        end
+    end
+    toggle("animation","Анимация ввода",42,"Enabled","Рост новых букв и цифр при наборе (Alt+A)",34)
+
+    slider=vgui.Create("DSlider",panel)
+    slider.HVMChatSetting="duration"
+    panel.HVMControls.duration=slider
+    slider:SetPos(42,104);slider:SetSize(pw-84,22)
+    slider:SetLockY(.5);slider:SetTrapInside(true)
+    slider:SetTooltip("Длительность анимации: 0.08–0.35 секунды")
+    slider:SetKeyboardInputEnabled(false)
+    slider.Paint=function(self,w,h)
+        draw.RoundedBox(3,3,h/2-2,w-6,4,opacity(theme.Muted,58))
+        local fraction=(hvm.GetTypingPreferences().Duration-.08)/.27
+        draw.RoundedBox(3,3,h/2-2,math.max(2,(w-6)*fraction),4,blue)
+    end
+    slider.TranslateValues=function(_,x,y)
+        local duration=set_duration(.08+math.Clamp(x,0,1)*.27)
+        return (duration-.08)/.27,.5
+    end
+    sync_slider=function()
+        if not valid(slider) then return end
+        local fraction=(hvm.GetTypingPreferences().Duration-.08)/.27
+        if not slider.GetSlideX or math.abs((slider:GetSlideX() or 0)-fraction)>.0001 then slider:SetSlideX(fraction) end
+    end
+    local function slider_sound(control)
+        local entered,pressed,released=control.OnCursorEntered,control.OnMousePressed,control.OnMouseReleased
+        control.OnCursorEntered=function(self)
+            if entered then entered(self) end
+            chat_sound("ChatHover")
+        end
+        control.OnMousePressed=function(self,key)
+            if key~=MOUSE_LEFT then return end
+            chat_sound("ChatClick")
+            if pressed then return pressed(self,key) end
+        end
+        control.OnMouseReleased=function(self,key)
+            if released then released(self,key) end
+            focus_input()
+        end
+    end
+    slider_sound(slider)
+    if valid(slider.Knob) then
+        slider.Knob:SetSize(13,16);slider.Knob:SetKeyboardInputEnabled(false)
+        slider.Knob.Paint=function(self,w,h)
+            draw.RoundedBox(4,0,0,w,h,self:IsHovered() and theme.Text or blue)
+        end
+        slider_sound(slider.Knob)
+    end
+    local function adjust(delta)
+        set_duration(hvm.GetTypingPreferences().Duration+delta)
+        sync_slider()
+    end
+    slider.OnMouseWheeled=function(_,delta)
+        if delta~=0 then adjust(delta>0 and -.01 or .01) end
+        return true
+    end
+    button("faster","−",10,104,27,22,function() adjust(-.01) end):SetTooltip("Быстрее на 0.01 с (Alt+←)")
+    button("slower","+",pw-37,104,27,22,function() adjust(.01) end):SetTooltip("Медленнее на 0.01 с (Alt+→)")
+    sync_slider()
+    local all=button("messages","Все",pw-69,144,59,20,function()
+        local value=not all_ordinary() and "1" or "0"
+        for _,key in ipairs(ordinaryKeys) do write_option(key,value) end
+    end)
+    all:SetTooltip("Включить/выключить все обычные сообщения (Alt+M), не затрагивая набор и объявления")
+    all.Paint=function(self,w,h)
+        local on=all_ordinary()
+        draw.RoundedBox(5,0,0,w,h,on and opacity(green,200) or opacity(gray,235))
+        draw.SimpleText("Все",font.Meta,w/2,h/2,on and dark or theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
+    toggle("local","Локальный чат",170,"LocalSounds","Звуки отправки и получения локальных сообщений")
+    toggle("global","Глобальный чат",200,"GlobalSounds","Звуки отправки и получения глобальных сообщений")
+    toggle("admin","Чат администрации",230,"AdminSounds","Звуки разрешённых сообщений администраторов")
+    toggle("system","Системный чат",260,"SystemSounds","Звук настоящих сообщений с серверной консоли; служебные логи остаются без звука")
+    toggle("typing","Набор текста",290,"TypingSounds","Звуки клавиш набора и навигации по подсказкам")
+    toggle("announcements","Объявления",320,"AnnouncementSounds","Отдельный сигнал объявления, без обычного звука отправки")
+    button("reset","Сбросить настройки",10,356,pw-20,27,function()
+        reset_preferences()
+        if not sound_enabled("AnnouncementSounds") then pendingAnnouncementSounds=0 end
+        reset_motion()
+        sync_slider()
+    end):SetTooltip("Вернуть текущие настройки сервера, не старые значения (Alt+R)")
+    panel.Think=function()
+        if not open or not valid(frame) then close_settings();return end
+        layout_settings()
+        -- Native track drag and knob depression both count as editing.
+        local editing=(slider.IsEditing and slider:IsEditing()) or (slider.GetDragging and slider:GetDragging())
+        if not editing then sync_slider() end
+    end
+    layout_settings()
+    panel:MakePopup()
+    panel:SetKeyboardInputEnabled(false)
+    panel:SetMouseInputEnabled(true)
+    focus_input()
+end
+
+-- One solid symmetric cog, hole made of absent geometry rather than a
+-- translucent overdraw. Vertices are cached for the fixed 25px button.
+local gearQuads={}
+do
+    local outer,inner={},{}
+    local offsets={-.5,-.21,.21,.5}
+    local radii={6.8,8.8,8.8,6.8}
+    for i=0,7 do
+        for j=1,4 do
+            local angle=-math.pi/2+(i+offsets[j])*math.pi/4
+            local c,s=math.cos(angle),math.sin(angle)
+            outer[#outer+1]={x=12.5+c*radii[j],y=12.5+s*radii[j]}
+            inner[#inner+1]={x=12.5+c*3.1,y=12.5+s*3.1}
+        end
+    end
+    for i=1,#outer do
+        local nextIndex=i%#outer+1
+        local a,b=outer[i],outer[nextIndex]
+        if math.abs(a.x-b.x)+math.abs(a.y-b.y)>.001 then
+            gearQuads[#gearQuads+1]={a,b,inner[nextIndex],inner[i]}
+        end
+    end
+end
+local function gear_icon(w,h,tint)
+    if not surface.DrawPoly or not draw.NoTexture then
+        draw.SimpleText("⚙",font.Name,w/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        return
+    end
+    draw.NoTexture()
+    surface.SetDrawColor(tint)
+    for _,quad in ipairs(gearQuads) do surface.DrawPoly(quad) end
+end
+
 local function create()
     frame=vgui.Create("DFrame")
     hvm.Frame=frame
@@ -609,10 +1009,18 @@ local function create()
     frame:SetPaintShadow(false)
     frame:SetBackgroundBlur(false)
     frame:SetDeleteOnClose(false)
-    local w,h=math.min(570,ScrW()-30),math.min(410,ScrH()-55)
+    local sw,sh=ScrW(),ScrH()
+    local w,h=chat_dimensions(sw,sh)
     frame:SetSize(w,h)
-    frame:SetPos(math.Clamp(savedX or 16,0,math.max(0,ScrW()-w)),
-        math.Clamp(savedY or (ScrH()-h-28),0,math.max(0,ScrH()-h)))
+    local x,y=saved_position(w,h,sw,sh)
+    frame:SetPos(x,y)
+    frame.HVMInitialX,frame.HVMInitialY=x,y
+    frame.HVMViewportW,frame.HVMViewportH=sw,sh
+    local released=frame.OnMouseReleased
+    frame.OnMouseReleased=function(self,key)
+        if released then released(self,key) end
+        save_frame_position(self)
+    end
     if valid(frame.lblTitle) then frame.lblTitle:SetMouseInputEnabled(false) end
     -- Crucial: keep DFrame's native Think/OnMousePressed; it implements drag.
     frame.Paint=function(_,width,height)
@@ -638,21 +1046,22 @@ local function create()
             else quality,tint=1,theme.PingPoor or Color(255,103,114) end
         end
         for i=0,2 do
-            draw.RoundedBox(1,width-60+i*7,20-i*4,4,3+i*4,
+            draw.RoundedBox(1,width-92+i*7,20-i*4,4,3+i*4,
                 i<quality and tint or opacity(theme.Muted,42))
         end
     end
     frame.OnClose=close
     frame.OnRemove=function(self)
         if frame==self then
-            savedX,savedY=self:GetPos()
+            save_frame_position(self)
             -- External removal has already begun; don't recursively remove it.
             frame=nil
             close()
         end
     end
     frame.OnKeyCodePressed=function(_,key)
-        if key==KEY_ESCAPE then close()
+        if key==KEY_ESCAPE then
+            if valid(settingsPanel) then close_settings() else close() end
         elseif (key==KEY_ENTER or key==KEY_PAD_ENTER) and valid(entry) and string.Trim(entry:GetText())=="" then
             submit(true)
         end
@@ -666,6 +1075,18 @@ local function create()
     end
     x.DoClick=close
     sound_button(x)
+    local gear=vgui.Create("DButton",frame)
+    gear.HVMChatSetting="gear"
+    gear:SetPos(w-59,4);gear:SetSize(25,25);gear:SetText("")
+    gear:SetTooltip("Настройки чата (F2)")
+    gear:SetKeyboardInputEnabled(false)
+    gear.Paint=function(self,width,height)
+        local active=valid(settingsPanel)
+        draw.RoundedBox(5,0,0,width,height,opacity(blue,active and 80 or (self:IsHovered() and 45 or 22)))
+        gear_icon(width,height,active and theme.Text or blue)
+    end
+    gear.DoClick=open_settings
+    sound_button(gear)
     for _,data in ipairs(tabData) do
         local id,label=data[1],data[2]
         local tab=vgui.Create("DButton",frame)
@@ -700,12 +1121,28 @@ local function create()
     entry:SetPlaceholderColor(theme.Muted);entry:SetPlaceholderText("Напишите тем, кто рядом…")
     entry:SetDrawBackground(false)
     entry:SetTabbingDisabled(true)
+    typingMotion=hvm.CreateTypingMotion and hvm.CreateTypingMotion(font.OpenBody) or nil
+    motionWasEnabled=hvm.GetTypingPreferences().Enabled
     entry.Paint=function(self,width,height)
+        -- The helper can refresh independently while this native entry is
+        -- open. Adopt the new renderer without changing its text or caret.
+        if hvm.CreateTypingMotion and (not typingMotion or typingMotion.Version~=hvm.TypingMotionVersion) then
+            typingMotion=hvm.CreateTypingMotion(font.OpenBody)
+            typingMotion:Reset(self:GetText())
+        end
         local border=self:HasFocus() and (theme.ChatInputFocus or Color(145,174,201,235))
             or (theme.ChatInputBorder or Color(81,103,127,185))
         draw.RoundedBox(7,0,0,width,height,border)
         draw.RoundedBox(6,1,1,width-2,height-2,palette.Input)
-        self:DrawTextEntryText(theme.Text,theme.ChatInputSelection or Color(111,145,179),theme.Text)
+        local selection=theme.ChatInputSelection or Color(111,145,179)
+        local enabled=hvm.GetTypingPreferences().Enabled
+        if typingMotion and motionWasEnabled~=enabled then
+            typingMotion:Reset(self:GetText())
+        end
+        motionWasEnabled=enabled
+        if not enabled or not typingMotion or not typingMotion:Paint(self,width,height,theme.Text,selection,theme.Text) then
+            self:DrawTextEntryText(theme.Text,selection,theme.Text)
+        end
         if self:GetText()=="" and not self:HasFocus() then
             draw.SimpleText(self:GetPlaceholderText(),font.OpenBody,7,height/2,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         end
@@ -750,13 +1187,45 @@ local function create()
         local text=self:GetText()
         local length=utf8.len(text) or 0
         if length>limit then set_input(utf8.sub(text,1,limit));text=self:GetText() end
+        -- Explicitly bypass the renderer when local animation is disabled;
+        -- never leave a stale active record from the previously enabled mode.
+        local enabled=hvm.GetTypingPreferences().Enabled
+        if typingMotion then
+            if enabled and motionWasEnabled~=false then typingMotion:Changed(self,text)
+            else typingMotion:Reset(text) end
+        end
+        motionWasEnabled=enabled
         draft=text
         historyAt=#history+1
         active,dismissed=1,false
         refresh_suggestions()
     end
+    local nativeMouse=entry.OnMousePressed
+    entry.OnMousePressed=function(self,key)
+        if typingMotion then typingMotion:Cancel() end
+        if nativeMouse then return nativeMouse(self,key) end
+    end
     local nativeTyped=entry.OnKeyCodeTyped
     entry.OnKeyCodeTyped=function(self,key)
+        -- Keep the actual chat field focused. These explicit shortcuts make
+        -- the auxiliary settings usable without dragging focus through it.
+        if KEY_F2 and key==KEY_F2 then
+            chat_sound("ChatClick");open_settings();return true
+        end
+        if valid(settingsPanel) then
+            if key==KEY_ESCAPE then close_settings();return true end
+            local alt=input and input.IsKeyDown and
+                ((KEY_LALT and input.IsKeyDown(KEY_LALT)) or (KEY_RALT and input.IsKeyDown(KEY_RALT)))
+            if alt then
+                local id=key==KEY_A and "animation" or key==KEY_M and "messages"
+                    or key==KEY_LEFT and "faster" or key==KEY_RIGHT and "slower"
+                    or key==KEY_R and "reset"
+                local control=id and settingsPanel.HVMControls[id]
+                if valid(control) then control:DoClick();return true end
+            end
+        end
+        if typingMotion and (key==KEY_LEFT or key==KEY_RIGHT or key==KEY_HOME or key==KEY_END
+            or key==KEY_BACKSPACE or key==KEY_DELETE) then typingMotion:Cancel() end
         if key==KEY_ENTER or key==KEY_PAD_ENTER then submit(true);return true end
         if key==KEY_ESCAPE then
             if valid(suggestions) and suggestions:IsVisible() then dismissed=true;refresh_suggestions()
@@ -835,19 +1304,39 @@ hook.Add("StartChat","HVM.Chat.NativeOpen",function(teamOnly)
     return true
 end)
 hook.Add("OnPauseMenuShow","HVM.Chat.CloseOnEscape",function()
-    if open then close();return false end
+    if open then
+        if valid(settingsPanel) then close_settings() else close() end
+        return false
+    end
 end)
 hook.Add("OnScreenSizeChanged","HVM.Chat.Resize",function()
-    if open then close();timer.Simple(0,function() show(false) end) end
+    if open then
+        local wasSettings=valid(settingsPanel)
+        local caret=valid(entry) and entry:GetCaretPos()
+        close()
+        timer.Simple(0,function()
+            show(false)
+            if open and valid(entry) and type(caret)=="number" then
+                entry:SetCaretPos(math.Clamp(caret,0,utf8.len(entry:GetText()) or 0))
+            end
+            if wasSettings and open then open_settings() end
+        end)
+    end
 end)
 hook.Add("HUDShouldDraw","HVM.Chat.HideStock",function(name)
     if current() and name=="CHudChat" then return false end
 end)
 hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
     if not current() or open or not GetConVar("cl_drawhud"):GetBool() or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then return end
-    local x,y=18,ScrH()-95
-    local width=math.max(140,math.min(440,math.floor(ScrW()*0.34),ScrW()-36))
-    local top=math.max(22,y-math.floor(ScrH()*0.44))
+    local sw,sh=ScrW(),ScrH()
+    local chatW,chatH=chat_dimensions(sw,sh)
+    local chatX,chatY=saved_position(chatW,chatH,sw,sh)
+    local width=math.min(440,math.max(140,math.floor(sw*.34)),math.max(1,chatW-4),math.max(1,sw-8))
+    -- Align the compact feed to the saved window's lower input edge. At the
+    -- default position this is the same old (18, screen height - 95) anchor.
+    local x=math.Clamp(chatX+2,4,math.max(4,sw-width-4))
+    local y=math.Clamp(chatY+chatH-67,22,math.max(22,sh-8))
+    local top=math.max(22,y-math.floor(sh*.44))
     local now=RealTime()
     local shown,admin=0,staff()
     for i=#messages,1,-1 do
@@ -861,8 +1350,26 @@ hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
             m.hudWidth=width
             m.hudWrapped,m.hudHeight=ui.WrapText(m.text,font.Body,width-22)
         end
-        local height=m.hudHeight+34
-        if y-height<top and shown>0 then break end
+        local wrapped,height=m.hudWrapped,m.hudHeight+34
+        local available=y-top
+        if height>available then
+            -- A very long newest card at the screen's upper edge must not
+            -- extend off screen. Older cards are simply omitted as before;
+            -- shorten only the newest visible preview to complete lines.
+            if shown>0 or available<=34 then break end
+            local budget=available-34
+            if m.hudBoundedWidth~=width or m.hudBoundedBudget~=budget then
+                m.hudBoundedWidth,m.hudBoundedBudget=width,budget
+                m.hudBounded=ui.BoundedText(m.text,font.Body,width-22,budget)
+                surface.SetFont(font.Body)
+                local _,lineH=surface.GetTextSize("Аg")
+                local _,breaks=m.hudBounded:gsub("\n","")
+                m.hudBoundedHeight=(breaks+1)*math.max(1,lineH)
+            end
+            if m.hudBounded=="" then break end
+            wrapped,height=m.hudBounded,m.hudBoundedHeight+34
+            if height>available then break end
+        end
         y=y-height
         local tint=hudChannelColors[m.channel] or theme.Muted
         local label=channels[m.channel] or channels.system
@@ -875,7 +1382,7 @@ hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
         draw.SimpleText(label,font.ChannelTag,x+7+tagWidth/2,y+15,faded(tint),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         draw.SimpleText(ui.FitText(m.nick,font.Name,math.max(10,width-tagWidth-26)),
             font.Name,x+14+tagWidth,y+15,faded(nickTint),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.DrawText(m.hudWrapped,font.Body,x+10,y+28,faded(theme.Text),TEXT_ALIGN_LEFT)
+        draw.DrawText(wrapped,font.Body,x+10,y+28,faded(theme.Text),TEXT_ALIGN_LEFT)
         y=y-5
         shown=shown+1
         end

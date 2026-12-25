@@ -73,6 +73,9 @@ function Vector(x,y,z) return setmetatable({x=x,y=y,z=z},vec) end
 function vec.__add(a,b) return Vector(a.x+b.x,a.y+b.y,a.z+b.z) end
 function vec.__sub(a,b) return Vector(a.x-b.x,a.y-b.y,a.z-b.z) end
 function CurTime() return now end
+globalStrings={}
+function SetGlobalString(k,v) globalStrings[k]=v end
+function GetGlobalString(k,d) return globalStrings[k] or d end
 function math.Clamp(x,a,b) return math.min(b,math.max(a,x)) end
 SysTime=CurTime
 RealTime=CurTime
@@ -103,6 +106,7 @@ list={GetEntry=function() return nil end}
 resource={AddFile=noop}
 scripted_ents={GetStored=function() return nil end}
 commands={};concommand={Add=function(name,fn) commands[name]=fn end}
+function CloseDermaMenus() end
 timer={Create=noop,Remove=noop,Simple=function(_,f) f() end}
 game={GetMap=function() return 'test' end,GetAmmoID=function(name)
  return ({Pistol=1,Buckshot=7})[name] or -1
@@ -142,7 +146,7 @@ lua.execute("""
 sam={permissions={}}
 local permissions={}
 function sam.permissions.add(name,category,rank)
- assert(category=='QMenu' or (name=='hvm_suicide' and category=='Other') or (name=='hvm_chat_announce' and category=='HumanVsMonsters'))
+ assert(category=='QMenu' or ((name=='hvm_suicide' or name=='hvm_contextmenu') and category=='Other') or (name=='hvm_chat_announce' and category=='HumanVsMonsters'))
  permissionDefaults[name]=rank
  permissions[name]=true
 end
@@ -153,7 +157,7 @@ include("init.lua")
 assert not any("cl_" in p for p in loaded)
 assert not any(p.endswith("categories.lua") for p in loaded | sent)
 lua.execute("""
-assert(sam.permissions.exists('hvm_qmenu_spawnlists') and sam.permissions.exists('hvm_suicide') and sam.permissions.exists('hvm_chat_announce'))
+assert(sam.permissions.exists('hvm_qmenu_spawnlists') and sam.permissions.exists('hvm_suicide') and sam.permissions.exists('hvm_chat_announce') and sam.permissions.exists('hvm_contextmenu'))
 for _,side in ipairs(HVM.Teams.List()) do
  local category=HVM.Classes.Categories[side.Key]
  assert(category and category.Team==side.ID and category.Name==side.Name)

@@ -109,6 +109,10 @@ lua.execute(r'''
 local access=HVM.Access
 assert(permissionDefaults.hvm_qmenu_spawnlists=='user' and permissionDefaults.hvm_qmenu_weapons=='admin')
 assert(permissionDefaults.hvm_suicide=='admin')
+assert(permissionDefaults.hvm_contextmenu=='admin' and not access.HasContextMenu(p))
+p.permissions.hvm_spawnmenu=true;assert(not access.HasContextMenu(p));p.permissions.hvm_spawnmenu=nil
+p.permissions.hvm_contextmenu=true;assert(access.HasContextMenu(p) and not access.HasSpawnMenuOverride(p))
+p.permissions.hvm_contextmenu=nil
 local model=access.Spawnlists[1].contents[1].model
 assert(access.CanOpenMenu(p) and access.CanSpawnModel(p,model:upper()),model..' / '..blockedModel)
 local spawnResult=spawn('PlayerSpawnProp',model)

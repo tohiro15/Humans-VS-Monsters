@@ -24,12 +24,16 @@ function ScrW() return 1280 end
 function ScrH() return 720 end
 now=0;RealTime=function() return now end
 KEY_ENTER=1 KEY_PAD_ENTER=2 KEY_ESCAPE=3 KEY_UP=4 KEY_DOWN=5 KEY_TAB=6 MOUSE_RIGHT=7 TOP=8
+MOUSE_LEFT=9 KEY_F2=10 KEY_LALT=11 KEY_RALT=12 KEY_A=13 KEY_M=14 KEY_R=15 KEY_LEFT=16 KEY_RIGHT=17
 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_CENTER=1 TEXT_ALIGN_RIGHT=2 TEXT_ALIGN_TOP=3
 local theme={Text=Color(235,241,245),Muted=Color(180,195,207),Raised=Color(49,67,86),Surface=Color(39,53,70),
  Background=Color(31,43,58),Border=Color(108,132,155),Danger=Color(255,156,127)}
 HVM={Config={UI={}},UI={Theme=theme},Constants={Team={MONSTERS=2,HUMANS=1}},TeamPicker={IsOpen=false}}
 function HVM.UI.FitText(text) return text end
 function HVM.UI.WrapText(text) return text,18 end
+function HVM.UI.BoundedText(text,font,width,height)
+ local chars=math.max(1,math.floor(width/7));return utf8.sub(text,1,chars).."…"
+end
 function HVM.UI.PingQuality(ping)
  if ping<=80 then return 3,Color(145,224,190) end
  if ping<=150 then return 2,Color(255,201,125) end
@@ -52,14 +56,30 @@ played={}
 function EyePos() return {} end
 sound={Play=function(path,_,level,pitch,volume) played[#played+1]={path=path,level=level,pitch=pitch,volume=volume} end}
 createdFonts={}
-surface={CreateFont=function(id,data) createdFonts[id]=data end,PlaySound=noop,SetFont=noop,GetTextSize=function(text) return py_len(text)*7,16 end,SetDrawColor=noop,DrawRect=noop}
+polys={}
+surface={CreateFont=function(id,data) createdFonts[id]=data end,PlaySound=noop,SetFont=noop,GetTextSize=function(text) return py_len(text)*7,16 end,SetDrawColor=noop,DrawRect=noop,
+ DrawPoly=function(vertices) polys[#polys+1]=vertices end}
 painted,boxes,paintedFonts={},{},{}
-draw={RoundedBox=function(_,x,y,w,h,c) boxes[#boxes+1]={x=x,y=y,w=w,h=h,color=c} end,
+draw={NoTexture=noop,RoundedBox=function(_,x,y,w,h,c) boxes[#boxes+1]={x=x,y=y,w=w,h=h,color=c} end,
  SimpleText=function(s,font) painted[#painted+1]=s;paintedFonts[s]=font end,SimpleTextOutlined=noop,
  DrawText=function(s) painted[#painted+1]=s end}
 gui={EnableScreenClicker=function(v) clicker=v end}
-input={}
-function GetConVar() return {GetBool=function() return true end} end
+altHeld=false
+input={IsKeyDown=function(key) return altHeld and key==KEY_LALT end}
+localConVars={};convarWrites=0;directWrites=0
+function CreateClientConVar(name,default,archive,userinfo)
+ assert(archive==true and userinfo==false)
+ -- Real API may silently fail for an already existing name on AutoRefresh.
+ if localConVars[name] then return nil end
+ localConVars[name]={value=default,GetString=function(self) return self.value end,
+  SetString=function(self,value) convarWrites=convarWrites+1;directWrites=directWrites+1;self.value=value end}
+ return localConVars[name]
+end
+function GetConVar(name) return localConVars[name] or {GetBool=function() return true end} end
+function RunConsoleCommand(name,value)
+ assert(localConVars[name]~=nil,'unexpected local preference write')
+ convarWrites=convarWrites+1;localConVars[name].value=value
+end
 chat={AddText=noop,Close=function() nativeClose=(nativeClose or 0)+1;focus=nil end}
 nativeAddText=chat.AddText
 hooks={}
@@ -84,8 +104,14 @@ net.ReadString=read net.ReadUInt=read
 local methods={}
 function methods:SetPos(x,y) self.x,self.y=x,y end
 function methods:GetPos() return self.x or 0,self.y or 0 end
+function methods:LocalToScreen(x,y) return (self.x or 0)+x,(self.y or 0)+y end
 function methods:SetSize(w,h) self.w,self.h=w,h end
 function methods:SetWide(w) self.w=w end
+function methods:SetSlideX(v) self.slideX=v end
+function methods:GetSlideX() return rawget(self,'slideX') or .5 end
+function methods:GetDragging() return self.Dragging==true end
+function methods:SetKeyboardInputEnabled(v) self.keyboard=v end
+function methods:SetMouseInputEnabled(v) self.mouseEnabled=v end
 function methods:SetTall(h) self.h=h end
 function methods:GetWide() return self.w or 100 end
 function methods:GetTall() return self.h or 20 end
@@ -124,6 +150,28 @@ function methods:OnMousePressed(key) self.mouse=key end
 function methods:SetPlaceholderText(s) self.placeholder=s end
 function methods:GetPlaceholderText() return self.placeholder or '' end
 function methods:HasFocus() return focus==self end
+function methods:GetCaretPos() return rawget(self,'caret') or 0 end
+function methods:SetCaretPos(n) self.caret=n end
+function methods:GetSelectedTextRange() return rawget(self,'selectedFrom') or 0,rawget(self,'selectedTo') or 0 end
+function methods:GetScrollStartIndexes() return rawget(self,'scrollIndex') or 0,0 end
+function methods:IsProportional() return false end
+function methods:DrawTextEntryText(text,selection,cursor)
+ nativeEntryDraws=(nativeEntryDraws or 0)+1
+ lastNativeAlpha=text.a;lastCursorAlpha=cursor.a
+end
+motionDraws={}
+render=render or {}
+scissorWrites=0
+render.SetScissorRect=function() scissorWrites=scissorWrites+1 end
+surface.GetPanelPaintState=function()
+ return {translate_x=0,translate_y=0,scissor_enabled=false}
+end
+function Vector(x,y,z) return {x=x,y=y,z=z} end
+function Matrix() return {Identity=noop,Translate=noop,Scale=function(_,v) glyphScale=v.y end} end
+local matrixDepth=0
+cam={PushModelMatrix=function() matrixDepth=matrixDepth+1 end,PopModelMatrix=function() matrixDepth=matrixDepth-1 end}
+surface.SetTextColor=noop;surface.SetTextPos=noop
+surface.DrawText=function(s) if matrixDepth==1 then motionDraws[#motionDraws+1]={text=s,scale=glyphScale} end end
 panels={}
 vgui={Create=function(kind,parent)
  local p=setmetatable({kind=kind,parent=parent,children={},visible=true},{__index=function(_,k)
@@ -133,7 +181,7 @@ vgui={Create=function(kind,parent)
  if kind=='DScrollPanel' then
   p.bar={CanvasSize=100,scroll=0,SetScroll=function(self,v) self.scroll=v end,GetScroll=function(self) return self.scroll end,
     SetWide=noop,SetHideButtons=noop}
- end
+ elseif kind=='DSlider' then p.Knob=vgui.Create('DButton',p) end
  if parent then parent.children[#parent.children+1]=p end
  panels[#panels+1]=p
  return p
@@ -155,6 +203,7 @@ end
 g.HVM.Config.Chat=lua.execute((ROOT/"config/gameplay/chat.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Sounds=lua.execute((ROOT/"config/ui/sounds.lua").read_text("utf-8-sig"))
 lua.execute((ROOT/"chat/sh_chat.lua").read_text("utf-8-sig"))
+lua.execute((ROOT/"chat/cl_typing_motion.lua").read_text("utf-8-sig"))
 lua.execute((ROOT/"chat/cl_chat.lua").read_text("utf-8-sig"))
 lua.execute(r'''
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true)
@@ -289,13 +338,13 @@ assert(not tab('admin').visible)
 for _,case in ipairs({{40,3},{95,2},{200,1}}) do
  ply.latency=case[1]; boxes={};f:Paint(f.w,f.h)
  local active=0
- for _,box in ipairs(boxes) do if box.x>=f.w-60 and box.x<=f.w-46 and box.w==4 and box.color.a==255 then active=active+1 end end
+ for _,box in ipairs(boxes) do if box.x>=f.w-92 and box.x<=f.w-78 and box.w==4 and box.color.a==255 then active=active+1 end end
  assert(active==case[2])
 end
 local qualityFn=HVM.UI.PingQuality;HVM.UI.PingQuality=nil
 boxes={};ply.latency=100;f:Paint(f.w,f.h)
 local active=0
-for _,box in ipairs(boxes) do if box.x>=f.w-60 and box.x<=f.w-46 and box.w==4 and box.color.a==255 then active=active+1 end end
+for _,box in ipairs(boxes) do if box.x>=f.w-92 and box.x<=f.w-78 and box.w==4 and box.color.a==255 then active=active+1 end end
 assert(active==2) -- chat refreshed before shared UI
 HVM.UI.PingQuality=qualityFn
 -- Explicit announcements from their own tab, no silent fallback to local.
@@ -347,8 +396,11 @@ now=now+1;tab('all'):OnCursorEntered()
 local count=#played
 tab('all'):OnCursorEntered();assert(#played==count)
 now=now+1;e:SetText('/p');assert(#played>count)
+-- User-adjustable volume must be tested against loaded config, not an
+-- obsolete default. Keep the stable approved sound paths independently.
 local expectedAudio={['hvm/ui/kenney_hover.wav']=0.065,['hvm/ui/tactile_click.wav']=0.11,
- ['hvm/ui/typing_tick.wav']=0.04,['hvm/ui/chat_send_pop.wav']=0.18,['hvm/ui/chat_receive_pop.wav']=0.2,['hvm/ui/announcement_chime.wav']=0.17}
+ ['hvm/ui/typing_tick.wav']=math.Clamp(HVM.Config.UI.Sounds.ChatKeyVolume,0,0.2),
+ ['hvm/ui/chat_send_pop.wav']=0.18,['hvm/ui/chat_receive_pop.wav']=0.2,['hvm/ui/announcement_chime.wav']=0.17}
 for _,s in ipairs(played) do assert(s.level==0 and s.volume==expectedAudio[s.path]) end
 assert(e:OnKeyCodeTyped(KEY_TAB)==true and focus==e)
 e:SetText('/pm Player test');assert(e:OnKeyCodeTyped(KEY_ENTER)==true and not HVM.Chat.IsOpen)
@@ -457,5 +509,249 @@ assert(found and system)
 ply.UserID=function() return 0 end
 incoming('20:u0','Player','global')
 assert(#played==n+8 and played[#played].path=='hvm/ui/chat_send_pop.wav')
+ply.UserID=function() return 17 end
+-- Real chat DTextEntry callbacks continue to paint native input and caret;
+-- the overlay only follows a simple appended character.
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+entry=find('DTextEntry',HVM.Chat.Frame)
+motionDraws={};local nativeDrawCount=nativeEntryDraws or 0
+entry:SetCaretPos(1);entry:SetText('Я');entry:Paint(entry.w,entry.h)
+assert(#motionDraws==1 and motionDraws[1].text=='Я' and motionDraws[1].scale<.2)
+assert(nativeEntryDraws==nativeDrawCount+1 and lastNativeAlpha==0 and lastCursorAlpha>0 and entry:GetCaretPos()==1 and entry:GetText()=='Я')
+now=now+0.08;entry:SetCaretPos(2);entry:SetText('Я8')
+motionDraws={};entry:Paint(entry.w,entry.h);assert(#motionDraws==2 and motionDraws[2].text=='8')
+entry.selectedFrom=0;entry.selectedTo=2
+motionDraws={};entry:Paint(entry.w,entry.h);assert(#motionDraws==0 and lastNativeAlpha>0 and entry:GetText()=='Я8')
+entry.selectedFrom=0;entry.selectedTo=0
+entry:SetText('pasted multi');entry:SetCaretPos(12)
+motionDraws={};entry:Paint(entry.w,entry.h);assert(#motionDraws==0)
+entry:SetText('');entry:SetCaretPos(0);entry:SetText('A');entry:SetCaretPos(1)
+entry:OnMousePressed(MOUSE_RIGHT);motionDraws={};entry:Paint(entry.w,entry.h)
+assert(#motionDraws==0 and entry.mouse==MOUSE_RIGHT)
+-- Independently refreshing the renderer upgrades the existing entry on
+-- Paint without changing its text or caret, and status identifies instance.
+local originalFactory=HVM.Chat.CreateTypingMotion
+local originalVersion=HVM.Chat.TypingMotionVersion
+HVM.Chat.TypingMotionVersion='test-refresh'
+HVM.Chat.CreateTypingMotion=function(font)
+ local motion=originalFactory(font);motion.Version='test-refresh';return motion
+end
+entry:Paint(entry.w,entry.h)
+local instance=HVM.Chat.GetTypingMotionStatus()
+assert(instance=='test-refresh' and entry:GetText()=='A' and entry:GetCaretPos()==1)
+HVM.Chat.CreateTypingMotion=originalFactory;HVM.Chat.TypingMotionVersion=originalVersion
+entry:Paint(entry.w,entry.h);assert(HVM.Chat.GetTypingMotionStatus()==originalVersion)
+HVM.Chat.CloseUI();assert(HVM.Chat.GetTypingMotionStatus()==nil)
+
+-- Local preference menu: current defaults inherited, no write merely opening.
+local base=HVM.Config.Chat
+local baseDuration,baseEnabled,baseSounds,baseSoundPrefs=base.TypingAnimation.Duration,base.TypingAnimation.Enabled,base.MessageSounds,base.SoundPreferences
+local function preference() return HVM.Chat.GetChatPreferences() end
+local function setting(parent,id)
+ for _,p in ipairs(parent.children) do if rawget(p,'HVMChatSetting')==id then return p end end
+end
+assert(preference().Duration==baseDuration and preference().Enabled and preference().MessageSounds)
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+f=HVM.Chat.Frame;entry=find('DTextEntry',f)
+entry:SetText('draft 123');entry:SetCaretPos(3)
+local writes,packets=convarWrites,#sent
+local gear=setting(f,'gear')
+assert(gear and gear.x+gear.w<=f.w-30)
+polys={};gear:Paint(gear.w,gear.h)
+assert(#polys==24,'solid gear has eight teeth with three contiguous segments each')
+for _,quad in ipairs(polys) do
+ assert(#quad==4)
+ for _,v in ipairs(quad) do
+  local dx,dy=v.x-12.5,v.y-12.5
+  assert(v.x>=3 and v.x<=22 and v.y>=3 and v.y<=22 and dx*dx+dy*dy>=3.09^2)
+ end
+end
+gear:DoClick()
+local settings=HVM.Chat.SettingsPanel
+assert(IsValid(settings) and rawget(settings,'parent')~=f and settings.popup and not settings.keyboard)
+assert(convarWrites==writes and #sent==packets and focus==entry and entry:GetText()=='draft 123' and entry:GetCaretPos()==3)
+assert(settings.x==f.x+f.w+8)
+-- Header ping stays left of the gear; the label and close button remain separate.
+boxes={};f:Paint(f.w,f.h)
+local bars=0
+for _,box in ipairs(boxes) do if box.w==4 and box.x>=f.w-92 and box.x<=f.w-78 then bars=bars+1;assert(box.x+box.w<gear.x) end end
+assert(bars==3)
+-- Slider only writes on an actual user move, clamped/quantized.
+local slider=setting(settings,'duration');slider:TranslateValues(.6,.5)
+assert(preference().Duration==.24 and base.TypingAnimation.Duration==baseDuration)
+setting(settings,'slower'):DoClick();assert(preference().Duration==.25)
+setting(settings,'faster'):DoClick();assert(preference().Duration==.24)
+slider:TranslateValues(4,.5);assert(preference().Duration==.35)
+slider:TranslateValues(-2,.5);assert(preference().Duration==.08)
+setting(settings,'animation'):DoClick();assert(not preference().Enabled and base.TypingAnimation.Enabled==baseEnabled)
+-- A local graphics toggle never changes the text or caret, and immediately
+-- disables the motion layer while the native input remains usable.
+entry:SetCaretPos(10);entry:SetText('draft 1234')
+motionDraws={};entry:Paint(entry.w,entry.h);assert(#motionDraws==0 and lastNativeAlpha>0 and focus==entry)
+setting(settings,'animation'):DoClick();assert(preference().Enabled and focus==entry)
+entry:SetCaretPos(11);entry:SetText('draft 12345')
+motionDraws={};local oldScissor=scissorWrites
+entry:Paint(entry.w,entry.h);assert(#motionDraws==1 and lastNativeAlpha==0)
+-- The adjacent popup must paint independently after each animated glyph.
+boxes={};settings:Paint(settings.w,settings.h)
+assert(scissorWrites==oldScissor and IsValid(settings) and settings:IsVisible() and #boxes>=3)
+-- Disable while the currently animated glyph is still active, on the same
+-- frame; a real archived ConVar must change synchronously and never leave glow.
+local animation=setting(settings,'animation')
+boxes={};animation:Paint(animation.w,animation.h)
+assert(boxes[#boxes].color.g>boxes[#boxes].color.r and boxes[#boxes].color.g>boxes[#boxes].color.b)
+local writesBefore=directWrites
+animation:DoClick()
+assert(directWrites==writesBefore+1 and not preference().Enabled)
+motionDraws={};entry:Paint(entry.w,entry.h);assert(#motionDraws==0 and lastNativeAlpha>0 and scissorWrites==oldScissor)
+boxes={};animation:Paint(animation.w,animation.h)
+assert(boxes[#boxes].color.g<140 and boxes[#boxes].color.b<160)
+animation:DoClick()
+assert(preference().Enabled and focus==entry)
+
+-- Mute only ordinary send/receive (including real server say); announcements,
+-- typing and UI click remain independent.
+now=now+3;hook.Run('Think')
+setting(settings,'messages'):DoClick();assert(not preference().MessageSounds and base.MessageSounds==baseSounds)
+local before=#played
+incoming('settings-a:u17','Me','local')
+incoming('settings-b:u33','Other','global')
+incoming('settings-c:u33','Other','admin')
+assert(hook.Run('ChatText',0,'Console','Muted settings server say','chat')==true)
+assert(#played==before)
+incoming('settings-ann:u17','Me','announce')
+assert(#played==before+1 and played[#played].path=='hvm/ui/announcement_chime.wav')
+now=now+1;entry:SetText('typing with muted notifications')
+assert(played[#played].path=='hvm/ui/typing_tick.wav')
+-- Individual category toggles override the aggregate ordinary setting.
+setting(settings,'local'):DoClick()
+assert(preference().LocalSounds and not preference().GlobalSounds and not preference().AdminSounds and not preference().SystemSounds)
+before=#played
+incoming('settings-local-send:u17','Me','local');incoming('settings-local-recv:u33','Other','local')
+assert(#played==before+2 and played[before+1].path=='hvm/ui/chat_send_pop.wav' and played[before+2].path=='hvm/ui/chat_receive_pop.wav')
+incoming('settings-no-global:u33','Other','global');assert(#played==before+2)
+setting(settings,'local'):DoClick()
+setting(settings,'global'):DoClick();before=#played
+incoming('settings-only-global:u33','Other','global')
+incoming('settings-no-local:u33','Other','local')
+assert(#played==before+1 and played[#played].path=='hvm/ui/chat_receive_pop.wav')
+setting(settings,'global'):DoClick()
+setting(settings,'admin'):DoClick();before=#played
+incoming('settings-only-admin:u33','Staff','admin');incoming('settings-no-local2:u33','Other','local')
+assert(#played==before+1);setting(settings,'admin'):DoClick()
+setting(settings,'system'):DoClick();before=#played
+assert(hook.Run('ChatText',0,'Console','System speaker enabled','chat')==true)
+incoming('settings-no-global2:u33','Other','global');chat.AddText('Silent generic log')
+assert(#played==before+1 and played[#played].path=='hvm/ui/chat_receive_pop.wav')
+setting(settings,'system'):DoClick()
+-- Typing and announcement switches are independent of every ordinary one.
+now=now+1;setting(settings,'typing'):DoClick();before=#played
+now=now+1;entry:SetText('silent typing');assert(#played==before)
+setting(settings,'typing'):DoClick();now=now+1;entry:SetText('audible typing')
+assert(played[#played].path=='hvm/ui/typing_tick.wav')
+now=now+1;incoming('settings-ann1:u17','Me','announce')
+before=#played;incoming('settings-ann2:u33','Other','announce');assert(#played==before)
+setting(settings,'announcements'):DoClick();before=#played
+now=now+1;hook.Run('Think');incoming('settings-muted-ann:u17','Me','announce')
+assert(#played==before)
+setting(settings,'announcements'):DoClick();before=#played
+hook.Run('Think');assert(#played==before,'muted announced queue must not replay')
+incoming('settings-unmuted-ann:u17','Me','announce')
+assert(#played==before+1 and played[#played].path=='hvm/ui/announcement_chime.wav')
+-- Drag to a right screen edge, fallback to left, then 21:9 uses right.
+f:SetPos(1280-f.w,10);settings:Think()
+assert(settings.x+settings.w<=1280 and settings.x<f.x and settings.y>=0)
+local oldW,oldH=ScrW,ScrH
+function ScrW() return 2560 end
+function ScrH() return 1080 end
+f:SetPos(1400,800);settings:Think()
+assert(settings.x==f.x+f.w+8 and settings.y+settings.h<=1080)
+function ScrW() return 640 end
+function ScrH() return 480 end
+f:SetPos(20,25);settings:Think()
+assert(settings.x>=0 and settings.x+settings.w<=640 and settings.y+settings.h<=480)
+ScrW,ScrH=oldW,oldH
+-- Key shortcuts preserve entry focus and escape dismisses settings, not chat.
+altHeld=true;entry:OnKeyCodeTyped(KEY_RIGHT);altHeld=false
+assert(preference().Duration==.09 and focus==entry)
+entry:OnKeyCodeTyped(KEY_ESCAPE)
+assert(HVM.Chat.IsOpen and not IsValid(settings) and focus==entry)
+entry:OnKeyCodeTyped(KEY_F2);settings=HVM.Chat.SettingsPanel
+assert(IsValid(settings) and not preference().MessageSounds and preference().Duration==.09)
+-- Native frame/pause fallback must also close settings first, preserving chat.
+assert(hook.Run('OnPauseMenuShow')==false and HVM.Chat.IsOpen and not IsValid(settings))
+entry:OnKeyCodeTyped(KEY_F2);settings=HVM.Chat.SettingsPanel
+f:OnKeyCodePressed(KEY_ESCAPE);assert(HVM.Chat.IsOpen and not IsValid(settings))
+entry:OnKeyCodeTyped(KEY_F2);settings=HVM.Chat.SettingsPanel
+HVM.Chat.CloseUI();assert(not IsValid(settings) and not HVM.Chat.SettingsPanel)
+-- A closed HUD message is silent as well. New chat instance keeps the choice.
+before=#played;incoming('settings-d:u33','Other','global');assert(#played==before)
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+f=HVM.Chat.Frame;entry=find('DTextEntry',f);setting(f,'gear'):DoClick();settings=HVM.Chat.SettingsPanel
+assert(not preference().MessageSounds and preference().Duration==.09)
+-- Reset to the currently loaded server config, not the former fixed values.
+base.TypingAnimation.Duration=.21;base.TypingAnimation.Enabled=false;base.MessageSounds=false
+base.SoundPreferences={Local=false,Global=false,Admin=false,System=false,Typing=false,Announcement=false}
+setting(settings,'reset'):DoClick()
+assert(preference().Duration==.21 and not preference().Enabled and not preference().MessageSounds
+ and not preference().TypingSounds and not preference().AnnouncementSounds)
+for key,cv in pairs(localConVars) do if not key:find('hvm_chat_pos_',1,true) then assert(cv.value=='-1') end end
+base.TypingAnimation.Duration=baseDuration;base.TypingAnimation.Enabled=baseEnabled;base.MessageSounds=baseSounds;base.SoundPreferences=baseSoundPrefs
+assert(preference().Duration==baseDuration and preference().Enabled and preference().MessageSounds and preference().TypingSounds and preference().AnnouncementSounds)
+before=#played;incoming('settings-e:u33','Other','global');assert(#played==before+1)
+entry:SetText('resize draft');entry:SetCaretPos(4)
+local oldPanel=settings
+hook.Run('OnScreenSizeChanged')
+assert(not IsValid(oldPanel) and IsValid(HVM.Chat.SettingsPanel))
+entry=find('DTextEntry',HVM.Chat.Frame)
+assert(entry:GetText()=='resize draft' and entry:GetCaretPos()==4 and focus==entry)
+-- Persistent normalized CHAT positioning anchors the closed feed and never
+-- renders a duplicate while the editable chat is open.
+f=HVM.Chat.Frame;f:SetPos(310,70)
+incoming('anchor-message:u33','Other','global','Anchor fixture')
+boxes={};hook.Run('HUDPaint');assert(#boxes==0)
+HVM.Chat.CloseUI();assert(not HVM.Chat.SettingsPanel)
+boxes={};hook.Run('HUDPaint')
+assert(#boxes>=1 and boxes[1].x==312 and boxes[1].y+boxes[1].h==70+410-67)
+assert(localConVars.hvm_chat_pos_x.value~='-1' and localConVars.hvm_chat_pos_y.value~='-1')
+hook.Run('PlayerBindPress',ply,'messagemode',true);f=HVM.Chat.Frame
+assert(f.x==310 and f.y==70)
+HVM.Chat.CloseUI()
+-- Resolution change maps both the open chat and passive feed to the same
+-- normalized location; every drawn card stays within the new viewport.
+function ScrW() return 2560 end
+function ScrH() return 1080 end
+hook.Run('PlayerBindPress',ply,'messagemode',true);f=HVM.Chat.Frame
+local anchorX,anchorY=f.x,f.y
+assert(anchorX>310 and anchorY>70)
+HVM.Chat.CloseUI();boxes={};hook.Run('HUDPaint')
+assert(boxes[1].x==anchorX+2 and boxes[1].y+boxes[1].h==anchorY+410-67)
+for _,b in ipairs(boxes) do assert(b.x>=0 and b.y>=0 and b.x+b.w<=2560 and b.y+b.h<=1080) end
+ScrW,ScrH=oldW,oldH
+-- Oversized newest preview is bounded to complete lines, not off-screen,
+-- while its full message remains in history (normal WrapText mocked large).
+local oldWrap=HVM.UI.WrapText
+HVM.UI.WrapText=function(text,font,width)
+ if text=="Long anchor fixture" then return text..string.rep("\nextra line",30),600 end
+ return oldWrap(text,font,width)
+end
+incoming('anchor-long:u33','Other','global','Long anchor fixture')
+boxes={};hook.Run('HUDPaint')
+assert(#boxes>=1 and boxes[1].y>=22 and boxes[1].y+boxes[1].h<=720)
+HVM.UI.WrapText=oldWrap
+-- Exercise old archived master migration and existing-name CreateClientConVar behavior.
+localConVars.hvm_chat_message_sounds:SetString('0')
+localConVars.hvm_chat_typing_animation:SetString('0')
+assert(not preference().Enabled and not preference().LocalSounds and not preference().GlobalSounds
+ and preference().TypingSounds and preference().AnnouncementSounds)
 ''')
-print("PASS: native VGUI focus/drag, direct announcement tab/read-only permission, 3/2/1 ping bars, private admin history/revocation, slash hints, accepted sender/recipient sounds, rejection silence and reload")
+lua.execute((ROOT/"chat/cl_chat.lua").read_text("utf-8-sig"))
+lua.execute(r'''
+assert(not HVM.Chat.GetChatPreferences().Enabled and not HVM.Chat.GetChatPreferences().LocalSounds)
+assert(HVM.Chat.GetChatPreferences().TypingSounds and HVM.Chat.GetChatPreferences().AnnouncementSounds)
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+local f=HVM.Chat.Frame
+assert(f.x==310 and f.y==70,"position must survive module refresh and previously existing convars")
+HVM.Chat.CloseUI()
+''')
+print("PASS: native VGUI focus, direct ConVar/refresh persistence, independent sound categories, green/gray animation switch, vector gear, passive HUD positioning and resize")

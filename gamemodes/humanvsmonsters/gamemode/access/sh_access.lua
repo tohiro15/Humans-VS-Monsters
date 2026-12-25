@@ -1,6 +1,7 @@
 HVM.Access = HVM.Access or {}
 local access, config = HVM.Access, HVM.Config.QMenu
 access.SpawnMenuPermission = "hvm_spawnmenu"
+access.ContextMenuPermission = "hvm_contextmenu"
 
 if sam and sam.hvm_register_permissions then
     sam.hvm_register_permissions(config.Defaults)
@@ -13,6 +14,14 @@ if sam and sam.hvm_register_permissions then
             sam.permissions.add("hvm_suicide","Other",data.rank)
         end
     end
+end
+
+-- SAM modules may have initialized before HVM, and their SAM_LOADED guard
+-- prevents redefining registration during Lua refresh. Register the new
+-- permission here as well, without touching already assigned rank values.
+if sam and sam.permissions and sam.permissions.exists and sam.permissions.add
+    and not sam.permissions.exists(access.ContextMenuPermission) then
+    sam.permissions.add(access.ContextMenuPermission,"Other","admin")
 end
 
 local function allowed(ply, permission, default)
@@ -28,6 +37,14 @@ end
 
 function access.HasSection(ply, key)
     return allowed(ply, "hvm_qmenu_" .. key, config.Defaults[key])
+end
+
+function access.HasContextMenu(ply)
+    return allowed(ply,access.ContextMenuPermission)
+end
+
+function access.HasQMenuUtilities(ply)
+    return access.HasSpawnMenuOverride(ply) and access.HasSection(ply,"utilities")
 end
 
 function access.CanSuicide(ply)

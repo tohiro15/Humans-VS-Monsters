@@ -33,12 +33,12 @@ return {
     Width = 1160,
     -- Кнопки вызывают штатные команды SAM: его права и иммунитет проверяет сервер.
     -- HVM: Кнопки команд SAM; наличие кнопки не даёт разрешения. Поля команд должны соответствовать SAM.
-    -- HVM: Command — зарегистрированная команда SAM, Label — подпись, Icon — ключ изображения, Danger — визуальный акцент, Reason/Duration — поля причины и срока, Muted — состояние фильтра кнопки.
+    -- HVM: Command — зарегистрированная команда SAM, Label — подпись, Icon — ключ изображения, Danger — визуальный акцент, Reason/Duration — поля причины и срока, Muted/Frozen — серверные состояния для взаимно исключающих кнопок.
     AdminActions = {
         {Command="goto",Label="Телепорт к игроку",Icon="goto"},
         {Command="bring",Label="Призвать к себе",Icon="bring"},
-        {Command="freeze",Label="Заморозить",Icon="freeze"},
-        {Command="unfreeze",Label="Разморозить",Icon="unfreeze"},
+        {Command="freeze",Label="Заморозить",Icon="freeze",Frozen=false},
+        {Command="unfreeze",Label="Разморозить",Icon="unfreeze",Frozen=true},
         {Command="kick",Label="Кикнуть",Icon="kick",Danger=true,Reason=true},
         {Command="ban",Label="Забанить",Icon="ban",Danger=true,Reason=true,Duration=true},
         {Command="mute",Label="Замьютить",Icon="mute",Reason=true,Duration=true,Muted=false},

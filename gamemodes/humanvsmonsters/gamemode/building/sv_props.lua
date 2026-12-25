@@ -76,6 +76,11 @@ function building.IsProtectedProp(ent)
     return slot~=nil and slot.maxHealth~=nil
 end
 
+function building.IsOwnedProp(ply,ent)
+    local slot=building.Entities[ent]
+    return IsValid(ply) and IsValid(ent) and slot~=nil and slot.owner==ply
+end
+
 function building.IsRemovalLocked(ent)
     local slot=building.Entities[ent]
     return slot~=nil and slot.removalLocked==true
@@ -133,6 +138,8 @@ function building.CanSpawn(ply)
 end
 
 local function bind_removal(ply,state,index,slot)
+    -- Only a view hint for the native C menu. Server uses its slot table.
+    slot.ent:SetNW2Entity("HVM.PropOwner",IsValid(ply) and ply or NULL)
     slot.ent:CallOnRemove("HVM.Building.Slot",function()
         clear_slot(ply,state,index,slot,false)
     end)

@@ -17,5 +17,15 @@ return {
     HistoryLimit=100,
     -- HVM: Закрывать поле ввода после успешной отправки; false оставляет его открытым.
     CloseAfterSend=true, -- A successful submission closes the input frame.
+    -- HVM: Локальная анимация новых букв/цифр, только визуальная; никаких
+    -- сетевых сообщений, таймеров на символ или изменений реального ввода.
+    TypingAnimation={Enabled=true,Duration=0.15,MaxGlyphs=4},
+    -- HVM: Duration в секундах (0.08–0.35), MaxGlyphs — максимум активных (1–6).
+    -- HVM: Старое общее значение обычных сообщений (fallback для прежней конфигурации).
+    MessageSounds=true,
+    -- HVM: Начальные локальные звуки по типу. Local/Global/Admin — отправка
+    -- и получение сообщений; System — только реальные сообщения сервера.
+    -- Typing — набор, Announcement — специальный звук объявления.
+    SoundPreferences={Local=true,Global=true,Admin=true,System=true,Typing=true,Announcement=true},
     -- UI feedback for accepted announcements is configured in ui/sounds.lua.
 }

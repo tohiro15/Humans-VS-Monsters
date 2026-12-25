@@ -10,6 +10,33 @@ function access.CanOpenMenu(ply)
     return access.HasSpawnMenuOverride(ply) or can_build(ply)
 end
 
+-- For ordinary players the only entity property is removing their own
+-- registered, pristine construction. Client ownership is display-only:
+-- server always consults its live building registry, not client/NW data.
+function access.CanContextProperty(ply,property,ent)
+    if access.HasContextMenu(ply) then return true end
+    if HVM.Config.QMenu.ContextOwnPropRemove==false
+        or (property~="remover" and property~="remove")
+        or not can_build(ply) or not IsValid(ent) or ent:IsPlayer() then return false end
+    if CLIENT then
+        return ent:GetNW2Entity("HVM.PropOwner")==ply
+            and not ent:GetNW2Bool("HVM.PropRemovalLocked",false)
+    end
+    return HVM.Building and HVM.Building.IsOwnedProp(ply,ent)
+        and not HVM.Building.IsRemovalLocked(ent) or false
+end
+
+-- Denials only: native Sandbox, SAM Jail and damaged prop vetoes still apply.
+hook.Add("CanProperty","HVM.Classes.Properties",function(ply,property,ent)
+    if not access.CanContextProperty(ply,property,ent) then return false end
+end)
+
+-- The entity property editor has a separate native editvariable network
+-- path. Enforce C permission on it too; let base/SAM decide allowed edits.
+hook.Add("CanEditVariable","HVM.ContextMenu.EditVariable",function(_,ply)
+    if not access.HasContextMenu(ply) then return false end
+end)
+
 if CLIENT then
     hook.Add("SpawnMenuOpen", "HVM.Classes.BuildMenu", function()
         if not access.CanOpenMenu(LocalPlayer()) then return false end
@@ -71,10 +98,6 @@ end)
 hook.Add("PhysgunPickup", "HVM.Classes.Physgun", function(ply, ent)
     if access.HasSpawnMenuOverride(ply) then return end
     if not can_build(ply) or ent:GetCreator() ~= ply then return false end
-end)
-
-hook.Add("CanProperty", "HVM.Classes.Properties", function(ply)
-    if not access.HasSpawnMenuOverride(ply) then return false end
 end)
 
 hook.Add("CanPlayerSuicide", "HVM.Access.Suicide", function(ply)
