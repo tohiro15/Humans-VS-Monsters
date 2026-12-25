@@ -35,10 +35,12 @@ local function client(path)
 end
 
 shared("core/sh_constants.lua")
+shared("teams/sh_team_config.lua")
 shared("core/sh_settings.lua")
 GM.Name=HVM.Config.General.Name or GM.Name
 HVM.Version=HVM.Config.General.Version or HVM.Version
 shared("core/sh_util.lua")
+shared("core/sh_assets.lua")
 shared("core/sh_events.lua")
 shared("rounds/sh_round_state.lua")
 server("rounds/sv_round_state.lua")

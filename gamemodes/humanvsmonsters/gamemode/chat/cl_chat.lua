@@ -325,6 +325,27 @@ local function scroll_bottom()
     local bar=log:GetVBar()
     if valid(bar) then bar:SetScroll(bar.CanvasSize or 0) end
 end
+-- Message header geometry is static until its available width or font
+-- revision changes. Open rows and the closed feed share this one calculation
+-- while retaining separate padding/time-label style.
+local function message_header(m,width,opened)
+    local key=opened and "openHeader" or "closedHeader"
+    local revision=ui.TextLayoutRevision or 0
+    local old=m[key]
+    if old and old.width==width and old.revision==revision then return old end
+    local tag=channels[m.channel] or channels.system
+    surface.SetFont(font.ChannelTag)
+    local tagWidth=surface.GetTextSize(tag)+(opened and 12 or 14)
+    local tagX
+    if opened then
+        surface.SetFont(font.OpenTime)
+        tagX=width-surface.GetTextSize(m.time)-tagWidth-16
+    end
+    local nick=ui.FitText(m.nick,font.Name,math.max(10,opened and tagX-24 or width-tagWidth-26))
+    old={width=width,revision=revision,tag=tag,tagWidth=tagWidth,tagX=tagX,nick=nick}
+    m[key]=old
+    return old
+end
 local function create_row(m)
     if not valid(log) or not visible(m) then return end
     local row=vgui.Create("DPanel",log:GetCanvas())
@@ -343,15 +364,11 @@ local function create_row(m)
         local tint=m.monster and (theme.ChatOpenMonsterName or Color(214,172,165))
             or (theme.ChatOpenHumanName or Color(200,218,233))
         if m.channel=="system" then tint=theme.Muted end
-        local tag=channels[m.channel] or channels.system
-        surface.SetFont(font.ChannelTag)
-        local tagWidth=surface.GetTextSize(tag)+12
-        surface.SetFont(font.OpenTime)
-        local timeWidth=surface.GetTextSize(m.time)
-        local tagX=w-timeWidth-tagWidth-16
+        local header=message_header(m,w,true)
+        local tagX,tagWidth=header.tagX,header.tagWidth
         draw.RoundedBox(4,tagX,7,tagWidth,19,opacity(accent,17))
-        draw.SimpleText(tag,font.ChannelTag,tagX+tagWidth/2,16,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-        draw.SimpleText(ui.FitText(m.nick,font.Name,math.max(10,tagX-24)),
+        draw.SimpleText(header.tag,font.ChannelTag,tagX+tagWidth/2,16,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(header.nick,
             font.Name,12,16,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         draw.SimpleText(m.time,font.OpenTime,w-8,16,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
     end
@@ -1346,8 +1363,9 @@ hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
         if m.channel~="admin" or admin then
         local alpha=math.floor(255*math.Clamp(9-age,0,1))
         local function faded(c,opacity) return Color(c.r,c.g,c.b,math.floor(alpha*(opacity or 1))) end
-        if m.hudWidth~=width then
-            m.hudWidth=width
+        local revision=ui.TextLayoutRevision or 0
+        if m.hudWidth~=width or m.hudRevision~=revision then
+            m.hudWidth,m.hudRevision=width,revision
             m.hudWrapped,m.hudHeight=ui.WrapText(m.text,font.Body,width-22)
         end
         local wrapped,height=m.hudWrapped,m.hudHeight+34
@@ -1358,8 +1376,8 @@ hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
             -- shorten only the newest visible preview to complete lines.
             if shown>0 or available<=34 then break end
             local budget=available-34
-            if m.hudBoundedWidth~=width or m.hudBoundedBudget~=budget then
-                m.hudBoundedWidth,m.hudBoundedBudget=width,budget
+            if m.hudBoundedWidth~=width or m.hudBoundedBudget~=budget or m.hudBoundedRevision~=revision then
+                m.hudBoundedWidth,m.hudBoundedBudget,m.hudBoundedRevision=width,budget,revision
                 m.hudBounded=ui.BoundedText(m.text,font.Body,width-22,budget)
                 surface.SetFont(font.Body)
                 local _,lineH=surface.GetTextSize("Аg")
@@ -1372,15 +1390,14 @@ hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
         end
         y=y-height
         local tint=hudChannelColors[m.channel] or theme.Muted
-        local label=channels[m.channel] or channels.system
+        local header=message_header(m,width,false)
+        local label,tagWidth=header.tag,header.tagWidth
         local nickTint=m.channel=="system" and theme.Muted or m.monster and theme.Danger or hudBlue
-        surface.SetFont(font.ChannelTag)
-        local tagWidth=surface.GetTextSize(label)+14
         draw.RoundedBox(7,x,y,width,height,faded(palette.Window,0.88))
         draw.RoundedBox(2,x,y+5,3,height-10,faded(tint,0.88))
         draw.RoundedBox(4,x+7,y+6,tagWidth,19,faded(tint,0.22))
         draw.SimpleText(label,font.ChannelTag,x+7+tagWidth/2,y+15,faded(tint),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-        draw.SimpleText(ui.FitText(m.nick,font.Name,math.max(10,width-tagWidth-26)),
+        draw.SimpleText(header.nick,
             font.Name,x+14+tagWidth,y+15,faded(nickTint),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         draw.DrawText(wrapped,font.Body,x+10,y+28,faded(theme.Text),TEXT_ALIGN_LEFT)
         y=y-5

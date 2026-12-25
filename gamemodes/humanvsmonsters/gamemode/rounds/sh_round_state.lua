@@ -45,7 +45,7 @@ local function copy(state)
 end
 local cachedWire,cachedState
 local function read_state()
-    if not (HVM.Config.Rounds or {}).Enabled then return idle() end
+    if (HVM.Config.Rounds or {}).Enabled~=true then return idle() end
     if SERVER then return round._State or idle() end
     local wire=GetGlobalString(round.StateKey,"")
     if wire~=cachedWire or not cachedState then

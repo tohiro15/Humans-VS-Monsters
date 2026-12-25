@@ -307,13 +307,35 @@ assert(victim.said=='!pm Friend hello')
 reads={true};net.receivers[c.TypingNet](1,builder);assert(builder:GetNW2Bool('HVM.ChatTyping',false))
 advance(HVM.Config.Chat.TypingTimeout+1);timers['HVM.Chat.TypingTimeout']()
 assert(not builder:GetNW2Bool('HVM.ChatTyping',true))
+-- Normalize the accepted native message exactly once and keep UTF-8 bytes.
+local originalParse=c.Parse;local calls=0
+c.Parse=function(...)calls=calls+1;return originalParse(...)end
+advance(1);reads={1,'Привет'..string.char(1)..'мир'};net.receivers[c.SubmitNet](180,builder)
+assert(calls==1 and sent[#sent].values[5]=='Привет мир')
+c.Parse=originalParse
+advance(1);reads={true};net.receivers[c.TypingNet](1,builder)
+assert(builder:GetNW2Bool('HVM.ChatTyping',false))
+-- Simulate a stale flag from the pre-persistent renderer version.
+victim:SetNW2Bool('HVM.ChatTyping',true)
 ''')
 lua.execute("lastChatID=sent[#sent].values[1];oldChatSerial=HVM.Chat.MessageSerial")
 load("chat/sv_chat.lua")
 lua.execute(r"""
+assert(builder:GetNW2Bool('HVM.ChatTyping',false) and not victim:GetNW2Bool('HVM.ChatTyping',false))
+advance(HVM.Config.Chat.TypingTimeout+1);timers['HVM.Chat.TypingTimeout']()
+assert(not builder:GetNW2Bool('HVM.ChatTyping',true))
 advance(1);assert(HVM.Chat.Route(builder,'After refresh','global'))
 assert(HVM.Chat.MessageSerial==oldChatSerial+1 and sent[#sent].values[1]~=lastChatID)
 assert(sent[#sent].values[1]:match(':u1$'))
+-- A replacement shared config affects already-installed hooks immediately.
+local cfg=HVM.Config.Chat;local copy={}
+for k,v in pairs(cfg) do copy[k]=v end
+advance(1);reads={true};net.receivers[HVM.Chat.TypingNet](1,builder)
+assert(builder:GetNW2Bool('HVM.ChatTyping',false))
+copy.Enabled=false;HVM.Config.Chat=copy
+assert(not HVM.Chat.Route(builder,'Suppressed','global'))
+timers['HVM.Chat.TypingTimeout']();assert(not builder:GetNW2Bool('HVM.ChatTyping',true))
+HVM.Config.Chat=cfg
 """)
 print("PASS: local distance, global/announce/admin recipients, trusted sender IDs, unique sequence on refresh, exact SAM grant and aliases, literal nested commands, native reports, mute/rate and typing")
 

@@ -1,4 +1,5 @@
-local cfg,chat=HVM.Config.Chat,HVM.Chat
+local chat=HVM.Chat
+local function config() return HVM.Config.Chat end
 util.AddNetworkString(chat.SubmitNet)
 util.AddNetworkString(chat.MessageNet)
 util.AddNetworkString(chat.TypingNet)
@@ -6,7 +7,10 @@ util.AddNetworkString(chat.TypingNet)
 chat.MessageSerial=chat.MessageSerial or 0
 chat.MessagePrefix=chat.MessagePrefix or tostring(os.time())..":"
 local prefix=chat.MessagePrefix
-local typing={}
+-- Keep live expiry entries across a partial server AutoRefresh. Replacing
+-- the table would strand already-networked true flags without a timeout.
+chat.ActiveTyping=chat.ActiveTyping or {}
+local typing=chat.ActiveTyping
 
 local function position(ply)
     local body=HVM.Monsters.GetBody(ply)
@@ -37,10 +41,8 @@ local function system(ply,text)
     broadcast(ply,nil,"system",text)
 end
 
-function chat.Route(ply,text,channel)
-    if not cfg.Enabled or not IsValid(ply) or not ply:IsPlayer() then return false end
-    text,channel=chat.Parse(text,channel)
-    if not text then return false end
+local function route_parsed(ply,text,channel,cfg)
+    if not cfg.Enabled or not IsValid(ply) or not ply:IsPlayer() or not text then return false end
     if chat.IsMuted(ply) then system(ply,"Текстовый чат ограничен администрацией.") return false end
     if channel=="announce" and not chat.CanAnnounce(ply) then system(ply,"Нет права на объявления.") return false end
     if channel=="admin" and not chat.CanAdmin(ply) then system(ply,"Нет доступа к чату администрации.") return false end
@@ -68,9 +70,16 @@ function chat.Route(ply,text,channel)
     if HVM.AdminActivity and HVM.AdminActivity.RecordInput then HVM.AdminActivity.RecordInput(ply) end
     return true
 end
+function chat.Route(ply,text,channel)
+    local cfg=config()
+    if not cfg.Enabled or not IsValid(ply) or not ply:IsPlayer() then return false end
+    local normalized,normalizedChannel=chat.Parse(text,channel)
+    return route_parsed(ply,normalized,normalizedChannel,cfg)
+end
 
 net.Receive(chat.SubmitNet,function(len,ply)
-    if not cfg.Enabled or not IsValid(ply) or len>math.Clamp(cfg.MaxCharacters or 280,1,1000)*32+64 then return end
+    local cfg=config()
+    if not cfg.Enabled or not IsValid(ply) or not ply:IsPlayer() or len>math.Clamp(cfg.MaxCharacters or 280,1,1000)*32+64 then return end
     local now=CurTime()
     if (ply.HVM_NextChatRequest or 0)>now then return end
     ply.HVM_NextChatRequest=now+0.12
@@ -78,7 +87,7 @@ net.Receive(chat.SubmitNet,function(len,ply)
     local channel=chat.ChannelByID[channelID]
     if not channel then return end
     local text=net.ReadString()
-    local normalized,_,explicit=chat.Parse(text,channel)
+    local normalized,normalizedChannel,explicit=chat.Parse(text,channel)
     local command=normalized and not explicit and chat.SAMCommand(normalized)
     if command then
         -- Preserve the installed SAM PlayerSay handler, permissions, immunity,
@@ -89,13 +98,15 @@ net.Receive(chat.SubmitNet,function(len,ply)
         ply:Say(command)
         return
     end
-    chat.Route(ply,text,channel)
+    -- This exact normalized result is already validated. Do not normalize
+    -- again in the accepted route; all permission/rate checks still apply.
+    route_parsed(ply,normalized,normalizedChannel,cfg)
 end)
 
 hook.Add("PlayerSay","HVM.Chat.RouteLegacy",function(ply,text)
     -- Dedicated server console is not a player. Let the engine deliver its
     -- native say event; clients capture that genuine server chat separately.
-    if not cfg.Enabled or not IsValid(ply) or not ply:IsPlayer() then return end
+    if not config().Enabled or not IsValid(ply) or not ply:IsPlayer() then return end
     local command=chat.SAMCommand(text)
     if command then
         -- Native ! commands and @ reports are already handled by SAM.
@@ -112,11 +123,16 @@ local function stop_typing(ply)
     if IsValid(ply) then ply:SetNW2Bool("HVM.ChatTyping",false) end
 end
 net.Receive(chat.TypingNet,function(len,ply)
-    if not cfg.Enabled or len~=1 or not IsValid(ply) then return end
+    local cfg=config()
+    if len~=1 or not IsValid(ply) or not ply:IsPlayer() then return end
+    if not cfg.Enabled then
+        if typing[ply] or ply:GetNW2Bool("HVM.ChatTyping",false) then stop_typing(ply) end
+        return
+    end
     local now=CurTime()
     local value=net.ReadBool()
     if not value then
-        if typing[ply] then stop_typing(ply) end
+        if typing[ply] or ply:GetNW2Bool("HVM.ChatTyping",false) then stop_typing(ply) end
         return
     end
     if (ply.HVM_NextTyping or 0)>now then return end
@@ -125,11 +141,17 @@ net.Receive(chat.TypingNet,function(len,ply)
     ply:SetNW2Bool("HVM.ChatTyping",true)
 end)
 timer.Create("HVM.Chat.TypingTimeout",1,0,function()
-    local now=CurTime()
+    local now,enabled=CurTime(),config().Enabled
     for ply,untilTime in pairs(typing) do
-        if not IsValid(ply) or untilTime<=now then stop_typing(ply) end
+        if not IsValid(ply) or not enabled or type(untilTime)~="number" or untilTime<=now then stop_typing(ply) end
     end
 end)
+-- Reconcile flags once on installation, including an upgrade from the old
+-- local-only table. Idle players incur no recurring all-player scan.
+for _,ply in ipairs(player.GetAll()) do
+    if not config().Enabled or (not typing[ply] and ply:GetNW2Bool("HVM.ChatTyping",false)) then stop_typing(ply) end
+end
+hook.Add("PlayerInitialSpawn","HVM.Chat.StopTyping",stop_typing)
 hook.Add("PlayerDisconnected","HVM.Chat.StopTyping",stop_typing)
 hook.Add("PlayerDeath","HVM.Chat.StopTyping",stop_typing)
 hook.Add("PlayerSilentDeath","HVM.Chat.StopTyping",stop_typing)

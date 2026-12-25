@@ -278,6 +278,15 @@ body.parent:SetSize(400,60) -- the real Dock layout supplies width
 body.parent:Paint(400,60)
 assert(paintedFonts['ЛОКАЛЬНЫЙ']=='HVM.UI.ChatChannelTag' and createdFonts['HVM.UI.ChatChannelTag'].font=='Russo One')
 assert(paintedFonts['12:00']=='HVM.UI.ChatOpenTime' and createdFonts['HVM.UI.ChatOpenTime'].font=='Roboto')
+-- An unchanged message row does no text-width/fit work on repeat paint;
+-- resizing it invalidates only its header.
+local oldMeasure,oldFit=surface.GetTextSize,HVM.UI.FitText
+local measures=0
+surface.GetTextSize=function(text) measures=measures+1;return oldMeasure(text) end
+HVM.UI.FitText=function(...) measures=measures+1;return oldFit(...) end
+body.parent:Paint(400,60);assert(measures==0)
+body.parent:Paint(402,60);assert(measures==3)
+surface.GetTextSize,HVM.UI.FitText=oldMeasure,oldFit
 body:PerformLayout();assert(body.internalFont=='HVM.UI.ChatOpenBody')
 body:OnMousePressed(MOUSE_RIGHT);assert(latestMenu.optionName=='Скопировать')
 latestMenu.option();assert(clipboard:find('<img src=x>',1,true))
@@ -738,6 +747,14 @@ end
 incoming('anchor-long:u33','Other','global','Long anchor fixture')
 boxes={};hook.Run('HUDPaint')
 assert(#boxes>=1 and boxes[1].y>=22 and boxes[1].y+boxes[1].h<=720)
+local oldMeasure,oldFit=surface.GetTextSize,HVM.UI.FitText
+local measures=0
+surface.GetTextSize=function(text) measures=measures+1;return oldMeasure(text) end
+HVM.UI.FitText=function(...) measures=measures+1;return oldFit(...) end
+hook.Run('HUDPaint');assert(measures==0)
+HVM.UI.TextLayoutRevision=(HVM.UI.TextLayoutRevision or 0)+1
+hook.Run('HUDPaint');assert(measures>0)
+surface.GetTextSize,HVM.UI.FitText=oldMeasure,oldFit
 HVM.UI.WrapText=oldWrap
 -- Exercise old archived master migration and existing-name CreateClientConVar behavior.
 localConVars.hvm_chat_message_sounds:SetString('0')

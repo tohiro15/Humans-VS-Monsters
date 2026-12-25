@@ -47,7 +47,7 @@ return {
         },
     },
     -- HVM: Иллюстрация класса, путь относительно materials/.
-    Art = "hvm/art/builder.png",
+    Art = "hvm/art/builder.jpg",
     -- HVM: Тип реализации тела: player для игроковой модели, drgbase/vjbase для управляемой сущности.
     Backend = "player",
     -- HVM: Разрешение класса на строительство HVM; отдельные права SAM проверяются независимо.

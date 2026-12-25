@@ -27,7 +27,8 @@ HVM=nil
 SAM_TAB_TITLE_FONT='title';SAM_TAB_DESC_FONT='desc'
 TOP=1;FILL=2;RIGHT=3;LEFT=4;BOTTOM=5;MOUSE_LEFT=1
 TEXT_ALIGN_LEFT=0;TEXT_ALIGN_CENTER=1;TEXT_ALIGN_TOP=0;TEXT_ALIGN_RIGHT=2;TEXT_ALIGN_BOTTOM=3
-local ply={HasPermission=function(_,p) return p=='hvm_admin_activity' and allow or p=='setrankid' and rankAllow end,
+permissionCalls=0
+local ply={HasPermission=function(_,p) permissionCalls=permissionCalls+1;return p=='hvm_admin_activity' and allow or p=='setrankid' and rankAllow end,
  CanTargetRank=function(_,rank)return rank~='superadmin' end}
 function LocalPlayer()return ply end
 local prototypes={}
@@ -145,6 +146,7 @@ client.execute(r'''
 assert(not tabcheck())
 HVM={Config={Administration={Activity={Enabled=true}}}}
 assert(tabcheck())
+permissionCalls=0;for i=1,60 do hook.handlers.Think() end;assert(permissionCalls==0)
 root.SetActiveTab=nativeColumn.SetActiveTab
 root.GetActiveTab=nativeColumn.GetActiveTab
 commandsTab={active=true,panel=root:Add('Panel')}
@@ -174,6 +176,8 @@ end
 roster(first)
 assert(#panel.roster.children==2 and panel.rows[1].duty==3661 and panel.rows[2].online==false)
 assert(panel.pageLabel.text=='1/2' and panel.next.enabled and not panel.previous.enabled)
+permissionCalls=0;for i=1,60 do panel:Think() end;assert(permissionCalls==0)
+hook.handlers.Think();assert(permissionCalls==1)
 local line=panel.roster.children[1]
 assert(line.kind=='SAM.PlayerLine' and line.container and line.name.text=='Первый' and line.rank.text=='admin')
 assert(line.name:GetWide()==#line.name.text*4+1) -- rank immediately after actual nick

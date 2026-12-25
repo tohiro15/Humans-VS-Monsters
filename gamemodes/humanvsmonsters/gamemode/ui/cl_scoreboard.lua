@@ -6,7 +6,18 @@ HVM = HVM or {}
 HVM.Scoreboard = HVM.Scoreboard or {}
 
 local scoreboard = HVM.Scoreboard
-scoreboard.Frame = nil
+-- A partial Lua refresh must remove the old tree and its timer before
+-- replacing Lua state, otherwise its VGUI callbacks remain on screen.
+if IsValid(scoreboard.ActionDialog) then scoreboard.ActionDialog:Remove() end
+if IsValid(scoreboard.Frame) then
+    scoreboard.Frame:Remove()
+    if not (HVM.Chat and HVM.Chat.IsOpen) and not (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then
+        gui.EnableScreenClicker(false)
+    end
+end
+timer.Remove("HVM.Scoreboard.Refresh")
+scoreboard.Frame,scoreboard.ActionDialog,scoreboard.Roster,scoreboard.Profile=nil,nil,nil,nil
+scoreboard.Sections,scoreboard.HumansSection,scoreboard.MonstersSection={},nil,nil
 scoreboard.Rows = {}
 scoreboard.Signature = nil
 scoreboard.SelectedPlayer = nil
@@ -74,15 +85,21 @@ local function player_rank(ply)
     local kind=staff and "staff" or (vip and "vip" or (key=="user" and "user" or "custom"))
     return label,kind,raw
 end
-local function rank_badge(x,y,w,h,label,kind)
+local function rank_badge(panel,x,y,w,h,label,kind)
     if w<1 then return end
     local tint=rankColors[kind] or rankColors.user
     ui.AngularPanel(x,y,w,h,opacity(tint,48))
     local crown=kind=="staff" and w>=36 and ui.DrawAdminCrown
     if crown then ui.DrawAdminCrown(x+5,y+(h-14)/2,14,tint) end
     local left=crown and 23 or 6
-    draw.SimpleText(ui.FitText(label,"HVM.Scoreboard.Meta",math.max(1,w-left-5)),
-        "HVM.Scoreboard.Meta",x+left,y+h/2,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+    local revision=ui.TextLayoutRevision or 0
+    local cached=panel.RankLayout
+    if type(cached)~="table" or cached.label~=label or cached.width~=w or cached.left~=left or cached.revision~=revision then
+        cached={label=label,width=w,left=left,revision=revision,
+            text=ui.FitText(label,"HVM.Scoreboard.Meta",math.max(1,w-left-5))}
+        panel.RankLayout=cached
+    end
+    draw.SimpleText(cached.text,"HVM.Scoreboard.Meta",x+left,y+h/2,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
 end
 
 local function icon_button(button, label, icon, tint, filled)
@@ -519,7 +536,7 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     local rank=vgui.Create("DPanel",row)
     rank:SetMouseInputEnabled(false)
     rank.RankText,rank.RankKind=rankText,rankKind
-    rank.Paint=function(_,w,h) rank_badge(0,0,w,h,rankText,rankKind) end
+    rank.Paint=function(self,w,h) rank_badge(self,0,0,w,h,rankText,rankKind) end
     row.RankBadge=rank
     local layout = row.PerformLayout
     row.PerformLayout = function(self,w,h)
@@ -636,14 +653,37 @@ local function update_section(section,players,signatures)
     local signature=table.concat(parts,"\29")
     if section.Signature==signature then return end
     local scroll=section.Scroll
+    local canvas=scroll:GetCanvas()
     local position=get_scroll(scroll)
-    for _,row in ipairs(section.Rows) do if IsValid(row) then row:Remove() end end
-    section.Rows={}
+    -- Reconcile rows by live entity AND connection identity. A changed
+    -- nickname/class/rank can reorder the roster, but unchanged portraits,
+    -- DModelPanels, button closures and hover state stay alive.
+    local previous={}
+    for _,row in ipairs(section.Rows) do
+        if IsValid(row) then previous[row.Player]=row end
+    end
+    local nextRows={}
+    for index,ply in ipairs(players) do
+        local row=previous[ply]
+        previous[ply]=nil
+        local identity=ply:UserID()
+        if not IsValid(row) or row.RosterSignature~=signatures[ply]
+            or row.RosterUserID~=identity or row:GetParent()~=canvas then
+            if IsValid(row) then row:Remove() end
+            row=create_player_row(canvas,ply,section.TeamConfig,index)
+            row.RosterSignature,row.RosterUserID=signatures[ply],identity
+        end
+        if row.RosterIndex~=index then
+            row.RosterIndex=index
+            row.Alternate=index%2==0
+            row:SetZPos(index)
+        end
+        nextRows[index]=row
+    end
+    for _,row in pairs(previous) do if IsValid(row) then row:Remove() end end
+    section.Rows=nextRows
     section.PlayerCount=#players
     section.Signature=signature
-    for index,ply in ipairs(players) do
-        section.Rows[index]=create_player_row(scroll:GetCanvas(),ply,section.TeamConfig,index)
-    end
     restore_scroll(scroll,position)
 end
 
@@ -786,9 +826,9 @@ function scoreboard.BuildProfile(ply)
     local rankPanel=vgui.Create("DPanel",canvas)
     rankPanel:SetPos(16,y);rankPanel:SetSize(profile:GetWide()-32,27)
     rankPanel.RankText,rankPanel.RankKind=rankText,rankKind
-    rankPanel.Paint=function(_,w,h)
-        local caption="РАНГ: "..rankText
-        rank_badge(0,0,w,h,caption,rankKind)
+    local caption="РАНГ: "..rankText
+    rankPanel.Paint=function(self,w,h)
+        rank_badge(self,0,0,w,h,caption,rankKind)
     end
     profile.RankBadge=rankPanel
     y=y+34

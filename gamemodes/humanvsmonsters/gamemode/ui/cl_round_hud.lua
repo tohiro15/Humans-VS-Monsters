@@ -61,7 +61,9 @@ local function snapshot()
         return
     end
     if HVM.Round and HVM.Round.GetState and HVM.Round.GetRemaining then
-        return HVM.Round.GetState(), HVM.Round.GetRemaining(), false
+        local state=HVM.Round.GetState()
+        -- A single immutable snapshot is the source of timer and scores.
+        return state,HVM.Round.GetRemaining(state),false
     end
 end
 

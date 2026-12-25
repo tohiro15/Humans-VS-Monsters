@@ -29,6 +29,8 @@ played={};sound={Play=function(path,_,level,pitch,volume) played[#played+1]={pat
 local vm={};vm.__index=vm
 function Vector(x,y,z) return setmetatable({x=x,y=y,z=z},vm) end
 function vm:DistToSqr(v) return (self.x-v.x)^2+(self.y-v.y)^2+(self.z-v.z)^2 end
+cameraForward=Vector(1,0,0)
+function vm:Forward() return cameraForward end
 Angle=Vector
 function isvector(v) return getmetatable(v)==vm end
 function ScrW() return 1920 end
@@ -45,8 +47,9 @@ surface={CreateFont=noop,PlaySound=noop,SetFont=noop,SetDrawColor=noop,DrawPoly=
  DrawCircle=noop,DrawLine=noop,GetTextSize=function(text) return py_len(text)*16,32 end}
 texts={}
 draw={NoTexture=noop,RoundedBox=noop,RoundedBoxEx=noop,SimpleText=function(text) texts[#texts+1]=text end}
+traceCalls=0
 util={IsValidModel=function(model) return model~='missing.mdl' end,
- TraceLine=function(data) assert(data.mask==MASK_VISIBLE);lastTrace=data;return {Hit=occluded==true} end}
+ TraceLine=function(data) traceCalls=traceCalls+1;assert(data.mask==MASK_VISIBLE);lastTrace=data;return {Hit=occluded==true} end}
 gui={EnableScreenClicker=noop}
 local entityMethods={}
 function entityMethods:GetPos() return self.pos end
@@ -130,7 +133,7 @@ g.HVM.Config.UI.Scoreboard = lua.execute((ROOT / "config/ui/scoreboard.lua").rea
 g.HVM.Config.UI.Sounds = lua.execute((ROOT / "config/ui/sounds.lua").read_text("utf-8-sig"))
 lua.execute((ROOT / "classes/sh_classes.lua").read_text("utf-8-sig"))
 lua.execute("HVM.Classes.Register('medic',human); HVM.Classes.Register('monster',monster); HVM.Classes.IsAvailable=function() return true end")
-for path in ("monsters/sh_providers.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_icons.lua", "ui/cl_player_names.lua"):
+for path in ("monsters/sh_providers.lua", "core/sh_assets.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_icons.lua", "ui/cl_player_names.lua"):
     lua.execute((ROOT / path).read_text("utf-8-sig"))
 lua.execute(r'''
 assert(HVM.UI.PlayerModel(target)=='actual_drg.mdl')
@@ -169,6 +172,23 @@ render(false,false,false)
 assert(#texts==3 and texts[1]=='Medic' and texts[3]=='Медик' and not in3d)
 assert(#icons==0)
 assert(lastTrace.start.z==90 and lastPosition.z==72+HVM.Config.UI.PlayerNames.HeightOffset)
+-- Known-behind camera is discarded before world tracing. As soon as that
+-- anchor is in front, a fresh trace on each frame controls visibility.
+friend.pos=Vector(-200,0,0);traceCalls=0;texts={};render(false,false,false)
+assert(traceCalls==0 and #texts==0)
+cameraForward=Vector(-1,0,0);texts={};render(false,false,false)
+assert(traceCalls==1 and #texts==3)
+occluded=true;texts={};render(false,false,false);assert(traceCalls==2 and #texts==0)
+occluded=false;cameraForward=Vector(1,0,0);friend.pos=Vector(100,0,0)
+-- Static layouts measure only once per live identity/field/config change.
+local originalMeasure=surface.GetTextSize
+local measurements=0
+surface.GetTextSize=function(text) measurements=measurements+1;return originalMeasure(text) end
+friend.name='New medic';texts={};render(false,false,false);assert(measurements>=4 and texts[1]=='New medic')
+measurements=0;render(false,false,false);assert(measurements==0)
+local oldWidth=HVM.Config.UI.PlayerNames.MaxWidth
+HVM.Config.UI.PlayerNames.MaxWidth=oldWidth-2;render(false,false,false);assert(measurements>=4)
+HVM.Config.UI.PlayerNames.MaxWidth=oldWidth;friend.name='Medic';surface.GetTextSize=originalMeasure
 -- Profession survives late client manifest/NW2 delivery, but stale side or class
 -- metadata is not accepted. The crown must reflect the actual SAM admin role.
 local crown,crowns=HVM.UI.DrawAdminCrown,{}
@@ -307,6 +327,44 @@ end
 assert(rowFor(target).ModelIcon.model=='actual_drg.mdl')
 assert(HVM.Scoreboard.TotalPlayers==4 and rowFor(target).RoleIcon and rowFor(target).PingIcon)
 assert(HVM.Scoreboard.TotalAdmins==0 and rowFor(friend).RankBadge.RankText=='Игрок')
+do
+ local rank=rowFor(friend).RankBadge
+ local oldMeasure=surface.GetTextSize
+ local measures=0
+ surface.GetTextSize=function(text)measures=measures+1;return oldMeasure(text)end
+ rank:Paint(66,20);assert(measures>0)
+ measures=0;rank:Paint(66,20);assert(measures==0)
+ rank:Paint(64,20);assert(measures>0)
+ surface.GetTextSize=oldMeasure
+end
+-- Structural stress: one rename in a 132-player roster must not rebuild
+-- the other 129 human rows or the opposite team. Reordering/spawn icons,
+-- alternating stripes, row identity, scroll and selection all survive.
+do
+ local original=players;local roster={}
+ for i,p in ipairs(original) do roster[i]=p end
+ local peers={}
+ for i=1,128 do
+  local p=entity(200+i,'Perf'..string.format('%03d',i),1,'human.mdl',50)
+  p.player=true;p.class=human;roster[#roster+1]=p;peers[i]=p
+ end
+ players=roster;callbacks['HVM.Scoreboard.Refresh']()
+ local before={};for _,row in ipairs(HVM.Scoreboard.Rows) do before[row.Player]=row end
+ local oldSelection=HVM.Scoreboard.SelectedPlayer
+ HVM.Scoreboard.HumansSection.Scroll:GetVBar():SetScroll(25)
+ peers[64].name='AAA-renamed';callbacks['HVM.Scoreboard.Refresh']()
+ local replaced=0
+ for _,row in ipairs(HVM.Scoreboard.Rows) do
+  if before[row.Player]~=row then replaced=replaced+1 end
+  assert(row.Alternate==(row.RosterIndex%2==0))
+ end
+ assert(replaced==1 and rowFor(peers[64])~=before[peers[64]])
+ assert(HVM.Scoreboard.HumansSection.Rows[1].Player==peers[64])
+ assert(HVM.Scoreboard.HumansSection.Scroll:GetVBar():GetScroll()==25 and HVM.Scoreboard.SelectedPlayer==oldSelection)
+ players=original;callbacks['HVM.Scoreboard.Refresh']()
+ assert(rowFor(friend)==before[friend] and rowFor(target)==before[target])
+ assert(HVM.Scoreboard.TotalPlayers==4 and #HVM.Scoreboard.HumansSection.Rows==2)
+end
 -- One bot's visual test mute cannot alias all bots via shared native SteamID.
 -- Old already-muted BOT engine flag is deliberately ignored; it is not reset.
 assert(not rawget(rowFor(viewer),'LocalMuteButton'))
@@ -629,4 +687,21 @@ staff.side=3;callbacks['HVM.Scoreboard.Refresh']()
 assert(#HVM.Scoreboard.Sections==3 and HVM.Scoreboard.TotalAdmins==1)
 HVM.UI.DrawAdminCrown=oldCrown
 ''')
-print("PASS: TAB portraits, independent administrative section, neutral duty crown/cloak, total including unassigned, vector icons, local mute, fonts, small resolution, native SAM actions and permission revocation")
+# An actual re-include while TAB and its independent action dialog exist
+# must remove the old tree/timer rather than orphaning it in VGUI.
+lua.execute(r'''
+oldFrame=HVM.Scoreboard.Frame
+oldDialog=vgui.Create("DFrame")
+HVM.Scoreboard.ActionDialog=oldDialog
+assert(IsValid(oldFrame) and IsValid(oldDialog) and callbacks["HVM.Scoreboard.Refresh"])
+''')
+lua.execute((ROOT / "ui/cl_scoreboard.lua").read_text("utf-8-sig"))
+lua.execute(r'''
+assert(not IsValid(oldFrame) and not IsValid(oldDialog) and not HVM.Scoreboard.Frame)
+assert(not callbacks["HVM.Scoreboard.Refresh"] and #HVM.Scoreboard.Rows==0)
+HVM.Scoreboard.Open()
+assert(IsValid(HVM.Scoreboard.Frame) and HVM.Scoreboard.Frame~=oldFrame)
+assert(callbacks["HVM.Scoreboard.Refresh"])
+HVM.Scoreboard.Close()
+''')
+print("PASS: TAB portraits, 132-player incremental rows, cached rank layouts and AutoRefresh cleanup, independent administration section, neutral duty crown/cloak, total including unassigned, local mute and native SAM permissions")

@@ -200,6 +200,42 @@ class_paths = sorted(p.relative_to(ROOT / "config/classes").as_posix()
                      if re.search(r'^return\s*\{', p.read_text('utf-8-sig'), re.M))
 assert g.manifest.splitlines() == class_paths
 assert all("config/classes/" + path in sent for path in class_paths)
+# Partial module AutoRefresh: do not erase other modules' APIs or class
+# state, and a bad config file must not discard the live working config.
+lua.execute("priorConfig=HVM.Config;priorTeams=HVM.Teams;priorClasses=HVM.Classes;priorFighter=HVM.Classes.Get('fighter');priorExtension=HVM.Classes.Get('mock_player');priorLoadout=HVM.Classes.ValidateLoadout;priorPicker=HVM.Teams.OpenPicker")
+def reload_include(name):
+    name = resolve_lua(name)
+    return lua.execute((ROOT / name).read_text("utf-8-sig"), name=name)
+g.include = lambda path: None if path.endswith("gameplay/rounds.lua") else reload_include(path)
+lua.execute("local ok=pcall(assert(loadstring(...)));assert(not ok and HVM.Config==priorConfig)", (ROOT/"core/sh_settings.lua").read_text("utf-8-sig"))
+# An invalid identity in a valid table also cannot replace working config.
+def duplicate_team_include(path):
+    value=reload_include(path)
+    if path.endswith("gameplay/teams.lua"):
+        value.Duplicate=lua.eval("{ID=1,Key='duplicate',Name='Duplicate',Color=Color(1,2,3)}")
+    return value
+g.include=duplicate_team_include
+lua.execute("local ok=pcall(assert(loadstring(...)));assert(not ok and HVM.Config==priorConfig)", (ROOT/"core/sh_settings.lua").read_text("utf-8-sig"))
+g.include = reload_include
+try:
+    lua.execute("priorTeamDefinition=HVM.Teams.GetConfig(1);HVM.Config.Teams.Duplicate={ID=1,Key='duplicate',Name='Duplicate',Color=Color(1,2,3)};local ok=pcall(assert(loadstring(...)));HVM.Config.Teams.Duplicate=nil;assert(not ok and HVM.Teams.GetConfig(1)==priorTeamDefinition and HVM.Teams.GetConfig(2))", (ROOT/"teams/sh_teams.lua").read_text("utf-8-sig"))
+    lua.execute((ROOT/"teams/sh_teams.lua").read_text("utf-8-sig"))
+    lua.execute((ROOT/"classes/sh_classes.lua").read_text("utf-8-sig"))
+    lua.execute("assert(HVM.Teams==priorTeams and HVM.Teams.OpenPicker==priorPicker and HVM.Classes==priorClasses and HVM.Classes.Get('fighter')==priorFighter and HVM.Classes.ValidateLoadout==priorLoadout)")
+    lua.execute((ROOT/"classes/sh_definitions.lua").read_text("utf-8-sig"))
+    lua.execute("""
+local c=HVM.Classes;local fighter=c.Get('fighter')
+assert(fighter and fighter~=priorFighter and c.Get('mock_player')==priorExtension and c.Get('country_road_creature'))
+local before=c.Get('builder')
+local duplicate={ID='fighter',Team=1,Backend='player'}
+assert(not pcall(c.ReplaceConfigDefinitions,{duplicate,duplicate}))
+assert(not pcall(c.ReplaceConfigDefinitions,{{ID='badorder',Team=1,Backend='player',Order='bad'}}))
+assert(not pcall(c.ReplaceConfigDefinitions,{{ID='badorder',Team=1,Backend='player',Order=0/0}}))
+assert(c.Get('builder')==before and c.Get('fighter')==fighter and c.Get('mock_player')==priorExtension and #c.List(1)==3)
+""")
+finally:
+    g.include = include
+print("PASS: atomic config failure, stable team/class APIs and manifest replacement; duplicate reload preserves live registry")
 lua.execute("""
 local t=HVM.Teams
 local slots=HVM.Config.MonsterSlots
@@ -521,7 +557,25 @@ local function member(id,grants,isAdmin)
  function p:SetArmor(v) self.a=v end
  function p:GetAmmoCount(id) return self.ammo[id] or 0 end
  function p:SetAmmo(v,id) self.ammo[id]=v end
- function p:GetWeapons() return {} end
+ local oldStrip,oldGive=p.StripWeapons,p.Give
+ function p:StripWeapons()
+  if self:Team()==3 then self.dutyStrips=(rawget(self,'dutyStrips') or 0)+1 end
+  return oldStrip(self)
+ end
+ function p:Give(class)
+  if self:Team()==3 then self.dutyGives=(rawget(self,'dutyGives') or 0)+1 end
+  return oldGive(self,class)
+ end
+ function p:GetWeapons()
+  local owned={}
+  for class in pairs(self.given) do
+   local id=class
+   owned[#owned+1]={GetClass=function()return id end,GetOwner=function()return self end,
+    Clip1=function()return -1 end,Clip2=function()return -1 end}
+  end
+  return owned
+ end
+ function p:GetAmmo()return self.ammo end
  function p:sam_get_nwvar(key,default) return self[key] or default end
  function p:sam_uncloak() self.cloaked=false;self.uncloaks=(rawget(self,'uncloaks') or 0)+1 end
  function p:ChatPrint(text) self.lastMessage=text end
@@ -564,6 +618,26 @@ assert(staff:Team()==3 and duty.IsAuthorizedDuty(staff) and staff.model=='models
 assert(staff.god and staff.notSolid and staff.notTarget and not staff.nodraw and staff.cloaked==false)
 assert(staff:GetMoveType()==MOVETYPE_NOCLIP and not staff.HVM_ClassID and not staff.HVM_TeamPickerOpen)
 assert(staff.given.weapon_physgun and staff.given.weapon_fists and staff.given.gmod_tool and not next(staff.ammo))
+-- Immediate + deferred duty spawn gives exactly one three-item kit.
+assert(staff.dutyGives==3 and staff.dutyStrips==1)
+local serial=staff.HVM_SpawnSerial
+assert(duty.ApplySpawn(staff,serial) and staff.dutyGives==3 and staff.dutyStrips==1)
+-- A base/addon injection on the deferred tick still gets removed.
+staff.given.weapon_shotgun=true;staff.ammo[2]=1
+assert(duty.ApplySpawn(staff,serial) and staff.dutyGives==6 and staff.dutyStrips==2)
+assert(not staff.given.weapon_shotgun and not next(staff.ammo))
+-- Recovery cannot leak privileged kit flag on a thrown addon error.
+local give=staff.Give
+staff.given.weapon_shotgun=true
+staff.Give=function()error('fixture addon error')end
+assert(not duty.ApplySpawn(staff,serial) and not staff.HVM_GivingDutyKit)
+staff.Give=give;assert(duty.ApplySpawn(staff,serial))
+-- Nonthrowing native Give failure must not cache an incomplete kit as success.
+staff.given.weapon_fists=nil
+staff.Give=function(self,class) if class=='weapon_fists' then return nil end return give(self,class) end
+assert(not duty.ApplySpawn(staff,serial) and not staff.HVM_GivingDutyKit and staff.god and staff.notSolid)
+assert(not staff.given.weapon_fists)
+staff.Give=give;assert(duty.ApplySpawn(staff,serial) and staff.given.weapon_fists)
 assert(t.GetGameplayPopulation()==pop-1 and duty.CanNoClip(staff))
 assert(not t.OpenPicker(staff))
 staff.HVM_TeamPickerOpen=true;t.Choose(staff,1,'fighter');assert(staff:Team()==3);staff.HVM_TeamPickerOpen=false
@@ -722,6 +796,7 @@ print("PASS: realm loading, classes, server selection, equipment, slot limits, s
 loaded.clear()
 lua.execute("""
 SERVER=false CLIENT=true
+HVM=nil -- real server and client have independent Lua global namespaces
 hooks={} -- client realm has no server hooks or server-only storage settings
 TOP=1 BOTTOM=2 LEFT=3 FILL=4 NODOCK=0 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_CENTER=1
 KEY_M=1 KEY_ESCAPE=2
@@ -823,7 +898,26 @@ end
 """)
 assert all("config/classes/" + path in loaded for path in class_paths)
 assert loaded <= sent, loaded - sent
-print("PASS: server class discovery, repeated client manifest, picker at three resolutions and request format")
+# Client reloading just registry/manifest loaders keeps current definitions
+# and old manifest registration valid without loading the same files twice.
+lua.execute("priorClientClasses=HVM.Classes;priorClientMedic=HVM.Classes.Get('medic');priorManifest=HVM.Classes.LoadedManifest")
+lua.execute((ROOT/"classes/sh_classes.lua").read_text("utf-8-sig"))
+lua.execute((ROOT/"classes/sh_definitions.lua").read_text("utf-8-sig"))
+lua.execute("assert(HVM.Classes==priorClientClasses and HVM.Classes.Get('medic')==priorClientMedic and priorManifest);QueueRead(priorManifest);HVM.Classes.ReadManifest();assert(HVM.Classes.Get('medic')==priorClientMedic)")
+print("PASS: server class discovery, repeated/AutoRefresh-safe client manifest, picker at three resolutions and request format")
+lua.execute("""
+local original=Material;local calls={}
+Material=function(path)
+ calls[#calls+1]=path;return {IsError=function()return false end}
+end
+-- Use an uncached custom portrait to verify aliases and actual renderer paths.
+local custom=HVM.UI.Artwork('custom/fixture')
+assert(custom and HVM.UI.Artwork('hvm/art/custom/fixture.png')==custom)
+assert(#calls==1 and calls[1]=='hvm/art/custom/fixture.png')
+local customJPEG=HVM.UI.Artwork('custom/fixture.jpg')
+assert(customJPEG and customJPEG~=custom and #calls==2 and calls[2]=='hvm/art/custom/fixture.jpg')
+Material=original
+""")
 lua.execute("""
 local u0,v0,u1,v1=HVM.UI.ArtUV(544,374,1024,1536,1)
 assert(v0==0 and v1<1 and u0==0 and u1==1) -- keep the top/heads in a wide crop

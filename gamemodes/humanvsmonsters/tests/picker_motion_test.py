@@ -131,7 +131,7 @@ function find(key,value)
 end
 ''')
 lua.globals().HVM.Config.UI.Fonts = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig")).Fonts
-for path in (ROOT / "ui/cl_theme.lua", ROOT / "ui/cl_components.lua", ROOT / "ui/cl_team_picker.lua"):
+for path in (ROOT / "core/sh_assets.lua", ROOT / "ui/cl_theme.lua", ROOT / "ui/cl_components.lua", ROOT / "ui/cl_team_picker.lua"):
     text = path.read_text("utf-8-sig")
     lua.execute("assert(loadstring(...))", text)
     lua.execute(text)

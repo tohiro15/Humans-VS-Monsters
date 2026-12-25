@@ -1,7 +1,26 @@
 -- Shared, declarative classes. Register definitions after teams and before consumers.
-HVM.Classes = {}
-local classes, ordered = {}, {}
-local dirty = false
+-- Keep the namespace and registry stable across partial Lua reloads.
+-- Other realm modules attach availability/manifest/loadout APIs to it.
+HVM.Classes = HVM.Classes or {}
+local registry=HVM.Classes._Registry
+if not registry then
+    registry={byID={},ordered={},configIDs={},dirty=false}
+    -- Upgrade an already running pre-registry version without erasing its
+    -- available class records. A later manifest/config replacement restores
+    -- the complete configured set (including disabled definitions).
+    if HVM.Classes.List then
+        for _,side in ipairs(HVM.Teams.List()) do
+            for _,definition in ipairs(HVM.Classes.List(side.ID)) do
+                registry.byID[definition.ID]=definition
+                registry.ordered[#registry.ordered+1]=definition
+                registry.configIDs[definition.ID]=true
+            end
+        end
+        registry.dirty=true
+    end
+    HVM.Classes._Registry=registry
+end
+local classes,ordered=registry.byID,registry.ordered
 local hintCache = setmetatable({}, {__mode="k"})
 
 local function byOrder(a, b)
@@ -10,28 +29,61 @@ local function byOrder(a, b)
 end
 
 local function sorted()
-    if dirty then
+    if registry.dirty then
         table.sort(ordered, byOrder)
-        dirty = false
+        registry.dirty = false
     end
     return ordered
 end
 
-function HVM.Classes.Register(id, definition)
+local function validate(id,definition)
     assert(isstring(id) and #id > 0 and #id <= 32 and id:match("^[%w_]+$"), "Invalid class ID")
-    assert(not classes[id], "Duplicate class ID: " .. id)
+    assert(istable(definition),"Class must be a table")
+    local order=definition.Order
+    assert(order==nil or (isnumber(order) and order==order and math.abs(order)<math.huge),"Invalid class order")
     local side=HVM.Teams.GetConfig(definition.Team)
     assert(side and side.IsAdministrative~=true, "Unknown or administrative class team")
     assert(not definition.EntityClass or definition.Backend ~= "player", "NPC class needs an explicit backend")
     assert(not definition.Abilities or #definition.Abilities <= 3, "At most three ability slots are supported")
-    -- Precache before any player spawns: client PrecacheModel is a no-op.
-    if SERVER and isstring(definition.Model) and definition.Model ~= "" then
-        util.PrecacheModel(definition.Model)
-    end
+end
+local function precache(definition)
+    if SERVER and isstring(definition.Model) and definition.Model ~= "" then util.PrecacheModel(definition.Model) end
+end
+function HVM.Classes.Register(id, definition)
+    validate(id,definition)
+    assert(not classes[id], "Duplicate class ID: " .. id)
+    precache(definition)
     definition.ID = id
     classes[id] = definition
     ordered[#ordered + 1] = definition
-    dirty = true
+    registry.dirty = true
+end
+
+-- Config/manifest replacement is transactional: validate all definitions
+-- and conflicts before swapping the lookup tables. Explicitly registered
+-- runtime extensions are retained, and deleted config classes are removed.
+function HVM.Classes.ReplaceConfigDefinitions(definitions)
+    local nextByID,nextOrdered,nextIDs={},{},{}
+    for _,definition in ipairs(ordered) do
+        if not registry.configIDs[definition.ID] then
+            nextByID[definition.ID]=definition
+            nextOrdered[#nextOrdered+1]=definition
+        end
+    end
+    for _,definition in ipairs(definitions) do
+        local id=definition.ID
+        validate(id,definition)
+        assert(not nextByID[id],"Duplicate class ID: "..id)
+        nextByID[id]=definition
+        nextOrdered[#nextOrdered+1]=definition
+        nextIDs[id]=true
+    end
+    table.sort(nextOrdered,byOrder) -- also validate ordering before commit
+    for _,definition in ipairs(definitions) do precache(definition) end
+    classes,ordered=nextByID,nextOrdered
+    registry.byID,registry.ordered,registry.configIDs=classes,ordered,nextIDs
+    registry.dirty=false
+    hintCache=setmetatable({},{__mode="k"})
 end
 
 function HVM.Classes.Get(id)

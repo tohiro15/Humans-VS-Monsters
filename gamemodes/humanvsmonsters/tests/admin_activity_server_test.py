@@ -34,8 +34,10 @@ db.execute("CREATE TABLE hvm_admin_hours (steam_id TEXT NOT NULL,utc_hour INTEGE
 db.execute("INSERT INTO hvm_admin_hours VALUES(?,?,?,?,?)",(sid(5),1727740800+86400,0,0,0))
 db.execute("INSERT INTO hvm_admin_hours VALUES(?,?,?,?,?)",(sid(7),1727740800+86400+3600,3,9,2))
 fail_next=False
+queries=[]
 def query(statement):
     global fail_next
+    queries.append(statement)
     if fail_next and statement.startswith("UPDATE hvm_admin_hours"):
         fail_next=False
         return False
@@ -113,7 +115,7 @@ function make(n,team,rank,bot,uid)
  local p={id=py_sid(n),team=team,rank=rank,bot=bot,uid=uid,valid=true,view=false}
  function p:IsPlayer()return true end
  function p:IsBot()return self.bot end
- function p:SteamID64()return self.id end
+ function p:SteamID64()self.idReads=(self.idReads or 0)+1;return self.id end
  function p:SteamID()return self.bot and 'BOT' or py_classic(self.id)end
  function p:IsAdmin()return sam.ranks.inherits_from(self.rank,'admin')end
  function p:Team()return self.team end
@@ -171,6 +173,14 @@ server.execute(source)
 server.execute(r'''
 local act=HVM.AdminActivity
 assert(act.CanView(a) and not act.CanView(b) and not act.CanView(bot))
+local reads=u.idReads or 0
+input(u);assert((u.idReads or 0)==reads) -- ordinary command avoids ID conversion
+local cfg=HVM.Config.Administration.Activity
+cfg.Enabled=false
+reads=a.idReads or 0;input(a);assert((a.idReads or 0)==reads)
+HVM.Config.Administration.StaffAFKWarningSeconds=60
+input(a);assert((a.idReads or 0)>reads) -- tracking still available for warnings
+HVM.Config.Administration.StaffAFKWarningSeconds=0;cfg.Enabled=true
 now=5;act.SampleAll()
 local h=act.History(a.id,2);assert(h[24].game==2 and h[25].game==3 and h[24].outside==2 and h[25].outside==3 and h[25].outsideKnown)
 local h2=act.History(b.id,2);assert(h2[24].duty==2 and h2[25].duty==3 and h2[25].active==3 and h2[25].outside==0 and h2[25].outsideKnown)
@@ -328,5 +338,42 @@ assert(roster(1,u.id).rows[1].duty==20)
 ''')
 assert db.execute("SELECT COUNT(*) FROM hvm_admin_hours WHERE utc_hour < ?", (86400*20001,)).fetchone()[0]==0
 assert db.execute("SELECT COUNT(*) FROM hvm_admin_staff").fetchone()[0]==0
+# Directory size >2 read batches: non-duty sort fetches only page totals,
+# while actual duty sorting must compare full candidate totals.
+for n in range(1000,1420):
+    db.execute("INSERT INTO sam_players VALUES(?,?,?,?,?)",(classic(n),f"Audit {n}","admin",0,epoch-10))
+    db.execute("INSERT INTO hvm_admin_totals VALUES(?,?)",(sid(n),n))
+queries.clear()
+server.execute("local r=roster(2,'Audit',0,false,2);assert(r.total==420 and #r.rows==25 and r.rows[1].duty==1025)")
+totals=[q for q in queries if q.startswith("SELECT steam_id,duty FROM")]
+assert len(totals)==1 and totals[0].count("'")==50, totals
+queries.clear()
+server.execute("local r=roster(2,'Audit',3,true,1);assert(r.total==420 and r.rows[1].duty==1419)")
+totals=[q for q in queries if q.startswith("SELECT steam_id,duty FROM")]
+assert len(totals)==3, totals
+queries.clear()
+server.execute("""local result;HVM.AdminActivity.IsCurrentStaff(a,py_sid(1377),function(v)result=v end);assert(result==true)""")
+sam_reads=[q for q in queries if q.startswith("SELECT steamid,name,rank")]
+assert len(sam_reads)==1 and "WHERE steamid=" in sam_reads[0] and "LIMIT 1" in sam_reads[0],sam_reads
+# Exercise exact detail-path async leases, not just list leases.
+server.execute(r'''
+local act=HVM.AdminActivity
+local prior=#net.sent;defer=true;now=201
+detailwire(a,100,py_sid(1377),1727740800);assert(#deferred==1)
+a.view=false;table.remove(deferred,1)();assert(#net.sent==prior)
+a.view=true;now=202;detailwire(a,101,u.id,1727740800);assert(#deferred==1)
+u.rank='user' -- target changes while SQL runs, live rank must win
+table.remove(deferred,1)();assert(#net.sent==prior+1 and net.sent[#net.sent].values[4]==false)
+u.rank='operator';now=203;detailwire(a,102,py_sid(1377),1727740800)
+hook.Run('SAM.ChangedSteamIDRank',py_classic(py_sid(1377)),'user')
+table.remove(deferred,1)();assert(#net.sent==prior+1)
+now=208;timeouts();assert(#net.sent==prior+2 and net.sent[#net.sent].values[4]==false)
+defer=false
+''')
+# Non-session viewer maps also cleaned on a missing disconnect event.
+server.execute("""local state=HVM.AdminActivity.State;local lost={}
+state.input[lost]={};state.cooldown[lost]=now;state.requests[lost]={}
+HVM.AdminActivity.SampleAll();assert(not state.input[lost] and not state.cooldown[lost] and not state.requests[lost])""")
 print("PASS: native SAM DB current offline/online staff, real expiry, custom rank, literal search, sorting/pagination, lifetime duty beyond retention, UTC/rollback/reload, V3 month/leap/retention/recorded flags, additive outside migration, extended work/game overlap, async lease and former-staff denial")
+print("PASS: hot input gate, one page totals query (25 of 420), duty-sort full 3 batches, one exact indexed detail query, non-session connection cleanup")
 

@@ -37,14 +37,19 @@ function duty.CanEnter(ply)
 end
 -- Selection of an owned service kit item does not grant tool use; the
 -- existing SAM and HVM damage/StartCommand policies still authorize actions.
-local dutyKit={weapon_fists=true,weapon_physgun=true,gmod_tool=true}
+local dutyKit={"weapon_fists","weapon_physgun","gmod_tool"}
+local dutyKitSet={}
+for _,class in ipairs(dutyKit) do dutyKitSet[class]=true end
+function duty.ServiceWeapons() return {unpack(dutyKit)} end
+function duty.IsServiceWeapon(class) return dutyKitSet[class]==true end
 function duty.CanSelectWeapon(ply,weapon)
     if not duty.IsAdministrative(ply) or duty.IsSuspended(ply) or not duty.CanEnter(ply)
         or not ply:Alive() or not IsValid(weapon) then return false end
     if SERVER and (not duty.IsAuthorizedDuty or not duty.IsAuthorizedDuty(ply) or weapon:GetOwner()~=ply) then return false end
-    if dutyKit[weapon:GetClass()] then return true end
+    local class=weapon:GetClass()
+    if duty.IsServiceWeapon(class) then return true end
     local access=HVM.Access
-    return weapon:GetClass()~="drgbase_possession" and access
+    return class~="drgbase_possession" and access
         and access.HasSpawnMenuOverride(ply) and access.HasSection(ply,"weapons") or false
 end
 function duty.CanNoClip(ply)

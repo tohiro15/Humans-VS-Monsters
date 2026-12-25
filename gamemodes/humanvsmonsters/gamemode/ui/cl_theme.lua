@@ -1,6 +1,9 @@
 -- Shared visual vocabulary for new MVP screens.
 HVM.UI = HVM.UI or {}
 HVM.UI.Theme = HVM.Config.UI.Theme
+-- Cached layouts compare this revision after shared fonts are recreated by
+-- AutoRefresh. No per-frame font recreation or unbounded string cache.
+HVM.UI.TextLayoutRevision=(HVM.UI.TextLayoutRevision or 0)+1
 
 function HVM.UI.Accent(teamID)
     local side = HVM.Teams.GetConfig(teamID)

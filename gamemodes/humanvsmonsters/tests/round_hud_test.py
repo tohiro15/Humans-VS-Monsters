@@ -85,7 +85,7 @@ HVM.Config.Rounds.Enabled=true
 paint_expected(0)
 HVM.Round={
     GetState=function() return {Phase="active", HumanScore=7, MonsterScore=123} end,
-    GetRemaining=function() return 18.4 end
+    GetRemaining=function(state) assert(state and state.HumanScore==7);return 18.4 end
 }
 HVM.Config.Rounds.Preview=true
 paint_expected(6)

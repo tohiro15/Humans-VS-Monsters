@@ -116,6 +116,45 @@ function duty.TeleportBase(ply)
     return false,"Точка базы занята или небезопасна. Телепорт отменён."
 end
 
+-- The base/addon deferred spawn pass may inject weapons/ammo after our
+-- immediate setup. Reconcile only if the service kit actually changed.
+local function has_service_kit(ply,kit)
+    local seen,count={},0
+    for _,weapon in ipairs(ply:GetWeapons()) do
+        if not IsValid(weapon) then return false end
+        local class=weapon:GetClass()
+        if seen[class] or not duty.IsServiceWeapon(class) then return false end
+        seen[class]=true;count=count+1
+    end
+    if count~=#kit then return false end
+    local ammo=ply:GetAmmo()
+    if not istable(ammo) then return false end
+    for _,amount in pairs(ammo) do if tonumber(amount) and tonumber(amount)>0 then return false end end
+    return true
+end
+local function apply_service_kit(ply,serial)
+    local state=ply.HVM_AdminDuty
+    local kit=duty.ServiceWeapons()
+    if serial~=nil and state.kitSerial==serial and has_service_kit(ply,kit) then return true end
+    ply:StripWeapons()
+    ply:RemoveAllAmmo()
+    ply.HVM_GivingDutyKit=true
+    local ok,err=pcall(function()
+        for _,weapon in ipairs(kit) do
+            if not IsValid(ply:Give(weapon)) then HVM.Log.Warn("Missing duty tool: "..weapon) end
+        end
+    end)
+    -- An addon throwing from Give cannot strand the privileged pickup flag.
+    ply.HVM_GivingDutyKit=nil
+    if not ok then HVM.Log.Warn("Duty kit failed: "..tostring(err));return false end
+    if not has_service_kit(ply,kit) then
+        HVM.Log.Warn("Duty kit incomplete; retry or safe return required.")
+        return false
+    end
+    state.kitSerial=serial
+    ply:SelectWeapon("weapon_physgun")
+    return true
+end
 function duty.ApplySpawn(ply,serial)
     if not duty.IsAuthorizedDuty(ply) or (serial and ply.HVM_SpawnSerial~=serial) then return false end
     local model=duty.GetModel()
@@ -124,17 +163,10 @@ function duty.ApplySpawn(ply,serial)
     ply:SetModel(model)
     ply:SetSkin(0)
     if ply.SetupHands then ply:SetupHands() end
-    ply:StripWeapons()
-    ply:RemoveAllAmmo()
     clear_abilities(ply)
-    ply.HVM_GivingDutyKit=true
     -- Native service tools are granted for duty. Their use/spawn still runs
-    -- through the existing SAM/Q/C/tool permissions, never a new grant.
-    for _,weapon in ipairs({"weapon_fists","weapon_physgun","gmod_tool"}) do
-        if not IsValid(ply:Give(weapon)) then HVM.Log.Warn("Missing duty tool: "..weapon) end
-    end
-    ply.HVM_GivingDutyKit=nil
-    ply:SelectWeapon("weapon_physgun")
+    -- through existing SAM/Q/C/tool permissions, never a new grant.
+    local kitReady=apply_service_kit(ply,serial)
     local cloaked=type(ply.sam_get_nwvar)=="function" and ply:sam_get_nwvar("cloaked",false)==true
     -- The entry command does not cloak. If staff explicitly cloaked later,
     -- a separate SAM command/state may still hide their own duty model.
@@ -149,6 +181,7 @@ function duty.ApplySpawn(ply,serial)
     if duty.IsFrozen(ply) then ply:Lock()
     else ply:SetMoveType(duty.CanNoClip(ply) and MOVETYPE_NOCLIP or MOVETYPE_WALK) end
     ply:SetNW2Bool("HVM.AdminBaseConfigured",duty.HasConfiguredBase())
+    if not kitReady then return false end -- noncombatant until the deferred retry
     if cfg().SpawnAtBase==true and ply.HVM_AdminDuty.baseSerial~=serial then
         ply.HVM_AdminDuty.baseSerial=serial
         duty.TeleportBase(ply) -- validated; an unconfigured pad does not relocate

@@ -27,7 +27,8 @@ function chat.Parse(text,channel)
     if not isstring(text) then return end
     local max=math.Clamp(tonumber(HVM.Config.Chat.MaxCharacters) or 280,1,1000)
     if #text>max*4 or not utf8.len(text) then return end
-    text=string.Trim(text:gsub("[%c]"," "))
+    -- Explicit ASCII control bytes preserve valid Cyrillic/Unicode in every locale.
+    text=string.Trim(text:gsub("[%z\1-\31\127]"," "))
     if text=="" then return end
     local prefix,rest=text:match("^(%S+)%s+(.+)$")
     local explicit=chat.ChannelAlias(prefix)

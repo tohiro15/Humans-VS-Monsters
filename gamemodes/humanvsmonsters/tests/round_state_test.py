@@ -57,6 +57,9 @@ client.execute(r'''
 local r=HVM.Round;local s=r.GetState()
 assert(s.Phase=='active' and s.Round==1 and s.HumanScore==2 and s.MonsterScore==3)
 assert(r.GetRemaining(s)==300 and not r.SetScores and not r.Begin and not r.SetPhase)
+HVM.Config.Rounds.Enabled='false'
+assert(r.GetState().Phase=='idle' and r.GetRemaining()==0)
+HVM.Config.Rounds.Enabled=true
 s.HumanScore=123;assert(r.GetState().HumanScore==2)
 wire='broken';assert(r.GetState().Phase=='idle' and r.GetRemaining()==0)
 ''')

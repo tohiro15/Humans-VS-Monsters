@@ -168,6 +168,7 @@ surface.CreateFont("HVM.AdminSpectate.Name",{font="PT Sans",size=17,weight=700,a
 surface.CreateFont("HVM.AdminSpectate.Meta",{font="PT Sans",size=14,weight=600,antialias=true,extended=true})
 local white=Color(243,246,250)
 local background=Color(14,18,24,188)
+local staffColor=Color(255,209,94)
 local function projection(v)
     local p=v:ToScreen()
     if not p or not p.visible or type(p.x)~="number" or type(p.y)~="number"
@@ -178,9 +179,9 @@ local function fit(text,font,max)
     if HVM.UI and HVM.UI.FitText then return HVM.UI.FitText(text,font,max) end
     return text
 end
-local function label(row,p)
-    local col=accent(row.team)
-    local maxWidth=math.max(80,math.min(280,ScrW()-30))
+local function label_layout(row,maxWidth)
+    local existing=row.layout
+    if existing and existing.maxWidth==maxWidth then return existing end
     local role=row.side
     if row.role~="" and row.role~=row.side then role=role.." / "..row.role end
     local name=fit(row.name,"HVM.AdminSpectate.Name",maxWidth)
@@ -197,16 +198,26 @@ local function label(row,p)
     local kw,kh=surface.GetTextSize(rank)
     local w=math.max(nw,rw,sw,tw,kw)+14
     local h=nh+rh+sh+th+kh+10
+    local layout={maxWidth=maxWidth,name=name,role=role,rank=rank,stats=stats,steam=steam,
+        w=w,h=h,nh=nh,rh=rh,kh=kh,th=th}
+    row.layout=layout
+    return layout
+end
+local function label(row,p)
+    local col=accent(row.team)
+    local layout=label_layout(row,math.max(80,math.min(280,ScrW()-30)))
+    local w,h=layout.w,layout.h
+    local nh,rh,kh,th=layout.nh,layout.rh,layout.kh,layout.th
     local x=math.max(5,math.min(ScrW()-w-5,p.x-w/2))
     local y=math.max(5,math.min(ScrH()-h-5,p.y-h-9))
     draw.RoundedBox(4,x,y,w,h,background)
     surface.SetDrawColor(col)
     surface.DrawRect(x,y+3,2,h-6)
-    draw.SimpleText(name,"HVM.AdminSpectate.Name",x+w/2,y+4,white,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
-    draw.SimpleText(role,"HVM.AdminSpectate.Meta",x+w/2,y+4+nh,col,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
-    draw.SimpleText(rank,"HVM.AdminSpectate.Meta",x+w/2,y+4+nh+rh,row.staff and Color(255,209,94) or white,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
-    draw.SimpleText(stats,"HVM.AdminSpectate.Meta",x+w/2,y+4+nh+rh+kh,white,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
-    draw.SimpleText(steam,"HVM.AdminSpectate.Meta",x+w/2,y+4+nh+rh+kh+th,white,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
+    draw.SimpleText(layout.name,"HVM.AdminSpectate.Name",x+w/2,y+4,white,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
+    draw.SimpleText(layout.role,"HVM.AdminSpectate.Meta",x+w/2,y+4+nh,col,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
+    draw.SimpleText(layout.rank,"HVM.AdminSpectate.Meta",x+w/2,y+4+nh+rh,row.staff and staffColor or white,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
+    draw.SimpleText(layout.stats,"HVM.AdminSpectate.Meta",x+w/2,y+4+nh+rh+kh,white,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
+    draw.SimpleText(layout.steam,"HVM.AdminSpectate.Meta",x+w/2,y+4+nh+rh+kh+th,white,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
     surface.SetDrawColor(col)
     surface.DrawOutlinedRect(p.x-3,p.y-3,6,6,1)
 end

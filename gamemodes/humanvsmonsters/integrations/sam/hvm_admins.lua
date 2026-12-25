@@ -832,17 +832,23 @@ sam.menu.add_tab(ICON,function(column_sheet)
     local roster=list:Add("SAM.ScrollPanel");roster:Dock(FILL);roster:SetVBarPadding(6)
     panel.roster=roster
     function panel:Think()
-        if not active(self) then return end
         local now=RealTime()
-        if self.expected and now>self.expected.deadline then
+        local expired=self.expected and now>self.expected.deadline
+        local refresh=self:IsVisible() and self.refreshAt and now>=self.refreshAt
+            and not self.queued and not self.expected and not IsValid(self.contextMenu) and not IsValid(self.rankDialog)
+        local ready=self.queued and not self.expected and now>=next_request
+        -- Global permission hook purges a live tab each frame. No duplicate
+        -- permission lookup for a panel with no request/timeout/refresh work.
+        if not expired and not refresh and not ready then return end
+        if not active(self) then return end
+        if expired then
             if self.expected.mode==0 then self.notice:SetText("Ответ не получен. Нажмите «Обновить».")
             elseif self.expected.id==self.selected and self.expected.month==self.month then
                 reset_history(self,"История не получена. Нажмите «Обновить».")
             end
             self.expected=nil
         end
-        if self:IsVisible() and self.refreshAt and now>=self.refreshAt
-            and not self.queued and not self.expected and not IsValid(self.contextMenu) and not IsValid(self.rankDialog) then
+        if refresh then
             self.refreshAt=now+30;request_list(self,false)
         end
         if self.expected or not self.queued or now<next_request then return end
@@ -865,17 +871,19 @@ sam.menu.add_tab(ICON,function(column_sheet)
         if previous_on_remove then previous_on_remove(self) end
     end
     if IsValid(active_panel) then purge(active_panel) end
-    active_panel=panel;style_sheet(column_sheet);request_list(panel,false)
+    active_panel=panel;last_allowed=permitted()==true
+    style_sheet(column_sheet);request_list(panel,false)
     return panel
 end,permitted,2.5)
 
 hook.Add("Think","HVM.AdminActivity.Permission",function()
     style_sidebar()
+    -- With no instantiated report, there are no private data to purge.
+    -- The SAM tab predicate still checks permission when the menu requests it.
+    if not IsValid(active_panel) then last_allowed=false;return end
     local allowed=permitted()==true
-    if IsValid(active_panel) then
-        if not allowed and last_allowed then purge(active_panel) end
-        if allowed and not last_allowed then request_list(active_panel,false) end
-    end
+    if not allowed and last_allowed then purge(active_panel) end
+    if allowed and not last_allowed then request_list(active_panel,false) end
     last_allowed=allowed
 end)
 local function refresh_rank()

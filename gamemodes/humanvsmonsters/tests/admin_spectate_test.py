@@ -169,7 +169,8 @@ client.execute("SERVER=false CLIENT=true")
 client.execute(common)
 client.execute(r'''
 function LocalPlayer()return viewer end
-function ScrW()return 1920 end
+screenW=1920
+function ScrW()return screenW end
 function ScrH()return 1080 end
 TEXT_ALIGN_TOP=0;TEXT_ALIGN_CENTER=1
 gui={IsGameUIVisible=function()return false end}
@@ -177,8 +178,8 @@ haloCalls={}
 halo={Add=function(entities,col,bx,by,passes,additive,ignoreZ)
  assert(ignoreZ==true and passes==1);haloCalls[#haloCalls+1]=entities
 end}
-labels={};lineCount=0;lastHumanLine=nil;markers={}
-surface={CreateFont=function()end,SetFont=function()end,GetTextSize=function(s)return #s*6,14 end,
+labels={};lineCount=0;lastHumanLine=nil;markers={};sizeReads=0
+surface={CreateFont=function()end,SetFont=function()end,GetTextSize=function(s)sizeReads=sizeReads+1;return #s*6,14 end,
  SetDrawColor=function()end,DrawRect=function()end,DrawOutlinedRect=function(x,y,w,h)if w==6 and h==6 then markers[#markers+1]=x+3 end end,
  DrawLine=function(x,y,bx,by)lineCount=lineCount+1;if x>=140 and x<=160 or x>=600 and x<=610 then lastHumanLine={x=x,y=y,bx=bx,by=by} end end}
 draw={RoundedBox=function()end,SimpleText=function(s)labels[#labels+1]=s end,SimpleTextOutlined=function()end}
@@ -217,6 +218,10 @@ assert(found[3] and found[100] and not found[4] and not found[7] and not found[6
 hook.Run('HUDPaint')
 assert(has('human') and has('npc')and has('far projected')and not has('cloaked')and not has('stale reused index'))
 assert(lineCount==3 and has('vip') and has('HP 75  |  Броня 25'))
+assert(sizeReads==15) -- 3 visible labels, 5 measurements each
+hook.Run('HUDPaint');assert(sizeReads==15) -- repeated frame reuses snapshot layout
+screenW=250;hook.Run('HUDPaint');assert(sizeReads>15) -- max width change invalidates visible cache
+screenW=1920;hook.Run('HUDPaint')
 assert(lastHumanLine.bx==310 and lastHumanLine.by==320)
 now=.1;packet(true,150,0,160);hook.Run('HUDPaint');assert(lastHumanLine.bx==310)
 now=.225;hook.Run('HUDPaint');assert(lastHumanLine.bx>220 and lastHumanLine.bx<300 and lastHumanLine.by>390)

@@ -158,7 +158,7 @@ local function class_available(class)
     return not class.Locked
 end
 local function art_key(side, class)
-    if class and class.Art then return class.Art:gsub("^hvm/art/", ""):gsub("%.png$", "") end
+    if class and class.Art then return class.Art end -- canonicalized by HVM.Assets
     if class and (class.ID == "builder" or class.ID == "fighter" or class.ID == "medic") then return class.ID end
     return side.ID == HVM.Constants.Team.MONSTERS and "faction_monsters" or "faction_humans"
 end

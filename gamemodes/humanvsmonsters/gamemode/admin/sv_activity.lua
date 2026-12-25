@@ -48,14 +48,23 @@ local function register_permission()
     end
 end
 local function staff(ply)
-    if not sam or not player_id(ply) then return false end
-    if type(ply.IsAdmin) == "function" and ply:IsAdmin() == true then return true end
+    if not sam or not IsValid(ply) or not ply:IsPlayer() or ply:IsBot() then return false end
+    -- Reject ordinary ranks before converting SteamID64 in per-command hooks.
+    local authorized=type(ply.IsAdmin)=="function" and ply:IsAdmin()==true
     -- Custom SAM groups may be explicitly granted duty without inheriting
     -- admin. Other bypass permissions alone never make someone staff.
-    local duty = HVM.AdminDuty
-    if duty and duty.HasPermission then return duty.HasPermission(ply, "admin_mode") == true end
-    return sam.permissions and sam.permissions.exists and sam.permissions.exists("admin_mode")
-        and type(ply.HasPermission) == "function" and ply:HasPermission("admin_mode") == true or false
+    if not authorized then
+        local duty=HVM.AdminDuty
+        if duty and duty.HasPermission then authorized=duty.HasPermission(ply,"admin_mode")==true
+        else
+            authorized=sam.permissions and sam.permissions.exists and sam.permissions.exists("admin_mode")
+                and type(ply.HasPermission)=="function" and ply:HasPermission("admin_mode")==true
+        end
+    end
+    return authorized and player_id(ply)~=nil or false
+end
+local function tracking_input()
+    return enabled() or (tonumber((HVM.Config.Administration or {}).StaffAFKWarningSeconds) or 0)>0
 end
 function activity.CanView(ply)
     return enabled() and player_id(ply) ~= nil and sam and sam.permissions
@@ -288,9 +297,10 @@ function activity.SamplePlayer(ply)
     if not IsValid(ply) then return end
     local mono, wall = clock()
     local id = player_id(ply)
-    if not enabled() or not id or not staff(ply) then
+    local isStaff=id~=nil and staff(ply)
+    if not enabled() or not isStaff then
         stop(ply, mono, wall)
-        if not id or not staff(ply) then state.input[ply] = nil end
+        if not isStaff or not tracking_input() then state.input[ply] = nil end
         return
     end
     local input = input_state(ply, mono)
@@ -321,8 +331,14 @@ function activity.SampleAll()
         if not current[ply] then
             -- Missing disconnect hook: do not infer a disconnection timestamp.
             state.sessions[ply] = nil
-            state.input[ply], state.cooldown[ply] = nil, nil
-            if state.requests then state.requests[ply]=nil end
+        end
+    end
+    -- A viewer may have no active staff session (custom report permission,
+    -- disabled collection or a demoted rank). Prune each connection-keyed
+    -- map independently if a disconnect callback was missed.
+    for _, map in ipairs({state.input,state.cooldown,state.requests or {}}) do
+        for ply in pairs(map) do
+            if not current[ply] then map[ply]=nil end
         end
     end
 end
@@ -336,7 +352,7 @@ local function mark_input(ply, mono, input)
     if session then session.input = mono end
 end
 function activity.RecordInput(ply)
-    if not staff(ply) then return end
+    if not tracking_input() or not staff(ply) then return end
     local mono = SysTime()
     mark_input(ply, mono, input_state(ply, mono))
 end
@@ -344,7 +360,7 @@ hook.Add("SAM.RanCommand", "HVM.AdminActivity.CommandInput", function(ply)
     activity.RecordInput(ply)
 end)
 hook.Add("StartCommand", "HVM.AdminActivity.Input", function(ply, cmd)
-    if not staff(ply) then return end
+    if not tracking_input() or not staff(ply) then return end
     local mono = SysTime()
     local input = input_state(ply, mono)
     local ang = cmd:GetViewAngles()
@@ -421,14 +437,14 @@ local function folded(value)
         end):gsub("\208\129", "\209\145"))
 end
 
-local function merge_current(stored)
+local function merge_current(stored,onlyID)
     local now = os.time()
     local rows, by_id = {}, {}
     if type(stored) ~= "table" or #stored > MAX_ROSTER then return nil end
     for _, entry in ipairs(stored) do
         local id = steamid64(entry.steamid)
         local expiry = rank_expiry(entry.expiry_date)
-        if id and rank_is_staff(entry.rank) and not expired(expiry,now) then
+        if id and (not onlyID or id==onlyID) and rank_is_staff(entry.rank) and not expired(expiry,now) then
             local row = {id=id,steamid=entry.steamid,name=clean_text(entry.name,128),
                 rank=clean_text(entry.rank,64),expiry=expiry,seen=uint32(entry.last_join),
                 online=false,mode="none",idle=0}
@@ -441,7 +457,7 @@ local function merge_current(stored)
     local _, wall = clock()
     for _, ply in ipairs(player.GetAll()) do
         local id = player_id(ply)
-        if id then
+        if id and (not onlyID or id==onlyID) then
             local previous = by_id[id]
             -- Live rank changes/revokes win over the database result, including
             -- asynchronous write/read races during promotion or demotion.
@@ -557,9 +573,13 @@ local function paginate(rows, online, options)
     for _, row in ipairs(rows) do
         if matches(row,options.field,needle) then filtered[#filtered+1]=row end
     end
-    if not attach_duty(filtered) then return nil end
+    -- Only duty sort depends on historical totals for all candidates.
+    -- Other sorts need totals for the returned page, not an entire directory.
+    local dutySort=options.sort==3
+    if dutySort and not attach_duty(filtered) then return nil end
+    for _,row in ipairs(filtered) do row.sortKey=sort_key(row) end
     table.sort(filtered,function(a,b)
-        local x,y=sort_key(a),sort_key(b)
+        local x,y=a.sortKey,b.sortKey
         if x==y then return a.id<b.id end
         if options.desc then return x>y end
         return x<y
@@ -571,6 +591,7 @@ local function paginate(rows, online, options)
     for i=(page-1)*page_size+1,math.min(page*page_size,total) do
         result[#result+1]=filtered[i]
     end
+    if not dutySort and not attach_duty(result) then return nil end
     local _,wall=clock()
     return {rows=result,total=total,page=page,pageSize=page_size,online=online,
         days=query_days(),today=math.floor(wall/DAY)*DAY}
@@ -598,14 +619,25 @@ function activity.IsCurrentStaff(ply,id,callback,guard)
         return activity.CanView(ply) and (not guard or guard())
     end
     if not allowed() or not valid_id(id) then return end
-    query_current_staff(allowed,function(rows)
+    local SQL=sam and sam.SQL
+    if not SQL or type(SQL.Query)~="function" or type(SQL.Escape)~="function"
+        or not SQL.IsConnected or not SQL.IsConnected() then callback(nil);return end
+    local classic=util.SteamIDFrom64(id)
+    if steamid64(classic)~=id then callback(false);return end
+    -- Native SAM keys by classic SteamID. This detail query only needs the
+    -- requested identity, never the entire offline roster. Recheck live role
+    -- and expiry after SQL just as for the directory; live demotion wins.
+    local statement="SELECT steamid,name,rank,expiry_date,last_join FROM sam_players WHERE steamid="
+        ..SQL.Escape(classic).." AND (expiry_date IS NULL OR expiry_date=0 OR expiry_date>"
+        ..math.floor(os.time())..") LIMIT 1"
+    local function done(stored)
         if not allowed() then return end
+        local rows=merge_current(stored,id)
         if not rows then callback(nil);return end
-        for _, row in ipairs(rows) do
-            if row.id==id then callback(true);return end
-        end
-        callback(false)
-    end)
+        callback(#rows>0)
+    end
+    local ok=pcall(SQL.Query,statement,done,false)
+    if not ok and allowed() then callback(nil) end
 end
 
 local function read_history(id, first, last)

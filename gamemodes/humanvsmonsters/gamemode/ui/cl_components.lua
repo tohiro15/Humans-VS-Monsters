@@ -3,12 +3,13 @@ local ui, theme = HVM.UI, HVM.UI.Theme
 local artCache = {}
 
 function ui.Artwork(key)
-    key = key:gsub("^hvm/art/", ""):gsub("%.png$", "")
-    if artCache[key] == nil then
-        local material = Material("hvm/art/"..key..".png", "smooth")
-        artCache[key] = not material:IsError() and material or false
+    local path=HVM.Assets and HVM.Assets.PortraitPath(key)
+    if not path then return end -- optional art; partial reload keeps model fallback
+    if artCache[path]==nil then
+        local material=Material(path,"smooth")
+        artCache[path]=not material:IsError() and material or false
     end
-    return artCache[key] or nil
+    return artCache[path] or nil
 end
 
 function ui.DrawArtwork(key,x,y,w,h,brightness)
@@ -456,7 +457,10 @@ function ui.ModelIcon(parent,model,size,zoom,class,portraitSource)
     return icon
 end
 
-function ui.DrawNameplate(name, className, accent, config, opacity, typing, speaking, admin)
+-- Static layout is separate from the per-frame opacity/voice drawing.
+-- Callers can keep it for the same live target/name/class/rank and config.
+ui.NameplateLayoutGeneration=(ui.NameplateLayoutGeneration or 0)+1
+function ui.PrepareNameplate(name,className,config,admin)
     local nameFont,classFont="HVM.PlayerNames.Name","HVM.PlayerNames.Class"
     local paddingX,paddingY=config.PaddingX,config.PaddingY
     local maxWidth=math.max(40,config.MaxWidth)
@@ -472,7 +476,17 @@ function ui.DrawNameplate(name, className, accent, config, opacity, typing, spea
     local gap=className~="" and config.LineGap or 0
     if className=="" then ch=0 end
     local nameWidth=nw+adornment
-    local w,h=math.max(nameWidth,cw)+paddingX*2,math.max(nh,crown)+ch+gap+paddingY*2
+    return {name=name,className=className,crown=crown,adornment=adornment,nh=nh,ch=ch,gap=gap,
+        nameWidth=nameWidth,w=math.max(nameWidth,cw)+paddingX*2,h=math.max(nh,crown)+ch+gap+paddingY*2}
+end
+
+function ui.DrawNameplate(name, className, accent, config, opacity, typing, speaking, admin, prepared)
+    local nameFont,classFont="HVM.PlayerNames.Name","HVM.PlayerNames.Class"
+    local paddingX,paddingY=config.PaddingX,config.PaddingY
+    local layout=prepared or ui.PrepareNameplate(name,className,config,admin)
+    name,className=layout.name,layout.className
+    local crown,adornment,nh,ch,gap=layout.crown,layout.adornment,layout.nh,layout.ch,layout.gap
+    local nameWidth,w,h=layout.nameWidth,layout.w,layout.h
     local count=(typing and 1 or 0)+(speaking and 1 or 0)
     if count>0 then
         local size=math.Clamp(config.CommunicationSize or 48,16,128)

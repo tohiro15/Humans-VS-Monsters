@@ -46,7 +46,7 @@ return {
         },
     },
     -- HVM: Иллюстрация класса, путь относительно materials/.
-    Art = "hvm/art/medic.png",
+    Art = "hvm/art/medic.jpg",
     -- HVM: Тип реализации тела: player для игроковой модели, drgbase/vjbase для управляемой сущности.
     Backend = "player",
     -- HVM: Ключ стороны, должен совпадать с Key в teams.lua и папкой класса.
