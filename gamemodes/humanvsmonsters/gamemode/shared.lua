@@ -12,7 +12,7 @@ GM.Author = "HumanVsMonsters Team"
 GM.TeamBased = false -- We will use our own team picker; never show Sandbox's picker.
 
 function GM:GetGameDescription()
-    return "Люди VS Монстры"
+    return self.Name or "Люди VS Монстры"
 end
 
 if CLIENT then HVM.Client = HVM.Client or {} end
@@ -36,6 +36,8 @@ end
 
 shared("core/sh_constants.lua")
 shared("core/sh_settings.lua")
+GM.Name=HVM.Config.General.Name or GM.Name
+HVM.Version=HVM.Config.General.Version or HVM.Version
 shared("core/sh_util.lua")
 shared("core/sh_events.lua")
 
@@ -46,6 +48,7 @@ shared("classes/sh_loadout.lua")
 client("classes/cl_model_lookup.lua")
 shared("monsters/sh_drg.lua")
 shared("monsters/sh_providers.lua")
+shared("players/sh_movement.lua")
 shared("access/sh_access.lua")
 shared("classes/sh_permissions.lua")
 shared("chat/sh_chat.lua")
@@ -68,6 +71,7 @@ server("monsters/sv_admin_movement.lua")
 server("monsters/sv_admin_sam.lua")
 server("players/sv_lifecycle.lua")
 server("players/sv_help.lua")
+server("players/sv_fear.lua")
 server("players/sv_admin_state.lua")
 server("chat/sv_chat.lua")
 server("core/sv_resources.lua")
@@ -83,6 +87,7 @@ client("ui/cl_scoreboard.lua")
 client("ui/cl_killfeed.lua")
 client("ui/cl_crosshair.lua")
 client("ui/cl_player_names.lua")
+client("ui/cl_fear.lua")
 client("ui/cl_bar_motion.lua")
 client("ui/cl_status_hud.lua")
 client("ui/cl_combat_hud.lua")

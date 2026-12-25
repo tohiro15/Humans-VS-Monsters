@@ -99,7 +99,7 @@ function HVM.Spawns.GetCameraAnchor()
     return Vector(0, 0, 160)
 end
 
-function HVM.Spawns.GetTeamPickerCamera()
+local function build_camera()
     local mapConfig = get_map_config()
     local camera = istable(mapConfig) and mapConfig.TeamPickerCamera or nil
 
@@ -119,18 +119,11 @@ function HVM.Spawns.GetTeamPickerCamera()
     }
 end
 
-function GM:SetupPlayerVisibility(ply, viewEntity)
-    local baseSetupPlayerVisibility = self.BaseClass.SetupPlayerVisibility
-    if isfunction(baseSetupPlayerVisibility) then
-        baseSetupPlayerVisibility(self, ply, viewEntity)
-    end
-
-    if not IsValid(ply) or ply.HVM_TeamPickerOpen ~= true then return end
-
-    local camera = HVM.Spawns.GetTeamPickerCamera()
+local function build_origins(camera)
+    local origins={}
     if camera.Custom then
-        AddOriginToPVS(camera.Position)
-        AddOriginToPVS(camera.LookAt)
+        origins[1]=camera.Position
+        origins[2]=camera.LookAt
         if camera.Orbit then
             local offset = camera.Position - camera.LookAt
             for i = 0, 7 do
@@ -140,14 +133,14 @@ function GM:SetupPlayerVisibility(ply, viewEntity)
                     offset.x * math.sin(angle) + offset.y * math.cos(angle),
                     offset.z
                 )
-                AddOriginToPVS(camera.LookAt + rotated)
+                origins[#origins+1]=camera.LookAt+rotated
             end
         end
-        return
+        return origins
     end
 
     local anchor = camera.Anchor
-    AddOriginToPVS(anchor)
+    origins[1]=anchor
 
     local cameraConfig = HVM.Config.UI.TeamPicker.Camera or {}
     local radius = tonumber(cameraConfig.Radius) or 420
@@ -155,10 +148,51 @@ function GM:SetupPlayerVisibility(ply, viewEntity)
 
     for i = 0, 7 do
         local angle = math.pi * 2 * (i / 8)
-        AddOriginToPVS(anchor + Vector(
+        origins[#origins+1]=anchor+Vector(
             math.cos(angle) * radius,
             math.sin(angle) * radius,
             height
-        ))
+        )
     end
+    return origins
+end
+
+-- Map spawn anchors and orbit points do not change per player/network update.
+-- Invalidate after map entity creation/cleanup or configuration reload.
+local cached
+local function get_camera_cache()
+    local map=get_map_key()
+    local config=HVM.Config
+    local cameraConfig=config.UI.TeamPicker.Camera or {}
+    local spawnMap=get_spawn_map_config()
+    local mapConfig=get_map_config()
+    local custom=istable(mapConfig) and istable(mapConfig.TeamPickerCamera) and mapConfig.TeamPickerCamera
+    local position,lookAt=custom and custom.Position,custom and custom.LookAt
+    local anchor=istable(spawnMap) and spawnMap.CameraAnchor
+    if not cached or cached.map~=map or cached.config~=config or cached.radius~=cameraConfig.Radius
+        or cached.height~=cameraConfig.Height or cached.custom~=custom or cached.position~=position
+        or cached.lookAt~=lookAt or cached.orbit~=(custom and custom.Orbit)
+        or cached.fov~=(custom and custom.FOV) or cached.anchor~=anchor then
+        local camera=build_camera()
+        cached={map=map,config=config,radius=cameraConfig.Radius,height=cameraConfig.Height,
+            custom=custom,position=position,lookAt=lookAt,orbit=custom and custom.Orbit,
+            fov=custom and custom.FOV,anchor=anchor,camera=camera,origins=build_origins(camera)}
+    end
+    return cached
+end
+local function invalidate_camera() cached=nil end
+hook.Add("InitPostEntity","HVM.Spawns.PickerCamera",invalidate_camera)
+hook.Add("PostCleanupMap","HVM.Spawns.PickerCamera",invalidate_camera)
+
+function HVM.Spawns.GetTeamPickerCamera()
+    return get_camera_cache().camera
+end
+
+function GM:SetupPlayerVisibility(ply, viewEntity)
+    local baseSetupPlayerVisibility = self.BaseClass.SetupPlayerVisibility
+    if isfunction(baseSetupPlayerVisibility) then
+        baseSetupPlayerVisibility(self, ply, viewEntity)
+    end
+    if not IsValid(ply) or ply.HVM_TeamPickerOpen ~= true then return end
+    for _,origin in ipairs(get_camera_cache().origins) do AddOriginToPVS(origin) end
 end

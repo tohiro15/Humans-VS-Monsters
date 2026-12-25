@@ -2,8 +2,10 @@ local cfg,chat=HVM.Config.Chat,HVM.Chat
 util.AddNetworkString(chat.SubmitNet)
 util.AddNetworkString(chat.MessageNet)
 util.AddNetworkString(chat.TypingNet)
-local serial=0
-local prefix=tostring(os.time())..":"
+-- Keep unique accepted-message IDs across partial Lua AutoRefresh.
+chat.MessageSerial=chat.MessageSerial or 0
+chat.MessagePrefix=chat.MessagePrefix or tostring(os.time())..":"
+local prefix=chat.MessagePrefix
 local typing={}
 
 local function position(ply)
@@ -13,9 +15,13 @@ end
 
 local function broadcast(recipients,ply,channel,text)
     if istable(recipients) and #recipients==0 then return end
-    serial=serial+1
+    chat.MessageSerial=chat.MessageSerial+1
     net.Start(chat.MessageNet)
-    net.WriteString(prefix..serial)
+    -- Append the engine connection UserID, not a nick or SteamID. It lets
+    -- clients distinguish their own accepted echo without another broadcast
+    -- or a wire-format change; old clients still treat the ID as opaque.
+    local sender=IsValid(ply) and ply:IsPlayer() and (":u"..ply:UserID()) or ":s"
+    net.WriteString(prefix..chat.MessageSerial..sender)
     net.WriteString(IsValid(ply) and ply:Nick() or "Сервер")
     net.WriteUInt(IsValid(ply) and ply:Team() or 0,16)
     net.WriteString(channel)
@@ -32,7 +38,7 @@ local function system(ply,text)
 end
 
 function chat.Route(ply,text,channel)
-    if not cfg.Enabled or not IsValid(ply) then return false end
+    if not cfg.Enabled or not IsValid(ply) or not ply:IsPlayer() then return false end
     text,channel=chat.Parse(text,channel)
     if not text then return false end
     if chat.IsMuted(ply) then system(ply,"Текстовый чат ограничен администрацией.") return false end
@@ -84,7 +90,9 @@ net.Receive(chat.SubmitNet,function(len,ply)
 end)
 
 hook.Add("PlayerSay","HVM.Chat.RouteLegacy",function(ply,text)
-    if not cfg.Enabled then return end
+    -- Dedicated server console is not a player. Let the engine deliver its
+    -- native say event; clients capture that genuine server chat separately.
+    if not cfg.Enabled or not IsValid(ply) or not ply:IsPlayer() then return end
     local command=chat.SAMCommand(text)
     if command then
         -- Native ! commands and @ reports are already handled by SAM.

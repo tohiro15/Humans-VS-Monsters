@@ -73,13 +73,29 @@ function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
         for _,p in ipairs(points) do vertices[#vertices+1]={x=x+p[1]*size,y=y+p[2]*size} end
         surface.DrawPoly(vertices)
     end
-    if kind=="players" or kind=="human" then
-        if kind=="players" then
-            rect(.08,.27,.25,.23);rect(.03,.54,.32,.28)
-            rect(.67,.27,.25,.23);rect(.65,.54,.32,.28)
+    local function disc(cx,cy,r)
+        local points={}
+        for i=0,15 do
+            local angle=i*math.pi/8
+            points[#points+1]={cx+math.cos(angle)*r,cy+math.sin(angle)*r}
         end
-        draw.RoundedBox(size*.12,x+size*.35,y+size*.08,size*.3,size*.3,tint)
-        draw.RoundedBox(size*.12,x+size*.24,y+size*.43,size*.52,size*.46,tint)
+        polygon(points)
+    end
+    local function thin_outline(a,b,w,h)
+        surface.DrawOutlinedRect(snap(x+a*size),snap(y+b*size),snap(w*size),snap(h*size),1)
+    end
+    if kind=="players" then
+        -- Two readable profiles: large round heads, curved shoulders and
+        -- negative space. No strokes or layered detail at this tiny size.
+        for _,cx in ipairs({.265,.735}) do
+            disc(cx,.28,.15)
+            polygon({{cx-.205,.85},{cx-.205,.66},{cx-.174,.565},
+                {cx-.105,.51},{cx+.105,.51},{cx+.174,.565},
+                {cx+.205,.66},{cx+.205,.85}})
+        end
+    elseif kind=="human" then
+        disc(.5,.25,.155)
+        polygon({{.34,.46},{.66,.46},{.74,.61},{.74,.9},{.26,.9},{.26,.61}})
     elseif kind=="monster" then
         HVM.UI.DrawClaw(x,y,size,tint)
     elseif kind=="role" or kind=="staff" then
@@ -87,24 +103,40 @@ function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
         surface.SetDrawColor(Color(28,40,55))
         rect(.45,.28,.1,.36);rect(.32,.41,.36,.1)
     elseif kind=="id" then
-        outline(.07,.18,.86,.64)
-        rect(.17,.3,.2,.2);rect(.14,.55,.26,.12)
-        rect(.49,.36,.32,.08);rect(.49,.57,.24,.08)
+        thin_outline(.06,.17,.88,.66)
+        disc(.26,.39,.09)
+        polygon({{.17,.52},{.35,.52},{.40,.69},{.12,.69}})
+        rect(.53,.36,.27,.075);rect(.53,.57,.2,.075)
     elseif kind=="copy" then
-        outline(.12,.12,.58,.64);outline(.32,.27,.56,.64)
+        -- Rear paper is only shown where it isn't covered by the front paper.
+        rect(.12,.12,.53,.055);rect(.12,.12,.055,.55);rect(.12,.64,.12,.055)
+        thin_outline(.32,.32,.56,.56)
     elseif kind=="ping" then
         for i=0,3 do rect(.08+i*.23,.84-(i+1)*.18,.16,(i+1)*.18) end
     elseif kind=="goto" or kind=="bring" then
-        outline(.12,.19,.3,.62);outline(.58,.19,.3,.62)
+        -- One legible arrow and a separated destination bar.
         if kind=="goto" then
-            rect(.26,.46,.42,.09);polygon({{.59,.32},{.82,.5},{.59,.68}})
+            rect(.09,.45,.45,.10)
+            polygon({{.50,.27},{.76,.50},{.50,.73}})
+            rect(.86,.25,.07,.50)
         else
-            rect(.32,.46,.42,.09);polygon({{.41,.32},{.18,.5},{.41,.68}})
+            rect(.46,.45,.45,.10)
+            -- Clockwise winding is required by surface.DrawPoly.
+            polygon({{.50,.27},{.50,.73},{.24,.50}})
+            rect(.07,.25,.07,.50)
         end
     elseif kind=="freeze" or kind=="unfreeze" then
         if kind=="freeze" then
-            line(.5,.08,.5,.92);line(.12,.28,.88,.72);line(.12,.72,.88,.28)
-            line(.36,.2,.5,.34);line(.64,.2,.5,.34);line(.36,.8,.5,.66);line(.64,.8,.5,.66)
+            -- Six equal snowflake rays, each with a matching pair of twigs.
+            for i=0,5 do
+                local angle=-math.pi/2+i*math.pi/3
+                local dx,dy=math.cos(angle),math.sin(angle)
+                line(.5,.5,.5+dx*.44,.5+dy*.44)
+                local sx,sy=.5+dx*.25,.5+dy*.25
+                for _,turn in ipairs({-math.pi/4,math.pi/4}) do
+                    line(sx,sy,sx+math.cos(angle+turn)*.16,sy+math.sin(angle+turn)*.16)
+                end
+            end
         else
             circle(.5,.5,.23)
             for i=0,7 do
@@ -116,7 +148,7 @@ function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
         outline(.08,.12,.52,.76);rect(.35,.46,.45,.09)
         polygon({{.69,.31},{.94,.5},{.69,.69}})
     elseif kind=="ban" then
-        circle(.5,.5,.4);line(.23,.23,.77,.77);line(.27,.23,.8,.76)
+        circle(.5,.5,.4);line(.23,.23,.77,.77)
     elseif kind=="mute" or kind=="unmute" then
         polygon({{.08,.38},{.28,.38},{.52,.17},{.52,.83},{.28,.62},{.08,.62}})
         if kind=="mute" then line(.63,.35,.92,.66);line(.92,.35,.63,.66)
@@ -208,4 +240,132 @@ function HVM.UI.DrawAbilityIcon(id, x, y, size, tint)
         surface.DrawRect(x + size * 0.4, y + size * 0.1, size * 0.2, size * 0.8)
         surface.DrawRect(x + size * 0.1, y + size * 0.4, size * 0.8, size * 0.2)
     else HVM.UI.DrawClaw(x, y, size, tint) end
+end
+
+-- Dedicated live-combat ability glyphs. Single-color, open silhouettes with
+-- distinct meanings at 28–42 px. Picker/weapon fallback glyphs stay intact.
+function HVM.UI.DrawCombatAbilityIcon(id,x,y,size,tint)
+    id=tostring(id or ""):lower()
+    draw.NoTexture()
+    surface.SetDrawColor(tint)
+    local function poly(points)
+        local vertices={}
+        for _,p in ipairs(points) do vertices[#vertices+1]={x=x+p[1]*size,y=y+p[2]*size} end
+        surface.DrawPoly(vertices)
+    end
+    local function box(a,b,w,h) surface.DrawRect(x+a*size,y+b*size,w*size,h*size) end
+    local function outline(a,b,w,h) surface.DrawOutlinedRect(x+a*size,y+b*size,w*size,h*size,math.max(1,size*.055)) end
+    local function stroke(a,b,c,d,width)
+        local dx,dy=c-a,d-b
+        local length=math.sqrt(dx*dx+dy*dy)
+        if length<0.001 then return end
+        local half=(width or .07)/2
+        local nx,ny=-dy/length*half,dx/length*half
+        poly({{a-nx,b-ny},{c-nx,d-ny},{c+nx,d+ny},{a+nx,b+ny}})
+    end
+    local function disc(a,b,r)
+        local points={}
+        for i=0,15 do local angle=i*math.pi/8;points[#points+1]={a+math.cos(angle)*r,b+math.sin(angle)*r} end
+        poly(points)
+    end
+    local function arc(cx,cy,r,from,to,width)
+        local steps=math.max(4,math.ceil(math.abs(to-from)/15))
+        for i=0,steps-1 do
+            local a,b=math.rad(from+(to-from)*i/steps),math.rad(from+(to-from)*(i+1)/steps)
+            stroke(cx+math.cos(a)*r,cy+math.sin(a)*r,cx+math.cos(b)*r,cy+math.sin(b)*r,width)
+        end
+    end
+    local function plus(cx,cy,r,w)
+        box(cx-w/2,cy-r,w,2*r)
+        box(cx-r,cy-w/2,2*r,w)
+    end
+    if id=="build" then
+        -- Hammer: head and angled handle.
+        stroke(.47,.35,.76,.88,.15)
+        poly({{.10,.18},{.61,.18},{.72,.27},{.72,.42},{.10,.42}})
+        box(.11,.12,.19,.34)
+    elseif id=="repair" then
+        -- Open-ended wrench; empty jaw is visually separate from handle.
+        stroke(.54,.44,.18,.81,.16)
+        arc(.65,.31,.22,-10,250,.13)
+    elseif id=="fortify" then
+        -- Shield and centre reinforcement seam.
+        stroke(.12,.15,.88,.15,.075);stroke(.88,.15,.82,.58,.075)
+        stroke(.82,.58,.50,.90,.075);stroke(.50,.90,.18,.58,.075);stroke(.18,.58,.12,.15,.075)
+        stroke(.50,.25,.50,.70,.09);stroke(.31,.44,.69,.44,.09)
+    elseif id=="shoot" then
+        -- Compact side silhouette with a clean grip and front sight.
+        box(.10,.24,.77,.17);box(.73,.18,.08,.08)
+        box(.14,.41,.42,.09)
+        poly({{.23,.46},{.47,.46},{.38,.83},{.16,.83}})
+        stroke(.53,.50,.59,.63,.055);stroke(.59,.63,.43,.63,.055)
+    elseif id=="reload" then
+        -- Magazine and circular movement cue.
+        poly({{.18,.19},{.48,.19},{.43,.77},{.14,.77}})
+        box(.13,.78,.32,.075)
+        arc(.57,.48,.30,-120,100,.07)
+        poly({{.48,.76},{.66,.78},{.55,.93}})
+    elseif id=="focus" then
+        arc(.5,.5,.28,0,360,.065);disc(.5,.5,.075)
+        stroke(.5,.08,.5,.25,.07);stroke(.5,.75,.5,.92,.07)
+        stroke(.08,.5,.25,.5,.07);stroke(.75,.5,.92,.5,.07)
+    elseif id=="heal_other" then
+        outline(.13,.27,.74,.57);outline(.35,.15,.30,.15)
+        plus(.5,.55,.18,.10)
+    elseif id=="heal_self" then
+        -- Bandage with an outlined pad and two short seam marks.
+        stroke(.15,.64,.64,.15,.075);stroke(.64,.15,.85,.36,.075)
+        stroke(.85,.36,.36,.85,.075);stroke(.36,.85,.15,.64,.075)
+        stroke(.32,.54,.46,.68,.055);stroke(.54,.32,.68,.46,.055)
+        disc(.5,.5,.06)
+    elseif id=="heal_group" then
+        for _,cx in ipairs({.25,.75}) do
+            disc(cx,.25,.13)
+            poly({{cx-.19,.76},{cx-.19,.52},{cx-.10,.43},{cx+.10,.43},{cx+.19,.52},{cx+.19,.76}})
+        end
+        plus(.5,.81,.13,.075)
+    elseif id=="strike" or id=="heavy" or id=="punch" or id=="punch_left" or id=="punch_right" then
+        -- Fist: visible knuckles, palm/thumb and short wrist.
+        for i=0,3 do
+            local bx=.20+i*.15
+            poly({{bx,.34},{bx,.20},{bx+.035,.15},{bx+.12,.15},{bx+.14,.20},{bx+.14,.34}})
+        end
+        poly({{.18,.35},{.78,.35},{.78,.58},{.66,.72},{.35,.72},{.21,.60},{.10,.48}})
+        box(.36,.73,.30,.15)
+    elseif id=="grab" then
+        -- Open palm with separate spread fingers, unlike the closed fist.
+        for i,h in ipairs({.22,.11,.08,.18}) do
+            local bx=.24+(i-1)*.15
+            box(bx,h,.105,.48-h)
+        end
+        box(.22,.46,.57,.30)
+        stroke(.22,.59,.10,.41,.115)
+        box(.36,.73,.31,.14)
+    elseif id=="jump" then
+        box(.44,.34,.12,.46)
+        poly({{.23,.37},{.50,.08},{.77,.37}})
+        box(.17,.85,.66,.07);box(.29,.72,.10,.06);box(.61,.72,.10,.06)
+    elseif id=="interaction" then
+        outline(.18,.12,.60,.78)
+        stroke(.30,.23,.30,.77,.055);disc(.65,.50,.055)
+    elseif id=="laugh" or id=="soundwave" or id=="echolocation" then
+        poly({{.08,.38},{.28,.38},{.50,.18},{.50,.82},{.28,.62},{.08,.62}})
+        arc(.52,.5,.22,-46,46,.065);arc(.52,.5,.37,-48,48,.065)
+    elseif id=="swap-mode" then
+        box(.18,.26,.56,.09);poly({{.66,.13},{.88,.305},{.66,.48}})
+        box(.26,.64,.56,.09);poly({{.34,.51},{.34,.86},{.12,.685}})
+    elseif id=="deactivate" then
+        arc(.5,.5,.34,-55,235,.10)
+        stroke(.50,.08,.50,.48,.11)
+    elseif id=="stomp" then
+        box(.31,.10,.30,.45)
+        poly({{.25,.53},{.61,.53},{.80,.58},{.89,.72},{.89,.79},{.25,.79}})
+        box(.20,.84,.72,.07)
+        stroke(.10,.75,.03,.64,.06);stroke(.90,.77,.97,.66,.06)
+    elseif id=="locked" then
+        arc(.5,.34,.21,180,360,.08)
+        outline(.19,.34,.62,.50);disc(.5,.54,.065);box(.47,.58,.06,.12)
+    else
+        HVM.UI.DrawAbilityIcon(id,x,y,size,tint)
+    end
 end

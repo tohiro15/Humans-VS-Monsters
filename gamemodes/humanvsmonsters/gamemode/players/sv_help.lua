@@ -40,7 +40,9 @@ function GM:ShowHelp(ply)
         return self.BaseClass.ShowHelp(self,ply)
     end
     if (ply.HVM_NextHelp or 0)>CurTime() then return end
-    ply.HVM_NextHelp = CurTime()+0.5
+    -- A short server-side anti-spam gate must be shorter than the client
+    -- slide (0.32 s by default), so F1 can reverse it in flight.
+    ply.HVM_NextHelp = CurTime()+0.1
     net.Start("HVM.Onboarding.Help")
     net.Send(ply)
 end

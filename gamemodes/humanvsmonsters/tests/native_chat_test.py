@@ -13,6 +13,7 @@ lua.execute(r'''
 CLIENT=true SERVER=false
 function noop() end
 function isstring(x) return type(x)=='string' end
+function isnumber(x) return type(x)=='number' end
 function isfunction(x) return type(x)=='function' end
 function IsValid(x) return type(x)=='table' and not x.invalid end
 function math.Clamp(x,a,b) return math.max(a,math.min(b,x)) end
@@ -38,7 +39,7 @@ function HVM.UI.Button(parent,text,callback)
  local b=vgui.Create('DButton',parent);b.label=text;b.DoClick=callback;return b
 end
 ply={IsPlayer=function() return true end,IsAdmin=function() return false end,HasPermission=function(_,name) return name=='pm' or allowed[name] end,
- Ping=function(self) return self.latency or 40 end}
+ Ping=function(self) return self.latency or 40 end,UserID=function() return 17 end}
 allowed={}
 function LocalPlayer() return ply end
 sam={permissions={exists=function() return true end},command={get_commands=function()
@@ -50,7 +51,8 @@ sam={permissions={exists=function() return true end},command={get_commands=funct
 played={}
 function EyePos() return {} end
 sound={Play=function(path,_,level,pitch,volume) played[#played+1]={path=path,level=level,pitch=pitch,volume=volume} end}
-surface={PlaySound=noop,SetFont=noop,GetTextSize=function(text) return py_len(text)*7,16 end,SetDrawColor=noop,DrawRect=noop}
+createdFonts={}
+surface={CreateFont=function(id,data) createdFonts[id]=data end,PlaySound=noop,SetFont=noop,GetTextSize=function(text) return py_len(text)*7,16 end,SetDrawColor=noop,DrawRect=noop}
 painted,boxes,paintedFonts={},{},{}
 draw={RoundedBox=function(_,x,y,w,h,c) boxes[#boxes+1]={x=x,y=y,w=w,h=h,color=c} end,
  SimpleText=function(s,font) painted[#painted+1]=s;paintedFonts[s]=font end,SimpleTextOutlined=noop,
@@ -94,6 +96,8 @@ function methods:SetPaintBackground(v) self.paintBackground=v end
 function methods:SetTabbingDisabled(v) self.tabbingDisabled=v end
 function methods:IsVisible() return self.visible end
 function methods:SetTooltip(v) self.tooltip=v end
+function methods:SetFont(v) self.font=v end
+function methods:SetFontInternal(v) self.internalFont=v end
 function methods:IsHovered() return false end
 function methods:SetDraggable(v) self.draggable=v end
 function methods:SetScreenLock(v) self.screenlock=v end
@@ -157,20 +161,29 @@ assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true)
 local f=HVM.Chat.Frame
 local e=find('DTextEntry',f)
 assert(HVM.Chat.IsOpen and IsValid(f) and e==focus and e.tabbingDisabled)
+assert(e.font=='HVM.UI.ChatOpenBody' and createdFonts['HVM.UI.ChatOpenBody'].font=='Roboto')
+boxes={};e:Paint(e.w,e.h)
+assert(boxes[1].color.b>boxes[1].color.g and boxes[1].color.g>boxes[1].color.r and boxes[1].color.a==235)
+local focused=focus;focus=nil;boxes={};e:Paint(e.w,e.h)
+assert(boxes[1].color.b>boxes[1].color.g and boxes[1].color.a==185)
+focus=focused
 assert(f.draggable and f.screenlock and rawget(f,'Think')==nil and not find('DHTML'))
 local x=f.x;f.Dragging=true;f:Think();f.Dragging=nil;assert(f.x==x+10)
 e:SetText('Привет')
+local beforeSend=#played
 e:OnKeyCodeTyped(KEY_ENTER)
 local sentMessage=sent[#sent-1]
 assert(sentMessage.name==HVM.Chat.SubmitNet and sentMessage.values[1]==0 and sentMessage.values[2]=='Привет')
+assert(#played==beforeSend) -- submission is not an authoritative acceptance
 assert(not HVM.Chat.IsOpen and not IsValid(f) and focus==nil and sent[#sent].values[1]==false)
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true)
 f=HVM.Chat.Frame;e=find('DTextEntry',f)
 assert(e:GetText()=='' and focus==e)
 -- Empty Enter closes only the UI and emits typing=false, not a chat message.
 local n=#sent
+local beforeEmpty=#played
 e:OnKeyCodeTyped(KEY_ENTER)
-assert(not HVM.Chat.IsOpen and not IsValid(f) and #sent==n+1)
+assert(not HVM.Chat.IsOpen and not IsValid(f) and #sent==n+1 and #played==beforeEmpty)
 assert(sent[#sent].name==HVM.Chat.TypingNet and sent[#sent].values[1]==false)
 hook.Run('PlayerBindPress',ply,'messagemode',true)
 f=HVM.Chat.Frame;e=find('DTextEntry',f)
@@ -187,8 +200,12 @@ e:SetText('!p');assert(e:OnKeyCodeTyped(KEY_TAB)==true and e:GetText()=='!pm ' a
 e:SetText('/p');assert(e:OnKeyCodeTyped(KEY_TAB)==true and e:GetText()=='/pm ' and focus==e)
 e:SetText('!b');e:OnKeyCodeTyped(KEY_TAB);assert(e:GetText()=='!b') -- unavailable admin command
 allowed.ban=true;allowed.hvm_chat_announce=true;timers['HVM.Chat.OpenTick']()
-local announce=find('DButton',f,'Объявление')
-assert(announce.visible and announce.y==f.h-25)
+assert(not find('DButton',f,'Объявление')) -- only the announcement tab and command remain
+local announceTab
+for _,p in ipairs(f.children) do if rawget(p,'HVMChatChannel')=='announce' then announceTab=p end end
+assert(announceTab and announceTab.visible)
+announceTab:Paint(announceTab.w,announceTab.h)
+assert(paintedFonts['Объявления']=='HVM.UI.ChatChannelTab' and createdFonts['HVM.UI.ChatChannelTab'].font=='Russo One')
 assert(e:OnKeyCodeTyped(KEY_TAB)==true and e:GetText()=='!ban ' and focus==e)
 local hint
 for _,p in ipairs(panels) do
@@ -208,21 +225,39 @@ queue={'1','Player',1,'local','<img src=x>','12:00'}
 net.receivers[HVM.Chat.MessageNet]()
 local body=find('RichText')
 assert(body and body.body=='<img src=x>')
+body.parent:SetSize(400,60) -- the real Dock layout supplies width
+body.parent:Paint(400,60)
+assert(paintedFonts['ЛОКАЛЬНЫЙ']=='HVM.UI.ChatChannelTag' and createdFonts['HVM.UI.ChatChannelTag'].font=='Russo One')
+assert(paintedFonts['12:00']=='HVM.UI.ChatOpenTime' and createdFonts['HVM.UI.ChatOpenTime'].font=='Roboto')
+body:PerformLayout();assert(body.internalFont=='HVM.UI.ChatOpenBody')
 body:OnMousePressed(MOUSE_RIGHT);assert(latestMenu.optionName=='Скопировать')
 latestMenu.option();assert(clipboard:find('<img src=x>',1,true))
 e:SetText('')
 e:OnKeyCodeTyped(KEY_ESCAPE)
 assert(not HVM.Chat.IsOpen and not HVM.Chat.Frame and not IsValid(f) and focus==nil)
 queue={'2','Other',2,'global','Глобальное сообщение','12:01'};net.receivers[HVM.Chat.MessageNet]()
+local beforeAnnounce=#played;now=now+1
 queue={'3','Admin',1,'announce','Объявление','12:02'};net.receivers[HVM.Chat.MessageNet]()
+assert(#played==beforeAnnounce+1 and played[#played].path=='hvm/ui/announcement_chime.wav')
+queue={'3','Admin',1,'announce','Объявление','12:02'};net.receivers[HVM.Chat.MessageNet]()
+assert(#played==beforeAnnounce+1) -- duplicate id never repeats sound, closed-chat recipient
+queue={'4','OtherAdmin',1,'announce','Второе объявление','12:02'};net.receivers[HVM.Chat.MessageNet]()
+queue={'4','OtherAdmin',1,'announce','Второе объявление','12:02'};net.receivers[HVM.Chat.MessageNet]()
+assert(#played==beforeAnnounce+1) -- simultaneous accepted alert waits instead of being lost
+now=now+0.46;hook.Run('Think')
+assert(#played==beforeAnnounce+2 and played[#played].path=='hvm/ui/announcement_chime.wav')
+now=now+0.46;hook.Run('Think');assert(#played==beforeAnnounce+2)
 painted,boxes={},{};hook.Run('HUDPaint')
 local labels={}
 for _,s in ipairs(painted) do labels[s]=true end
 assert(labels['ЛОКАЛЬНЫЙ'] and labels['ГЛОБАЛЬНЫЙ'] and labels['ОБЪЯВЛЕНИЕ'])
+assert(paintedFonts['ЛОКАЛЬНЫЙ']=='HVM.UI.ChatChannelTag') -- channel badge uses the same face in both chat views
 assert(labels['<img src=x>'] and labels['Глобальное сообщение'] and #boxes>=6)
 assert(paintedFonts['Player']=='HVM.UI.ChatName' and paintedFonts['Other']=='HVM.UI.ChatName')
+assert(createdFonts['HVM.UI.ChatName'].font=='Russo One' and createdFonts['HVM.UI.ChatBody'].font=='Roboto')
+assert(createdFonts['HVM.UI.ChatName'].font~=createdFonts['HVM.UI.ChatOpenBody'].font)
 assert(boxes[1].color.a>100 and boxes[1].w>100)
-now=9;painted,boxes={},{};hook.Run('HUDPaint');assert(#boxes==0)
+now=11;painted,boxes={},{};hook.Run('HUDPaint');assert(#boxes==0)
 assert(sent[#sent].name==HVM.Chat.TypingNet and sent[#sent].values[1]==false)
 assert(hook.Run('StartChat',true)==true and nativeClose==1)
 f=HVM.Chat.Frame;e=find('DTextEntry',f)
@@ -257,6 +292,12 @@ for _,case in ipairs({{40,3},{95,2},{200,1}}) do
  for _,box in ipairs(boxes) do if box.x>=f.w-60 and box.x<=f.w-46 and box.w==4 and box.color.a==255 then active=active+1 end end
  assert(active==case[2])
 end
+local qualityFn=HVM.UI.PingQuality;HVM.UI.PingQuality=nil
+boxes={};ply.latency=100;f:Paint(f.w,f.h)
+local active=0
+for _,box in ipairs(boxes) do if box.x>=f.w-60 and box.x<=f.w-46 and box.w==4 and box.color.a==255 then active=active+1 end end
+assert(active==2) -- chat refreshed before shared UI
+HVM.UI.PingQuality=qualityFn
 -- Explicit announcements from their own tab, no silent fallback to local.
 allowed.hvm_chat_announce=false;timers['HVM.Chat.OpenTick']()
 tab('announce'):DoClick()
@@ -267,8 +308,11 @@ queue={'public-notice','Staff',1,'announce','Public notice','12:03'};net.receive
 assert(find('RichText').body=='Public notice')
 allowed.hvm_chat_announce=true;timers['HVM.Chat.OpenTick']()
 assert(e.placeholder:find('всему серверу',1,true))
-e:SetText('Direct announcement');e:OnEnter()
+now=now+1;e:SetText('Direct announcement');local beforeSubmit=#played;e:OnEnter()
 assert(not HVM.Chat.IsOpen and sent[#sent-1].values[1]==3 and sent[#sent-1].values[2]=='Direct announcement')
+assert(#played==beforeSubmit) -- no local send bubble/click before verified server echo
+queue={'own-notice','Player',1,'announce','Direct announcement','12:04'};net.receivers[HVM.Chat.MessageNet]()
+assert(#played==beforeSubmit+1 and played[#played].path=='hvm/ui/announcement_chime.wav')
 hook.Run('PlayerBindPress',ply,'messagemode',true);f=HVM.Chat.Frame;e=find('DTextEntry',f)
 e:OnKeyCodeTyped(KEY_UP);assert(e:GetText()=='Direct announcement')
 tab('all'):DoClick();assert(e:GetText()=='')
@@ -303,7 +347,9 @@ now=now+1;tab('all'):OnCursorEntered()
 local count=#played
 tab('all'):OnCursorEntered();assert(#played==count)
 now=now+1;e:SetText('/p');assert(#played>count)
-for _,s in ipairs(played) do assert(s.level==0 and s.volume>0 and s.volume<=0.12) end
+local expectedAudio={['hvm/ui/kenney_hover.wav']=0.065,['hvm/ui/tactile_click.wav']=0.11,
+ ['hvm/ui/typing_tick.wav']=0.04,['hvm/ui/chat_send_pop.wav']=0.18,['hvm/ui/chat_receive_pop.wav']=0.2,['hvm/ui/announcement_chime.wav']=0.17}
+for _,s in ipairs(played) do assert(s.level==0 and s.volume==expectedAudio[s.path]) end
 assert(e:OnKeyCodeTyped(KEY_TAB)==true and focus==e)
 e:SetText('/pm Player test');assert(e:OnKeyCodeTyped(KEY_ENTER)==true and not HVM.Chat.IsOpen)
 assert(sent[#sent-1].values[2]=='/pm Player test')
@@ -320,11 +366,96 @@ assert(not IsValid(oldFrame) and not HVM.Chat.IsOpen and not HVM.Chat.Frame)
 assert(chat.AddText==nativeAddText and not timers['HVM.Chat.OpenTick'])
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==nil)
 assert(hook.Run('StartChat')==nil and hook.Run('HUDShouldDraw','CHudChat')==nil)
+assert(not hooks.Think['HVM.Chat.AnnouncementAudio']) -- disabled/reloaded client has no stale queue
+assert(hook.Run('ChatText',0,'Console','Muted native','chat')==nil)
+assert(hook.Run('OnPlayerChat',nil,'Muted native')==nil)
 HVM.Config.Chat.Enabled=true
 ''')
 lua.execute((ROOT/"chat/cl_chat.lua").read_text("utf-8-sig"))
 lua.execute(r'''
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true and HVM.Chat.IsOpen)
 HVM.Chat.CloseUI()
+-- Accepted server echoes play on both open/closed HUD; the identity is
+-- connection UserID, never a nickname or optimistic typing/submit.
+local function incoming(id,nick,channel,text)
+ queue={id,nick,1,channel,text or 'Message','12:10'}
+ net.receivers[HVM.Chat.MessageNet]()
+end
+local n=#played
+incoming('10:u17','Player','local')
+assert(#played==n+1 and played[#played].path=='hvm/ui/chat_send_pop.wav' and played[#played].volume==0.18)
+incoming('10:u17','Player','local')
+assert(#played==n+1) -- duplicate
+incoming('11:u33','Player','global')
+assert(#played==n+2 and played[#played].path=='hvm/ui/chat_receive_pop.wav' and played[#played].volume==0.2)
+incoming('12:u17','Different nick','global')
+assert(#played==n+3 and played[#played].path=='hvm/ui/chat_send_pop.wav')
+incoming('13:u0','Сервер','system','Rejected')
+incoming('legacy','Player','global')
+incoming('14:u33','Player','admin','Private unauthorized')
+assert(#played==n+3)
+allowed.see_admin_chat=true
+incoming('15:u33','Player','admin')
+assert(#played==n+4 and played[#played].path=='hvm/ui/chat_receive_pop.wav')
+incoming('16:u17','Player','admin')
+assert(#played==n+5 and played[#played].path=='hvm/ui/chat_send_pop.wav')
+incoming('17:u17','Player','announce')
+assert(#played==n+6 and played[#played].path=='hvm/ui/announcement_chime.wav')
+-- No extra notification when submitting a muted/rejected message; command
+-- and system response are not successful ordinary chat messages.
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+local entry=find('DTextEntry',HVM.Chat.Frame)
+entry:SetText('Rejected attempt');local before=#played;entry:OnEnter()
+incoming('18:u0','Сервер','system','Текстовый чат ограничен администрацией.')
+assert(#played==before)
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+entry=find('DTextEntry',HVM.Chat.Frame)
+entry:SetText('Successful attempt');before=#played;entry:OnEnter()
+assert(#played==before)
+incoming('19:u17','Player','local','Successful attempt')
+assert(#played==before+1 and played[#played].path=='hvm/ui/chat_send_pop.wav')
+-- Console say from server, not arbitrary system logs or SAM AddText output.
+local n=#played
+assert(hook.Run('ChatText',0,'Console','Dedicated server says hello','chat')==true)
+assert(#played==n+1 and played[#played].path=='hvm/ui/chat_receive_pop.wav')
+assert(hook.Run('OnPlayerChat',nil,'Dedicated server says hello')==true)
+assert(#played==n+1) -- same engine event on other hook is deduplicated
+assert(hook.Run('OnPlayerChat',nil,'Dedicated server says hello')==true)
+assert(#played==n+2) -- the previous pair was consumed; this is a new message
+assert(hook.Run('ChatText',0,'Console','Dedicated server says hello','chat')==true)
+assert(#played==n+2) -- reverse-source pair consumed too
+-- Interleaved order; A/B pairs must not overwrite one another.
+assert(hook.Run('ChatText',0,'Console','Interleaved A','chat')==true)
+assert(hook.Run('ChatText',0,'Console','Interleaved B','chat')==true)
+assert(#played==n+4)
+assert(hook.Run('OnPlayerChat',nil,'Interleaved A')==true)
+assert(hook.Run('OnPlayerChat',nil,'Interleaved B')==true)
+assert(#played==n+4)
+-- Repeated same-source events are independent, and each pairs once.
+assert(hook.Run('ChatText',0,'Console','Repeated','chat')==true)
+assert(hook.Run('ChatText',0,'Console','Repeated','chat')==true)
+assert(#played==n+6)
+assert(hook.Run('OnPlayerChat',nil,'Repeated')==true)
+assert(hook.Run('OnPlayerChat',nil,'Repeated')==true)
+assert(#played==n+6)
+now=now+0.2
+assert(hook.Run('OnPlayerChat',nil,'Another real console say')==true)
+assert(#played==n+7 and played[#played].path=='hvm/ui/chat_receive_pop.wav')
+assert(hook.Run('ChatText',0,'Console','convar changed','servermsg')==nil)
+assert(hook.Run('ChatText',0,'Console','player joined','joinleave')==nil)
+assert(hook.Run('ChatText',4,'Real player','ordinary engine chat','chat')==nil)
+assert(hook.Run('OnPlayerChat',ply,'not server speech')==nil)
+chat.AddText('SAM command output')
+assert(#played==n+7)
+painted={};hook.Run('HUDPaint')
+local found,system=false,false
+for _,line in ipairs(painted) do
+ if line=='Another real console say' then found=true elseif line=='СИСТЕМА' then system=true end
+end
+assert(found and system)
+-- UserID 0 is an actual valid connection after engine wraparound.
+ply.UserID=function() return 0 end
+incoming('20:u0','Player','global')
+assert(#played==n+8 and played[#played].path=='hvm/ui/chat_send_pop.wav')
 ''')
-print("PASS: native VGUI focus/drag, direct announcement tab/read-only permission, 3/2/1 ping bars, private admin history/revocation, slash hints, sounds and reload")
+print("PASS: native VGUI focus/drag, direct announcement tab/read-only permission, 3/2/1 ping bars, private admin history/revocation, slash hints, accepted sender/recipient sounds, rejection silence and reload")

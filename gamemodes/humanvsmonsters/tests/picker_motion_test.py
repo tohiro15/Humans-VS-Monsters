@@ -58,7 +58,20 @@ controls={}
 local methods={}
 function methods:SetSize(w,h) self.w,self.h=w,h end
 function methods:SetTall(h) self.h=h end
-function methods:SetPos(x,y) self.x,self.y=x,y end
+function methods:SetPos(x,y) self.x,self.y=x,y;self.posChanges=(rawget(self,'posChanges') or 0)+1 end
+function methods:SetMouseInputEnabled(v) self.mouseEnabled=v end
+function methods:SetEnabled(v) self.enabled=v end
+function methods:IsEnabled() return rawget(self,'enabled')~=false end
+function methods:SetDoubleClickingEnabled(v) self.doubleClicking=v end
+function methods:SetZPos(v) self.z=v end
+function methods:PhysicalClick()
+ -- Model the stock DLabel's default double-click interception.
+ if self.mouseEnabled==false or self.invalid then return end
+ local last=rawget(self,'lastClick')
+ if self.doubleClicking~=false and last and now-last<0.2 then self:DoDoubleClick();return end
+ self.lastClick=now
+ self:DoClick()
+end
 function methods:GetWide() return self.w or 400 end
 function methods:GetTall() return self.h or 400 end
 function methods:SetText(s) self.text=s end
@@ -128,6 +141,10 @@ find('HVMSideID',1):DoClick()
 local first,second,third=find('HVMClassID','class1'),find('HVMClassID','class2'),find('HVMClassID','class3')
 local left,right=find('HVMDirection',-1),find('HVMDirection',1)
 assert(left.visible and right.visible and second.HVMLayout.open==1) -- middle of four is #2
+assert(first.HVMHitbox.mouseEnabled and second.HVMHitbox.mouseEnabled and second.HVMHitbox.doubleClicking==false)
+assert(second.HVMHitbox.w==second.w and second.HVMHitbox.h==second.h and second.HVMHitbox.z==30)
+assert(not find('HVMClassID','class4').HVMHitbox.mouseEnabled) -- hidden peripheral cards cannot eat input
+local oldPos=second.posChanges;tick(0.01);assert(second.posChanges==oldPos) -- settled geometry stays stable
 for _,p in ipairs(controls) do
  assert(not (not p.invalid and type(p.text)=='string' and p.text:match('^%d+ / %d+$')))
 end
@@ -213,6 +230,24 @@ HVM.Classes.List()[4]=nil
 net.receivers.open()
 find('HVMSideID',1):DoClick()
 assert(find('HVMClassID','class2').HVMLayout.open==1) -- three classes start at #2 too
+-- Reproduce the user's quick Builder/Fighter-style selection: click a side
+-- card, then the same card again within the stock 0.2s double-click window
+-- and before its 0.30s animation completes. The second opens its details.
+local quick=find('HVMClassHitbox','class1')
+quick:PhysicalClick();assert(HVM.TeamPicker.Stage=='classes')
+tick(0.08);quick:PhysicalClick()
+assert(HVM.TeamPicker.Stage=='details' and HVM.TeamPicker.SelectedClass=='class1' and sentChoices==1)
+find('HVMBack',true):DoClick()
+local other=find('HVMClassHitbox','class2')
+other:PhysicalClick();tick(0.08);other:PhysicalClick()
+assert(HVM.TeamPicker.Stage=='details' and HVM.TeamPicker.SelectedClass=='class2')
+find('HVMBack',true):DoClick()
+local quickAgain=find('HVMClassHitbox','class1')
+quickAgain:PhysicalClick();tick(0.08);quickAgain:PhysicalClick()
+assert(HVM.TeamPicker.Stage=='details' and HVM.TeamPicker.SelectedClass=='class1')
+-- Obsolete callbacks from the destroyed card cannot reopen or change detail.
+other:DoClick()
+assert(HVM.TeamPicker.SelectedClass=='class1' and sentChoices==1)
 
 screenW,screenH=640,480
 net.receivers.open()
@@ -358,4 +393,46 @@ preview:LayoutEntity(tiny)
 assert(tiny.sequence==7 and math.abs(tiny.cycle-0.41)<0.0001)
 ''')
 print("PASS: full flowing descriptions, bounded UTF-8 summaries, explicit/addon idle poses and sequence-zero handling")
+lua.globals().HVM.Config.UI.Sounds=lua.execute((ROOT/"config/ui/sounds.lua").read_text("utf-8-sig"))
+lua.execute(r'''
+played={}
+function EyePos() return {} end
+function math.Clamp(x,a,b) return math.max(a,math.min(b,x)) end
+sound={Play=function(path,_,level,pitch,volume) played[#played+1]={path=path,volume=volume} end}
+screenW,screenH=1280,720;canCloseRead=true
+net.receivers.open()
+local function audible(button)
+ tick(0.31)
+ local n=#played
+ button:OnCursorEntered();button:OnCursorEntered()
+ assert(#played==n+1 and played[n+1].path=='hvm/ui/kenney_hover.wav')
+ button:DoClick()
+ assert(#played==n+2 and played[n+2].path=='hvm/ui/tactile_click.wav')
+end
+audible(find('HVMSideID',1));assert(HVM.TeamPicker.Stage=='classes')
+audible(find('HVMBack',true));assert(HVM.TeamPicker.Stage=='sides')
+audible(find('HVMSideID',1))
+audible(find('HVMDirection',1));tick(0.31)
+audible(find('HVMClassHitbox','class3'));assert(HVM.TeamPicker.Stage=='details')
+audible(find('HVMBack',true));assert(HVM.TeamPicker.Stage=='classes')
+audible(find('HVMClassHitbox','class3'));assert(HVM.TeamPicker.Stage=='details')
+local topBack
+for _,p in ipairs(controls) do if IsValid(p) and rawget(p,'HVMBack') and rawget(p.parent,'HVMIntroContent') then topBack=p end end
+assert(topBack);audible(topBack);assert(HVM.TeamPicker.Stage=='classes')
+audible(find('HVMClassHitbox','class3'))
+audible(find('HVMDeploy',true));assert(find('HVMConfirmation',true))
+audible(find('HVMConfirmCancel',true));assert(HVM.TeamPicker.Stage=='details')
+audible(find('HVMDeploy',true))
+audible(find('HVMConfirmAccept',true))
+-- Separate weapon audio lanes: no rapid scroll spam, no loss of confirm/deny.
+tick(0.31)
+local n=#played
+HVM.UI.PlaySound('WeaponSelectorMove');HVM.UI.PlaySound('WeaponSelectorMove')
+HVM.UI.PlaySound('WeaponSelectorSelect');HVM.UI.PlaySound('WeaponSelectorDeny');HVM.UI.PlaySound('WeaponSelectorDeny')
+assert(#played==n+3)
+assert(played[n+1].path=='hvm/ui/weapon_scroll.wav' and played[n+2].path=='hvm/ui/weapon_select.wav'
+ and played[n+3].path=='hvm/ui/weapon_reject.wav')
+assert(played[n+1].volume==0.08 and played[n+2].volume==0.135 and played[n+3].volume==0.13)
+''')
+print("PASS: picker hover/click on sides, arrows, cards, backs and confirmation; weapon sound paths and separate throttles")
 

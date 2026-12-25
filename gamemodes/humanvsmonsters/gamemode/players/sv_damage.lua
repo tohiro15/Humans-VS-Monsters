@@ -27,7 +27,12 @@ hook.Add("EntityTakeDamage", "HVM.Combat.MonsterFriendlyFire", function(victim, 
     local target = combatant(victim)
     if not target then return end
     local attacker = monsters.ResolveDamageOwner(damage:GetAttacker()) or monsters.ResolveDamageOwner(damage:GetInflictor())
-    if monsters.IsFriendlyFire(attacker, target) then
+    -- A selected NPC proxy is not a playable combatant before possession.
+    -- Do not grant the unfinished proxy or its attacker a stock kill/frag;
+    -- incoming damage to the real body is not made immune.
+    if (victim==target and target.HVM_PendingSelection)
+        or (attacker and attacker.HVM_PendingSelection)
+        or monsters.IsFriendlyFire(attacker, target) then
         damage:SetDamage(0)
         damage:SetDamageForce(Vector(0,0,0))
         return true
@@ -41,6 +46,7 @@ function monsters.ProtectTargetActions(body)
         local original = body[name]
         if isfunction(original) then
             body[name] = function(self, target, ...)
+                if target and target.HVM_PendingSelection then return end
                 if monsters.IsFriendlyFire(self, target) then return end
                 -- Grab/Jumpscare may remove props directly without DamageInfo.
                 -- Frozen constructions must instead be damaged by real hits.

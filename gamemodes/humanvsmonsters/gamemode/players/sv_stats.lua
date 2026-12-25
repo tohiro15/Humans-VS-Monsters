@@ -78,7 +78,7 @@ hook.Add("PlayerDisconnected", "HVM.Stats.Disconnect", function(ply)
     stats.Flush(id, record)
 end)
 hook.Add("PlayerDeath", "HVM.Stats.Death", function(victim, _, attacker)
-    if not HVM.Teams.IsPlayableTeam(victim:Team()) then return end
+    if victim.HVM_PendingSelection or not HVM.Teams.IsPlayableTeam(victim:Team()) then return end
     local serial=victim.HVM_SpawnSerial
     if serial~=nil and victim.HVM_StatsDeathSerial==serial then return end
     victim.HVM_StatsDeathSerial=serial

@@ -5,21 +5,17 @@ if not CLIENT then return end
 
 local HOOK_ID = "HVM.StatusHUD"
 
-surface.CreateFont("HVM.StatusHUD.Label", {
-    font = "Roboto",
-    size = 13,
-    weight = 700,
-    antialias = true,
-    extended = true
-})
-
-surface.CreateFont("HVM.StatusHUD.Value", {
-    font = "Roboto",
-    size = 19,
-    weight = 800,
-    antialias = true,
-    extended = true
-})
+-- Russo One gives the angular meters a compact game-display character,
+-- with the same Cyrillic font already shipped for the project's identity.
+-- Keep the existing IDs; fallback handles config/screen AutoRefresh ordering.
+local fonts=HVM.Config and HVM.Config.UI and HVM.Config.UI.Fonts or {}
+for _,kind in ipairs({"Label","Value"}) do
+    local configured=fonts["Status"..kind] or {kind=="Label" and 14 or 22,400,"Russo One"}
+    surface.CreateFont("HVM.StatusHUD."..kind,{
+        font=configured[3],size=configured[1],weight=configured[2],
+        antialias=true,extended=true
+    })
+end
 
 local function get_config()
     return HVM.Config
@@ -87,6 +83,8 @@ hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
         return
     end
 
+    -- Paint before the visible health/armor text in this same HUD pass.
+    if HVM.Fear and HVM.Fear.DrawVignette then HVM.Fear.DrawVignette() end
     local scale = math.Clamp(ScrH() / 1080, 0.78, 1.25)
     local width = math.floor((tonumber(config.Width) or 460) * scale)
     local height = math.floor((tonumber(config.Height) or 42) * scale)

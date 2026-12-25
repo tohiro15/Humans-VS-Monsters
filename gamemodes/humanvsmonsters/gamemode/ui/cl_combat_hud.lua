@@ -1,4 +1,23 @@
 local ui, theme = HVM.UI, HVM.UI.Theme
+if ui.RefreshSoundConfig then ui.RefreshSoundConfig() end
+local function weapon_sound(key)
+    if ui.PlaySound then ui.PlaySound("WeaponSelector"..key) end
+end
+-- The live action HUD has dedicated readable type; preserve the already
+-- approved picker and weapon selector styling. Refresh aliases on reload.
+local abilityFonts=HVM.Config.UI.Fonts or {}
+local themePath=HVM.LuaRoot and HVM.LuaRoot.."config/ui/theme.lua"
+if (not abilityFonts.AbilityTitleCompact or not abilityFonts.AbilityTitle
+    or abilityFonts.AbilityTitle[3]=="Oswald SemiBold")
+    and themePath and include and file and file.Exists and file.Exists(themePath,"LUA") then
+    local latest=include(themePath)
+    if istable(latest) and istable(latest.Fonts) then abilityFonts=latest.Fonts end
+end
+for key,fallback in pairs({AbilityTitle={18,400,"Russo One"},AbilityTitleCompact={16,400,"Russo One"},AbilityKey={16,400,"Russo One"},
+    AbilityCooldown={21,400,"Russo One"},AbilityHint={15,600,"PT Sans"}}) do
+    local data=abilityFonts[key] or fallback
+    surface.CreateFont("HVM.UI."..key,{font=data[3],size=data[1],weight=data[2],extended=true,antialias=true})
+end
 -- Persistent HVM indicators follow the same visibility rule as HP/armor.
 -- A stock/addon cl_drawhud toggle or a temporarily unlinked body must not
 -- make only our control hints vanish.
@@ -47,7 +66,7 @@ local function draw_combat()
         -- Future placeholders belong in the class screen, not the live HUD.
         if hint.Ability and not hint.Ability.Locked then actions[#actions+1]=hint end
     end
-    local gap, tile = 14*scale, math.min(144*scale,(ScrW()-48)/math.max(1,#actions)-14*scale)
+    local gap, tile = 14*scale, math.max(30,math.min(144*scale,(ScrW()-48)/math.max(1,#actions)-14*scale))
     local width = #actions*tile+math.max(0,#actions-1)*gap
     local status = HVM.Config.UI.StatusHUD
     local y = ScrH()-((status.BottomOffset or 34)+(status.Height or 42)+94)*scale
@@ -61,14 +80,28 @@ local function draw_combat()
         if remaining~=remaining or remaining==math.huge or remaining<0 then remaining=0 end
         local tint = remaining>0 and theme.Muted or accent
         local cx = (ScrW()-width)/2+(index-1)*(tile+gap)+tile/2
-        local size = 50*scale
-        ui.AngularPanel(cx-size/2,y,size,size,Color(12,20,29,100))
-        ui.DrawAbilityIcon(id,cx-size*.35,y+size*.1,size*.7,Color(tint.r,tint.g,tint.b,remaining>0 and 80 or 245))
-        text(ui.FitText(tostring(title or ""),"HVM.UI.Small",tile),"HVM.UI.Small",cx,y-13*scale,theme.Text,TEXT_ALIGN_CENTER)
-        if remaining>0 then text(string.format("%.1f",remaining),"HVM.UI.Heading",cx,y+size/2,theme.Text,TEXT_ALIGN_CENTER) end
+        local size=54*scale
+        ui.AngularPanel(cx-size/2,y,size,size,Color(12,20,29,145))
+        ui.AngularPanel(cx-size/2+1,y+1,size-2,size-2,Color(tint.r,tint.g,tint.b,35))
+        local drawAbility=ui.DrawCombatAbilityIcon or ui.DrawAbilityIcon
+        if drawAbility then
+            drawAbility(id,cx-size*.38,y+size*.12,size*.76,Color(tint.r,tint.g,tint.b,remaining>0 and 72 or 245))
+        end
+        local titleFont="HVM.UI.AbilityTitle"
+        local titleText=tostring(title or "")
+        local titleWidth=tile+math.max(0,gap-4)
+        surface.SetFont(titleFont)
+        if surface.GetTextSize(titleText)>titleWidth then titleFont="HVM.UI.AbilityTitleCompact" end
+        text(ui.FitText(titleText,titleFont,titleWidth),titleFont,cx,y-15*scale,theme.Text,TEXT_ALIGN_CENTER)
+        if remaining>0 then text(string.format("%.1f",remaining),"HVM.UI.AbilityCooldown",cx,y+size/2,theme.Text,TEXT_ALIGN_CENTER) end
         surface.SetDrawColor(tint)
-        surface.DrawRect(cx-size/2,y+size+3, size,2)
-        text(tostring(ability.Key or ""),"HVM.UI.Small",cx,y+size+15*scale,tint,TEXT_ALIGN_CENTER)
+        surface.DrawRect(cx-size/2,y+size+3,size,2)
+        local keyFont="HVM.UI.AbilityKey"
+        local key=ui.FitText(tostring(ability.Key or ""),keyFont,math.max(10,tile-16*scale))
+        surface.SetFont(keyFont)
+        local keyW=math.min(tile,math.max(30*scale,surface.GetTextSize(key)+16*scale))
+        ui.AngularPanel(cx-keyW/2,y+size+7*scale,keyW,22*scale,Color(12,20,29,170))
+        text(key,keyFont,cx,y+size+18*scale,tint,TEXT_ALIGN_CENTER)
     end
     if class and class.Backend and class.Backend~="player" then
         if not IsValid(body) or class.Adapter~="siren_head" then return end
@@ -78,7 +111,7 @@ local function draw_combat()
         local crouching = body:GetNW2Bool("IsCrouching",false)
         local stance = crouching and "встать" or "присесть"
         text("CTRL · "..stance.."    SPACE · прыжок    "..string.upper(key or "C").." · лезть",
-            "HVM.UI.Small",ScrW()/2,y-36*scale,theme.Muted,TEXT_ALIGN_CENTER)
+            "HVM.UI.AbilityHint",ScrW()/2,y-36*scale,theme.Muted,TEXT_ALIGN_CENTER)
         return
     end
     local weapon = ply:GetActiveWeapon()
@@ -159,7 +192,7 @@ hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,presse
         if bind=="+attack" then
             if GetConVar("hud_fastswitch"):GetBool() then reset() return end
             input.SelectWeapon(switch.Selected)
-            surface.PlaySound("common/wpn_select.wav")
+            weapon_sound("Select")
             reset()
             return true
         elseif bind=="+attack2" then
@@ -170,13 +203,13 @@ hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,presse
     end
     local slot=bind:match("^slot(%d+)$")
     if not slot and bind~="invnext" and bind~="invprev" then return end
-    if #list==0 then return end
+    if #list==0 then weapon_sound("Deny") return true end
     local current=RealTime()<switch.Until and switch.Selected or ply:GetActiveWeapon()
     local target
     if slot then
         local candidates={}
         for _, weapon in ipairs(list) do if weapon:GetSlot()==tonumber(slot)-1 then candidates[#candidates+1]=weapon end end
-        if #candidates==0 then surface.PlaySound("common/wpn_denyselect.wav") return true end
+        if #candidates==0 then weapon_sound("Deny") return true end
         local index=0
         for i,weapon in ipairs(candidates) do if weapon==current then index=i break end end
         target=candidates[index%#candidates+1]
@@ -187,8 +220,10 @@ hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,presse
     end
     if RealTime()>=switch.Until then switch.Started=RealTime() end
     switch.Selected,switch.Until=target,RealTime()+2
-    surface.PlaySound("common/wpn_moveselect.wav")
-    if GetConVar("hud_fastswitch"):GetBool() then input.SelectWeapon(target) end
+    if GetConVar("hud_fastswitch"):GetBool() then
+        input.SelectWeapon(target)
+        weapon_sound("Select")
+    else weapon_sound("Move") end
     return true
 end)
 

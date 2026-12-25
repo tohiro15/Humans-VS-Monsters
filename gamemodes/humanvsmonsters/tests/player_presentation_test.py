@@ -63,6 +63,7 @@ function entityMethods:Team() return self.side end
 function entityMethods:Nick() return self.name end
 function entityMethods:EyeAngles() return Angle(0,0,0) end
 function entityMethods:EntIndex() return self.id end
+function entityMethods:UserID() return self.uid or self.id end
 function entityMethods:SteamID64() return tostring(self.id) end
 function entityMethods:SteamID() return 'STEAM_'..self.id end
 function entityMethods:IsBot() return true end
@@ -205,7 +206,14 @@ function methods:GetTall() return rawget(self,'h') or 400 end
 function methods:GetSize() return self:GetWide(),self:GetTall() end
 function methods:GetChildren() return self.children end
 function methods:GetCanvas() return self end
-function methods:GetVBar() return nil end
+function methods:GetParent() return rawget(self,'parent') end
+function methods:GetVBar()
+ if self.kind~='DScrollPanel' then return nil end
+ if not rawget(self,'bar') then self.bar=setmetatable({scroll=0},{__index=methods}) end
+ return self.bar
+end
+function methods:GetScroll() return self.scroll end
+function methods:SetScroll(value) self.scroll=value end
 function methods:GetEntity() return nil end -- no actual client model in mocks
 function methods:SetModel(model) self.model=model end
 function methods:SetText(text) self.text=text end
@@ -238,12 +246,41 @@ end
 ''')
 lua.execute((ROOT / "ui/cl_scoreboard.lua").read_text("utf-8-sig"))
 lua.execute(r'''
+local opening=#played
 HVM.Scoreboard.Open()
+assert(#played==opening)
+HVM.Scoreboard.Open();assert(#played==opening)
 local function rowFor(ply)
  for _,row in ipairs(HVM.Scoreboard.Rows) do if row.Player==ply then return row end end
 end
 assert(rowFor(target).ModelIcon.model=='actual_drg.mdl')
 assert(HVM.Scoreboard.TotalPlayers==4 and rowFor(target).RoleIcon and rowFor(target).PingIcon)
+local drawPoly=surface.DrawPoly;local group={}
+surface.DrawPoly=function(points) group[#group+1]=points end
+HVM.UI.DrawScoreboardIcon('players',0,0,21,Color(174,211,255));surface.DrawPoly=drawPoly
+assert(#group==4 and #group[1]==16 and #group[3]==16 and #group[2]==8 and #group[4]==8)
+local function maxX(points) local x=-math.huge;for _,p in ipairs(points) do x=math.max(x,p.x) end;return x end
+local function minX(points) local x=math.huge;for _,p in ipairs(points) do x=math.min(x,p.x) end;return x end
+assert(maxX(group[1])<minX(group[3]) and maxX(group[2])<minX(group[4])) -- negative space
+local function area(poly)
+ local a=0
+ for i,p in ipairs(poly) do local q=poly[i%#poly+1];a=a+p.x*q.y-q.x*p.y end
+ return a/2
+end
+group={};surface.DrawPoly=function(points) group[#group+1]=points end
+HVM.UI.DrawScoreboardIcon('bring',0,0,23,Color(174,211,255));assert(#group==1 and #group[1]==3 and area(group[1])>0)
+group={};HVM.UI.DrawScoreboardIcon('freeze',0,0,23,Color(174,211,255));surface.DrawPoly=drawPoly
+assert(#group==18) -- six spokes and twelve equal branches
+-- Every current live role/action has a meaningful explicit icon, not the
+-- former generic claws fallback. Native polygons must have clockwise winding.
+local oldAbility=HVM.UI.DrawAbilityIcon
+HVM.UI.DrawAbilityIcon=function() error('unexpected generic live-ability glyph') end
+surface.DrawPoly=function(points) assert(#points>=3 and area(points)>0) end
+for _,id in ipairs({'build','repair','fortify','shoot','reload','focus','heal_other','heal_self','heal_group',
+    'strike','grab','jump','interaction','laugh','swap-mode','deactivate','stomp','locked'}) do
+ HVM.UI.DrawCombatAbilityIcon(id,0,0,35,Color(145,224,190))
+end
+surface.DrawPoly=drawPoly;HVM.UI.DrawAbilityIcon=oldAbility
 assert(rowFor(friend).RoleLabel.font=='HVM.UI.ScoreboardRole' and rowFor(friend).NameLabel.font=='HVM.Scoreboard.PlayerName')
 local joiner=entity(99,'Waiting for picker',0,'human.mdl',50);joiner.player=true
 players[#players+1]=joiner;callbacks['HVM.Scoreboard.Refresh']()
@@ -254,10 +291,13 @@ texts={};local f=HVM.Scoreboard.Frame;f:Paint(f.w,f.h)
 local found=false;for _,text in ipairs(texts) do if text=='ИГРОКОВ: 4' then found=true end end;assert(found)
 assert(rowFor(friend).RoleIcon.w==18 and rowFor(friend).PingIcon.w==18)
 rowFor(friend).RoleIcon:Paint(18,18);rowFor(friend).PingIcon:Paint(18,18)
+local pingQuality=HVM.UI.PingQuality;HVM.UI.PingQuality=nil
+rowFor(friend).PingIcon:Paint(18,18) -- cl_scoreboard AutoRefresh before cl_components
+HVM.UI.PingQuality=pingQuality
 assert(HVM.UI.PingQuality(80)==3 and HVM.UI.PingQuality(81)==2 and HVM.UI.PingQuality(151)==1)
-now=1;rowFor(friend).SelectButton:OnCursorEntered();local s=#played;assert(s>=1 and played[s].volume==0.075)
+now=1;rowFor(friend).SelectButton:OnCursorEntered();local s=#played;assert(s>=1 and played[s].volume==0.065 and played[s].path=='hvm/ui/kenney_hover.wav')
 rowFor(friend).SelectButton:OnCursorEntered();assert(#played==s)
-now=now+1;rowFor(friend).SelectButton:DoClick();assert(#played==s+1 and played[#played].volume==0.12)
+now=now+1;rowFor(friend).SelectButton:DoClick();assert(#played==s+1 and played[#played].volume==0.11 and played[#played].path=='hvm/ui/tactile_click.wav')
 local monsterIcon=rowFor(target).ModelIcon
 assert(monsterIcon.w==44 and rowFor(friend).ModelIcon.w==36)
 assert(monsterIcon.kind=='DModelPanel' and rowFor(friend).ModelIcon.kind=='SpawnIcon')
@@ -265,9 +305,21 @@ assert(rawget(monsterIcon,'LayoutEntity'))
 HVM.Scoreboard.SelectedPlayer=target
 HVM.Scoreboard.BuildProfile(target)
 assert(profileModel()=='actual_drg.mdl')
+local stableHuman=rowFor(friend)
+local humanSection=HVM.Scoreboard.HumansSection
+local monsterSection=HVM.Scoreboard.MonstersSection
+monsterSection.Scroll:GetVBar():SetScroll(25)
 target.body.model='actual_vj.mdl'
 callbacks['HVM.Scoreboard.Refresh']()
 assert(rowFor(target).ModelIcon.model=='actual_vj.mdl' and profileModel()=='actual_vj.mdl')
+assert(rowFor(friend)==stableHuman and HVM.Scoreboard.HumansSection==humanSection)
+assert(HVM.Scoreboard.MonstersSection==monsterSection and monsterSection.Scroll:GetVBar():GetScroll()==25)
+local stableMonster=rowFor(target)
+target.GetNW2Bool=function(self) return self.muted==true end
+target.muted=true
+callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(target)==stableMonster and rowFor(friend)==stableHuman)
+target.muted=false
 target.body=nil
 callbacks['HVM.Scoreboard.Refresh']()
 assert(rowFor(target).ModelIcon.model=='fallback_npc.mdl' and profileModel()=='fallback_npc.mdl')
@@ -345,10 +397,15 @@ HVM.Scoreboard.BuildProfile(target)
 for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
  assert(panel.invalid or not rawget(panel,'HVMAdminAction'))
 end
-HVM.Scoreboard.Close()
+local afterOpen=#played
+HVM.Scoreboard.Close();assert(#played==afterOpen)
+HVM.TeamPicker.IsOpen=true
+HVM.Scoreboard.Open();assert(#played==afterOpen and not HVM.Scoreboard.Frame)
+HVM.TeamPicker.IsOpen=false
 function ScrW() return 640 end
 function ScrH() return 480 end
 HVM.Scoreboard.Open()
+assert(#played==afterOpen)
 assert(HVM.Scoreboard.Frame:GetWide()<=640 and HVM.Scoreboard.Frame:GetTall()<=480)
 assert(HVM.Scoreboard.Roster:GetWide()>0 and HVM.Scoreboard.Profile:GetWide()>180)
 ''')

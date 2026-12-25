@@ -1,0 +1,16 @@
+Heartbeat #2 — DenisChardonnet, BigSoundBank / LaSonothèque
+Источник: https://bigsoundbank.com/heartbeat-2-s0244.html
+Лицензия на странице автора: Creative Commons CC0 1.0 (public domain).
+https://creativecommons.org/publicdomain/zero/1.0/
+https://bigsoundbank.com/licenses.html
+
+Оригинальный свободный звуковой эффект загружен штатной формой сайта без
+регистрации, с соблюдением установленного ожидания. Разрешены коммерческое
+использование, модификация и распространение, включая ресурсные пакеты игр.
+Атрибуция не обязательна, но источник и автор сохранены.
+
+Преобразование для Garry's Mod: стерео PCM16 44 100 Hz → моно PCM16
+44 100 Hz (среднее двух каналов); длительность 0.764 с, без иных изменений.
+Путь: sound/hvm/heartbeat_single.wav
+SHA-256 исходника: f9ce0bb2434b42dfcc5808320d701cca98271cfe50af465450f5c614f8c20396
+SHA-256 файла: 042f8ed8301dc97ca39e7a3b3b37aa23dda490b7c462f29787c81db8f8847b19

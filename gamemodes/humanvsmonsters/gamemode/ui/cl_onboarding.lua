@@ -4,13 +4,23 @@ local guide = HVM.Onboarding
 local ui,theme = HVM.UI,HVM.UI.Theme
 local config = HVM.Config.UI.Onboarding
 
+local function play_open_sound()
+    local settings=HVM.Config.UI.Sounds or {}
+    local path=settings.OnboardingOpen
+    local volume=math.Clamp(tonumber(settings.OnboardingOpenVolume) or 0,0,0.2)
+    if not isstring(path) or path=="" or volume==0 then return end
+    -- A client may not have received the new custom asset until reconnect.
+    if file and file.Exists and not file.Exists("sound/"..path,"GAME") then return end
+    sound.Play(path,EyePos(),0,100,volume)
+end
+
 local function close()
     if IsValid(guide.Frame) then guide.Frame:Remove() end
-    guide.Frame,guide.Pending,guide.Update = nil,nil,nil
+    guide.Frame,guide.Pending,guide.Update,guide.Toggle = nil,nil,nil,nil
 end
 close() -- safe client auto-refresh; keep Seen for this connection
 
-local function build(class)
+local function build(class,manual)
     local width = math.min(config.Width or 340,ScrW()-32)
     local frame = vgui.Create("DPanel")
     guide.Frame,guide.Seen = frame,true
@@ -19,16 +29,18 @@ local function build(class)
     frame:SetKeyboardInputEnabled(false)
     frame:SetZPos(100)
     local accent = ui.Accent(class.Team)
-    local duration=math.Clamp(config.Duration or 24,5,120)
+    local duration=math.Clamp(config.Duration or 10,5,120)
     local slide=math.Clamp(config.SlideDuration or 0.32,0.12,1)
     local remaining=duration
     frame.Paint = function(_,w,h)
         draw.RoundedBox(9,0,0,w,h,theme.Border)
         draw.RoundedBox(8,1,1,w-2,h-2,theme.Background)
         draw.RoundedBox(2,14,0,w-28,2,accent)
-        draw.SimpleText(math.ceil(remaining).." с","HVM.UI.Small",w-16,h-18,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
-        draw.RoundedBox(2,16,h-8,w-32,3,theme.Surface)
-        draw.RoundedBox(2,16,h-8,(w-32)*math.Clamp(remaining/duration,0,1),3,accent)
+        if not manual then
+            draw.SimpleText(math.ceil(remaining).." с","HVM.UI.Small",w-16,h-18,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+            draw.RoundedBox(2,16,h-8,w-32,3,theme.Surface)
+            draw.RoundedBox(2,16,h-8,(w-32)*math.Clamp(remaining/duration,0,1),3,accent)
+        end
     end
     local title = ui.Label(frame,ui.FitText(class.Name,"HVM.UI.ClassHeading",width-32),"ClassHeading",theme.Text,30)
     title:Dock(NODOCK)
@@ -69,35 +81,70 @@ local function build(class)
     footer:SetWrap(false)
     footer:SetPos(16,y+8)
     footer:SetSize(width-32,60)
-    local height = y+90
+    local height = y+(manual and 74 or 90)
     frame:SetSize(width,height)
     local top=math.min(config.Top or 120,math.max(16,ScrH()-height-16))
     local outsideX=-width-12
     frame:SetPos(outsideX,top)
-    local lastTime,elapsed,played,wasVisible=RealTime(),0,false,true
+    local lastTime,slideTime=RealTime(),0
+    local exiting,playPending,wasVisible=false,true,true
+    -- The same eased timeline runs forward and backward. Reversing it at
+    -- its current position avoids a jump when F1 is pressed during a slide.
+    local function place()
+        local progress=1-(1-math.Clamp(slideTime/slide,0,1))^3
+        frame:SetPos(outsideX+(16-outsideX)*progress,top)
+    end
+    guide.Toggle=function()
+        if not IsValid(frame) then close() return end
+        lastTime=RealTime()
+        if exiting then
+            -- A new deliberate F1 opening is always manual, without a timer,
+            -- even when it reverses the automatic first-visit exit.
+            exiting,manual,playPending=false,true,true
+        else
+            exiting,playPending=true,false
+            if slideTime<=0 or not wasVisible then close() end
+        end
+    end
     -- Hidden panels stop receiving Think. Keep visibility/lifetime in the global
     -- update so opening TAB cannot strand this hint in an invisible state.
     guide.Update = function()
         local self = frame
         if not IsValid(self) then close() return end
         local ply = LocalPlayer()
-        if not IsValid(ply) or not ply:Alive() or ply:GetNW2String("HVM.Class","")~=class.ID then close() return end
+        if config.Enabled==false or not IsValid(ply) or not ply:Alive()
+            or ply:GetNW2String("HVM.Class","")~=class.ID then close() return end
         local pickerOpen = HVM.TeamPicker and HVM.TeamPicker.IsOpen
         local tabOpen = HVM.Scoreboard and IsValid(HVM.Scoreboard.Frame)
         local visible=not pickerOpen and not tabOpen and GetConVar("cl_drawhud"):GetBool()
         local now=RealTime()
         local dt=math.max(0,now-lastTime);lastTime=now
         self:SetVisible(visible)
-        if not visible then wasVisible=false;return end -- pause behind other UI
-        if not played then played=true;ui.PlaySound("OnboardingOpen") end
-        if wasVisible then elapsed=elapsed+dt end
+        if not visible then
+            wasVisible=false
+            -- A deliberately closed guide doesn't linger behind another UI.
+            if exiting then close() end
+            return
+        end
+        if playPending and not exiting then playPending=false;play_open_sound() end
+        if not wasVisible then dt=0 end
         wasVisible=true
-        local entering=math.Clamp(elapsed/slide,0,1)
-        local exiting=math.Clamp((elapsed-slide-duration)/slide,0,1)
-        remaining=math.max(0,duration-math.max(0,elapsed-slide))
-        if exiting>=1 then close() return end
-        local progress=(1-(1-entering)^3)*(1-exiting^3)
-        self:SetPos(outsideX+(16-outsideX)*progress,top)
+        if not exiting then
+            local entering=math.min(dt,slide-slideTime)
+            slideTime=slideTime+entering
+            dt=dt-entering
+            if not manual then
+                local holding=math.min(dt,remaining)
+                remaining=remaining-holding
+                dt=dt-holding
+                if remaining<=0 then exiting=true end
+            end
+        end
+        if exiting then
+            slideTime=math.max(0,slideTime-dt)
+            if slideTime<=0 then close() return end
+        end
+        place()
     end
 end
 
@@ -106,7 +153,9 @@ function guide.Show(classID,manual)
     local ply=LocalPlayer()
     if not manual and IsValid(ply) and ply:GetNW2Int("HVM.OnboardingState",0)==2 then return end
     close()
-    if HVM.Classes.Get(classID) then
+    -- A manual request is allowed to wait for the active class/manifest
+    -- instead of disappearing when NW2 data has not arrived yet.
+    if manual or HVM.Classes.Get(classID) then
         guide.Pending = {ClassID=classID,Until=RealTime()+(config.WaitForSpawn or 8),Manual=manual==true}
     end
 end
@@ -123,17 +172,23 @@ hook.Add("Think","HVM.Onboarding.FirstSpawn",function()
         if state==2 then guide.Pending=nil return end
         if state~=1 then return end
     end
-    if not ply:Alive() or (HVM.TeamPicker and HVM.TeamPicker.IsOpen)
-        or ply:GetNW2String("HVM.Class","")~=pending.ClassID then return end
-    local class = HVM.Classes.Get(pending.ClassID)
+    if not ply:Alive() or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then return end
+    local activeID=ply:GetNW2String("HVM.Class","")
+    if pending.Manual then pending.ClassID=activeID end
+    if activeID=="" or activeID~=pending.ClassID then return end
+    local class=HVM.Classes.Get(activeID)
+    if not class then return end
     guide.Pending=nil
-    if class then build(class) end
+    build(class,pending.Manual)
 end)
 
 concommand.Add("hvm_help",function()
     if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
     local ply = LocalPlayer()
-    if IsValid(guide.Frame) or guide.Pending then close() return end
+    if IsValid(guide.Frame) and guide.Toggle then guide.Toggle() return end
+    if guide.Pending and guide.Pending.Manual then close() return end
+    -- F1 promotes a pending automatic guide to manual instead of cancelling
+    -- it on a returning player whose server eligibility has not arrived.
     if IsValid(ply) then guide.Show(ply:GetNW2String("HVM.Class",""),true) end
 end)
 -- Function keys do not reliably reach PlayerBindPress. The native gm_showhelp

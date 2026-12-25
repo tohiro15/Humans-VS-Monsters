@@ -140,16 +140,36 @@ function GM:PlayerInitialSpawn(ply, transition)
     end
 
     timer.Simple(1.25, function()
-        if not IsValid(ply) or ply.HVM_HasChosenTeam == true then return end
+        if not IsValid(ply) or ply.HVM_HasChosenTeam == true or ply.HVM_PendingSelection then return end
         HVM.Teams.OpenPicker(ply)
         HVM.Teams.BroadcastPickerState()
     end)
 end
 
+local function failed_spawn(ply, pending, err)
+    local reason="Не удалось создать монстра: "..tostring(err)
+    ply:ChatPrint(reason)
+    if pending and HVM.Teams.FailPendingSelection(ply,pending,reason) then return end
+    ply.HVM_HasChosenTeam=false
+    ply.HVM_ChoosingTeam=true
+    ply.HVM_ClassID=nil
+    ply.HVM_AbilityLoadout=nil
+    ply:SetTeam(TEAM_UNASSIGNED)
+    ply:Spawn()
+    HVM.Teams.OpenPicker(ply)
+    HVM.Teams.BroadcastPickerState()
+end
+
 function GM:PlayerSpawn(ply, transition)
+    -- Invalidate callbacks even when this spawn becomes unassigned.
+    ply.HVM_SpawnSerial = (ply.HVM_SpawnSerial or 0) + 1
+    local spawnSerial = ply.HVM_SpawnSerial
+    local pending = ply.HVM_PendingSelection
     if HVM.Monsters then HVM.Monsters.Cleanup(ply) end
     if not HVM.Teams.IsPlayableTeam(ply:Team()) then
         HVM.Classes.PublishSelection(ply,nil)
+        ply.HVM_ActiveAbilities=nil
+        for index=1,3 do ply:SetNW2String("HVM.Ability."..index,"") end
         ply:StripWeapons()
         ply:SetNoDraw(true)
         ply:DrawShadow(false)
@@ -163,7 +183,10 @@ function GM:PlayerSpawn(ply, transition)
     if not selected or selected.Team ~= ply:Team() or selected.Enabled == false then
         selected = HVM.Classes.Default(ply:Team())
     end
-    if not selected then return end
+    if not selected or (pending and selected.ID~=pending.classID) then
+        failed_spawn(ply,pending,"Класс недоступен.")
+        return
+    end
     ply.HVM_ClassID = selected.ID
     ply.HVM_ActiveAbilities = HVM.Classes.ValidateLoadout(selected, ply.HVM_AbilityLoadout)
         or HVM.Classes.ValidateLoadout(selected)
@@ -175,12 +198,12 @@ function GM:PlayerSpawn(ply, transition)
 
     -- The base Sandbox spawn path can apply its player class/model/loadout.
     -- Re-apply our team presentation after it has completed so our settings win.
-    ply:SetNoDraw(false)
-    ply:DrawShadow(true)
-    ply:SetNotSolid(false)
+    ply:SetNoDraw(pending~=nil)
+    ply:DrawShadow(pending==nil)
+    ply:SetNotSolid(pending~=nil)
     ply:SetMoveType(MOVETYPE_WALK)
     ply:SetCollisionGroup(COLLISION_GROUP_PLAYER)
-    ply:GodDisable()
+    if pending then ply:GodEnable() else ply:GodDisable() end
 
     if HVM.Spawns then
         HVM.Spawns.ApplyTeamSpawn(ply)
@@ -188,31 +211,33 @@ function GM:PlayerSpawn(ply, transition)
 
     local teamID = ply:Team()
     local teamConfig = HVM.Teams.GetConfig(teamID)
-    ply.HVM_SpawnSerial = (ply.HVM_SpawnSerial or 0) + 1
-    local spawnSerial = ply.HVM_SpawnSerial
-
     -- A zero-delay task runs after the inherited spawn callbacks, avoiding
     -- Sandbox hooks or other spawn callbacks overwriting our model/loadout.
     timer.Simple(0, function()
-        if not IsValid(ply) or not ply:Alive() then return end
-        if ply.HVM_SpawnSerial ~= spawnSerial or ply:Team() ~= teamID then return end
+        if not IsValid(ply) or ply.HVM_SpawnSerial ~= spawnSerial then return end
+        if ply:Team() ~= teamID or not ply:Alive() then
+            if pending and ply.HVM_PendingSelection==pending then
+                failed_spawn(ply,pending,"Спавн прерван.")
+            end
+            return
+        end
+        if pending and ply.HVM_PendingSelection~=pending then return end
 
         apply_team_model(ply, teamConfig)
         if (selected.Backend or "player") ~= "player" then
+            if pending then
+                -- Restore the provider's original start conditions in this
+                -- synchronous call. The damage gate still treats the pending
+                -- player proxy as non-combatant until the body commits.
+                ply:SetNoDraw(false)
+                ply:DrawShadow(true)
+                ply:SetNotSolid(false)
+                ply:GodDisable()
+            end
             local ok, err = HVM.Monsters.SpawnBody(ply, selected)
             if not ok then
                 if retry_bot(ply,selected,teamID) then return end
-                ply:ChatPrint("Не удалось создать монстра: " .. tostring(err))
-                ply.HVM_HasChosenTeam = false
-                ply.HVM_ChoosingTeam = true
-                ply:SetTeam(TEAM_UNASSIGNED)
-                HVM.Classes.PublishSelection(ply,nil)
-                ply:StripWeapons()
-                ply:SetNoDraw(true)
-                ply:SetNotSolid(true)
-                ply:GodEnable()
-                HVM.Teams.OpenPicker(ply)
-                HVM.Teams.BroadcastPickerState()
+                failed_spawn(ply,pending,err)
                 return
             end
             -- Publish the actual mounted variant once the new body exists.
@@ -225,10 +250,10 @@ function GM:PlayerSpawn(ply, transition)
             apply_team_loadout(ply, teamConfig)
         end
 
+        if pending then HVM.Teams.CompletePendingSelection(ply,pending) end
+        HVM.Events.Emit("PlayerSpawned", ply, teamID)
         HVM.Log.Info("Applied " .. tostring(teamConfig.Key) .. " model/loadout to " .. ply:Nick() .. ".")
     end)
-
-    HVM.Events.Emit("PlayerSpawned", ply, teamID)
 end
 
 -- These methods are also called from the inherited Sandbox spawn callbacks.

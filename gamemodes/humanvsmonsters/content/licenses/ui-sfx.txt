@@ -1,0 +1,76 @@
+HVM — downloaded CC0 interface sound effects
+
+Hover: Kenney, Interface Sounds (1.0), click_005.wav.
+https://kenney.nl/assets/interface-sounds
+https://github.com/Calinou/kenney-interface-sounds/blob/master/addons/kenney_interface_sounds/click_005.wav
+The WAV repackage and included original Kenney license text is CC0 1.0:
+https://github.com/Calinou/kenney-interface-sounds/blob/master/LICENSE.txt
+
+Click: Mildly Useless, Piece Place (No. 048), a solid tactile block click.
+https://mildlyuseless.com/res/game-piece-place
+https://mildlyuseless.com/res/sfx/game/game-piece-place.wav
+Key: Mildly Useless, Typing Tick (No. 016), mechanical keyboard sound.
+https://mildlyuseless.com/res/ui-typing-tick
+https://mildlyuseless.com/res/sfx/ui/ui-typing-tick.wav
+Announcement: Mildly Useless, Success Chime (No. 013), single warm bell.
+https://mildlyuseless.com/res/ui-success-chime
+https://mildlyuseless.com/res/sfx/ui/ui-success-chime.wav
+
+Alternate send (kept in content): Slap Alert (Apex North Enterprise), Gentle knock, first soft knock
+from the author's two-knock CC0 recording.
+https://slapalert.com/sounds/gentle-knock
+https://slapalert.com/assets/sounds/gentle-knock.0ce2193e.wav
+Weapon scroll: Kenney Interface Sounds, click_003.wav (see license above).
+https://github.com/Calinou/kenney-interface-sounds/blob/master/addons/kenney_interface_sounds/click_003.wav
+Weapon select: Mildly Useless, Tab Switch (No. 031), muted card flick.
+https://mildlyuseless.com/res/ui-tab-switch
+https://mildlyuseless.com/res/sfx/ui/ui-tab-switch.wav
+Alternate weapon deny (kept in content): Mildly Useless, Miss Dull (No. 037), low non-buzzing thump.
+https://mildlyuseless.com/res/game-miss-dull
+https://mildlyuseless.com/res/sfx/game/game-miss-dull.wav
+Alternate send (kept in content): Mildly Useless, Water Drop (No. 024), downloaded original WAV.
+https://mildlyuseless.com/res/foley-water-drop
+https://mildlyuseless.com/res/sfx/foley/foley-water-drop.wav
+https://mildlyuseless.com/res/license
+
+Previous send (kept in content): Slap Alert (Apex North Enterprise), Soft Pop, first 0.220 s,
+short edge fades, normalized to 0.82 FS.
+https://slapalert.com/sounds/soft-pop
+https://slapalert.com/assets/sounds/soft-pop.4053c9ce.wav
+Current weapon deny: Kenney Interface Sounds, error_004.wav, 0.104 s,
+gentle 3 kHz low-pass, edge fades, normalized to 0.78 FS.
+https://github.com/Calinou/kenney-interface-sounds/blob/master/addons/kenney_interface_sounds/error_004.wav
+
+Current chat receiver: SFXMint, Text Appear UI Pop 73. User-selected
+official download; 0.111814 s, stereo to mono, small edge fades, normalized
+to 0.82 FS. https://sfxmint.com/sounds/ui-pop-73
+Current chat sender: SFXMint, Soft Pop UI Element Appear 02. User-selected
+official download; 0.117800 s, stereo to mono, small edge fades, normalized
+to 0.82 FS. https://sfxmint.com/sounds/ui-element-appear-02
+Both source pages state CC0 commercial use and free redistribution.
+
+All are CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+Commercial games and modifications permitted; attribution provided voluntarily.
+No music or proprietary phone notification recording. Source WAVs were
+downloaded, not synthesized for this project. Changes: gentle low-pass on
+Kenney hover/weapon scroll and the weapon select, brief edge fades,
+peak normalization to 0.78 FS (0.76 for message knock, 0.75 for weapons).
+The announcement bell is trimmed from 0.950 to 0.420 s, weapon deny from
+0.300 to 0.220 s, and message knock is the first 0.170 s of the 0.450 s
+source. Each trim has a smooth fade-out.
+Final PCM16 44.1 kHz mono.
+
+File | source SHA256 | final SHA256
+kenney_hover.wav (0.018866 s) | d6006cd60538f3e02d9d2980bff5fb73481b9d5abf1145761739e09baec640ee | d4ffab2a1d27475b7df855ccb95d5bc0e76436707e124a263c4f7bf17610149f
+tactile_click.wav (0.090 s) | f00c164221c4f89dad37ebc442a7a335b2cc8f5555087f657c19729f85b24f32 | 780130df3a1b66b170a94032960fd06762609128e9ad1448a8b5778d614cddec
+typing_tick.wav (0.100 s) | 604be2b367a76042721001e8a98384cc8dab87e875b4666c40436880f2b0d4d2 | 88f4a4996e1cb888b32dd6f99b8e2029a1512ac488133e0d753da7a1baa25241
+announcement_chime.wav (0.420 s) | e6c2bef9fe80ac111689f0a3353d649bd1156b4e793e778413105c5c97b6f930 | d3437949fa822bdf6df70ab1c44f2039c37a171c6d9c63d53467ec95fcd2236a
+bubble_send.wav (0.160 s) | e1a916a8e0f6872b9ea5038522395b9dc0d034bbc8ecc978f8363e06108d4b8c | 1525fb35bb53d93c2f493dcdf1b446a6385c2fcde6cd109207b526d902009912
+message_knock.wav (0.170 s) | 0ce2193e7d874d3641d3b5cc93c7177c062475dff407824dac1e145666474abe | 4524a63d47dc448f7d9d2359b14f061ffb1a5844b99534c9168f7f9a330a81b5
+weapon_scroll.wav (0.018866 s) | b035afe3fe08b0fd3517c612bdfd362799bffe762d2cbf8f09e6a50322067358 | 0c263e39d286af4c118b24081de89c7119473bea0efc32fc4c4657ac7aeaa078
+weapon_select.wav (0.160 s) | db69b6179012e30db0b54775f28ab2ea31baf2465a03aaa1b5766d95c2c845f6 | b1ee40df1845efc37acad280ddda469c98cd3aa8ba6b53a88dd18e772624167c
+weapon_deny.wav (0.220 s) | 5882daf9344d5f72a1ef3613c6de2a4942a3875f038bdbd0b8dc0dfc984fc677 | 945245eae0cf864295f7273f808a7b210ecbe1f49359d5855e41400d4dd46697
+message_pop.wav (0.220 s) | 4053c9ced2b2aa7bbd86e2d85a27d07a159620b5d66d45b2938339eeb536b008 | 2b002a45906d61b721031752301e2602f739a49075cfff3e9d511190d2899f0a
+weapon_reject.wav (0.103991 s) | 3ac988f34d53623343c77060c950ee5671684eacd9bb382a32d145e011c44984 | a3d36d055e5e48629304dfedbb7cdfef0c72ec62b3c5281e8e43ef0bde302086
+chat_receive_pop.wav (0.111814 s) | c44fd159e90edb76b0b2cbdb29d05311617d1d5f2ab41776fddb7d05203d35f8 | 2a11ef5b01d8a4d2267b7e6dc1ab865f858031ab2bf2987601818062e782c3cc
+chat_send_pop.wav (0.117800 s) | 371d61b257be355f5fe2849f492097a8351b74cadacb4e73eb5fbbfc5191f390 | 485bbb8745d63b2ab4ebf4df7fda8926f1e288c4f785d5c93d4de1c6bae7f215

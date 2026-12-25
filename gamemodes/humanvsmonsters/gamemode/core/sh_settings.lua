@@ -10,7 +10,8 @@ end
 for key,path in pairs({General="general.lua",Teams="gameplay/teams.lua",
     MonsterSlots="gameplay/monster_slots.lua",Progression="gameplay/progression.lua",Rounds="gameplay/rounds.lua",
     QMenu="gameplay/qmenu.lua",Building="gameplay/building.lua",Chat="gameplay/chat.lua",
-    FallDamage="gameplay/fall_damage.lua"}) do
+    FallDamage="gameplay/fall_damage.lua",Fear="gameplay/fear.lua",
+    Movement="gameplay/movement.lua"}) do
     HVM.Config[key] = read(path,true)
 end
 local qmenuTabs=read("qmenu/tabs.lua",true)

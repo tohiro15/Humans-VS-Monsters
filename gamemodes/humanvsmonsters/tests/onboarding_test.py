@@ -64,10 +64,17 @@ HVM.UI.WrapText=function(text) return text,36 end
 HVM.UI.Accent=function() return Color(80,140,230) end
 HVM.UI.Ease=function(t) return math.Clamp(t,0,1) end
 HVM.UI.EntranceProgress=function(t) return math.Clamp(t/0.3,0,1) end
-sounds=0;HVM.UI.PlaySound=function(key) assert(key=='OnboardingOpen');sounds=sounds+1 end
+sounds=0
+function EyePos() return {} end
+file={Exists=function(path,realm) return path=='sound/hvm/ui/onboarding_whoosh.wav' and realm=='GAME' end}
+sound={Play=function(path,_,level,pitch,volume)
+ assert(path=='hvm/ui/onboarding_whoosh.wav' and level==0 and pitch==100 and volume<=0.12)
+ sounds=sounds+1
+end}
 function RunConsoleCommand(name) assert(name=='hvm_help');commands[name]() end
 ''')
 lua.globals().HVM.Config.UI.Onboarding=lua.execute((ROOT/"config/ui/onboarding.lua").read_text("utf-8-sig"))
+lua.globals().HVM.Config.UI.Sounds=lua.execute((ROOT/"config/ui/sounds.lua").read_text("utf-8-sig"))
 lua.execute((ROOT/"ui/cl_onboarding.lua").read_text("utf-8-sig"))
 lua.execute(r'''
 local guide=HVM.Onboarding
@@ -96,23 +103,66 @@ HVM.Scoreboard.Frame=nil;now=90;tick();assert(first.visible and not rawget(first
 HVM.TeamPicker.IsOpen=true;tick();assert(not first.visible)
 HVM.TeamPicker.IsOpen=false;drawHUD=false;tick();assert(not first.visible)
 drawHUD=true;tick();assert(first.visible)
-p.classID='other';tick();assert(first.invalid and not guide.Frame)
+now=now+11;tick();assert(first.invalid and not guide.Frame) -- ten visible seconds + exit slide
 p.classID='builder';guide.Show('builder');assert(not guide.Pending) -- once per connection
 guide.Seen=nil;p.state=2;guide.Show('builder');assert(not guide.Pending and not guide.Frame) -- returning SteamID
 receivers['HVM.Onboarding.Help']();tick();assert(guide.Frame) -- F1/manual help can reopen
 now=now+0.4;tick();assert(guide.Frame.x==16 and sounds==2)
-receivers['HVM.Onboarding.Help']();assert(not guide.Frame and not guide.Pending)
+local moving=guide.Frame
+receivers['HVM.Onboarding.Help']();assert(guide.Frame==moving and not guide.Pending)
+now=now+0.16;tick();local midway=moving.x
+assert(IsValid(moving) and midway<16 and midway>-moving.w-12 and sounds==2)
+-- A rapid second F1 reopens in place; only opening has a sound.
+receivers['HVM.Onboarding.Help']();assert(guide.Frame==moving and moving.x==midway)
+now=now+0.08;tick();assert(moving.x>midway and moving.x<16 and sounds==3)
+local reversed=moving.x
+receivers['HVM.Onboarding.Help']();assert(moving.x==reversed)
+now=now+0.4;tick();assert(moving.invalid and not guide.Frame and sounds==3)
 guide.Show('builder',true);now=now+9;tick();assert(not guide.Pending) -- bounded spawn wait
 guide.Show('builder',true);tick();assert(guide.Frame)
 hooks['HVM.Onboarding.Resize']();assert(not guide.Frame)
 guide.Show('builder',true);tick();local last=guide.Frame
-now=now+25;tick();assert(last.invalid and not guide.Frame)
+now=now+25;tick();assert(IsValid(last) and guide.Frame==last and last.x==16) -- F1 help is indefinite
+local beforeClose=sounds
+receivers['HVM.Onboarding.Help']();assert(IsValid(last) and guide.Frame==last)
+now=now+0.17;tick();assert(last.x<16 and IsValid(last) and sounds==beforeClose)
+now=now+0.2;tick();assert(last.invalid and not guide.Frame and sounds==beforeClose)
+-- Closing while a different UI hides the guide removes it without waiting.
+guide.Show('builder',true);tick();now=now+0.4;tick()
+HVM.Scoreboard.Frame={};tick();assert(not guide.Frame.visible)
+receivers['HVM.Onboarding.Help']();assert(not guide.Frame)
+HVM.Scoreboard.Frame=nil
+-- Resize/death during a closing animation are immediate safe cleanup.
+guide.Show('builder',true);tick();now=now+0.4;tick()
+receivers['HVM.Onboarding.Help']();assert(guide.Frame)
+hooks['HVM.Onboarding.Resize']();assert(not guide.Frame and not guide.Toggle)
+guide.Show('builder',true);tick();now=now+0.4;tick()
+receivers['HVM.Onboarding.Help']();p.alive=false;tick()
+assert(not guide.Frame and not guide.Toggle);p.alive=true
+-- Automatic first-visit exit reverses into an indefinite manual guide.
+guide.Seen=nil;p.state=1
+guide.Show('builder');tick();now=now+0.4;tick()
+now=now+10;tick();local auto=guide.Frame;assert(auto and auto.x<16)
+receivers['HVM.Onboarding.Help']()
+now=now+0.4;tick();assert(guide.Frame==auto and auto.x==16)
+now=now+25;tick();assert(guide.Frame==auto and auto.x==16)
+receivers['HVM.Onboarding.Help']();now=now+0.4;tick();assert(not guide.Frame)
+guide.Seen=nil;p.state=0
+guide.Show('builder');tick();assert(guide.Pending and not guide.Pending.Manual)
+receivers['HVM.Onboarding.Help']();tick();assert(guide.Frame) -- F1 promotes stalled auto guide, not cancel
+receivers['HVM.Onboarding.Help']();assert(not guide.Frame)
+p.classID='';receivers['HVM.Onboarding.Help']();tick();assert(guide.Pending and guide.Pending.Manual)
+p.classID='builder';tick();assert(guide.Frame) -- wait for class replication
+receivers['HVM.Onboarding.Help']();assert(not guide.Frame)
 ''')
 lua.execute(r'''
 helpSent=0;baseCalled=0
 util={AddNetworkString=function(name) assert(name=='HVM.Onboarding.Help') end}
 net.Start=function(name) assert(name=='HVM.Onboarding.Help') end
-net.Send=function(target) assert(target==p);helpSent=helpSent+1 end
+net.Send=function(target)
+ assert(target==p);helpSent=helpSent+1
+ if forwardHelp then receivers['HVM.Onboarding.Help']() end
+end
 GM={BaseClass={ShowHelp=function() baseCalled=baseCalled+1 end}}
 persisted={};records={};loads=0
 HVM.Storage={Fields={'play_seconds','kills'},Load=function(id,done)
@@ -148,9 +198,22 @@ local writeFail=visitor('76561198000000004');writeFail.failWrite=true
 visit(writeFail);assert(writeFail.state==2 and not persisted[writeFail.id])
 local bot=visitor('BOT');bot.bot=true;local count=loads;visit(bot);assert(loads==count and bot.state==0)
 GM:ShowHelp(p);GM:ShowHelp(p);assert(helpSent==1)
-now=now+1;GM:ShowHelp(p);assert(helpSent==2)
+now=now+0.12;GM:ShowHelp(p);assert(helpSent==2) -- less than slide duration
+now=now+0.04;GM:ShowHelp(p);assert(helpSent==2) -- actual spam still denied
 GM:ShowHelp(nil);assert(helpSent==2)
+-- Exercise the complete native server ShowHelp -> net -> client F1 path.
+forwardHelp=true
+local tick=hooks['HVM.Onboarding.FirstSpawn']
+now=now+1;GM:ShowHelp(p);tick()
+now=now+0.4;tick()
+local current=HVM.Onboarding.Frame
+assert(IsValid(current) and current.x==16 and helpSent==3)
+GM:ShowHelp(p);assert(helpSent==4)
+now=now+0.15;tick();local midway=current.x
+assert(IsValid(current) and midway<16)
+GM:ShowHelp(p);assert(helpSent==5 and HVM.Onboarding.Frame==current)
+now=now+0.1;tick();assert(current.x>midway)
 HVM.Config.UI.Onboarding.Enabled=false
-GM:ShowHelp(p);assert(helpSent==2 and baseCalled==1)
+GM:ShowHelp(p);assert(helpSent==5 and baseCalled==1)
 ''')
 print("PASS: persistent first visit/legacy stats, no repeat on reconnect, whoosh & slide, visible-only timer, manual F1 and input safety")

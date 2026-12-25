@@ -1,5 +1,8 @@
 local config=HVM.Config.Building
-local building={States={},Entities={}}
+-- Keep live HP, owned slots and recovery timers across Lua AutoRefresh.
+local building=HVM.Building or {}
+building.States=building.States or {}
+building.Entities=building.Entities or {}
 HVM.Building=building
 
 local count=math.Clamp(math.floor(tonumber(config.MaxProps) or 10),1,63)
@@ -60,6 +63,9 @@ local function clear_slot(ply,state,index,slot,recovery)
 end
 
 local function free_slot(state)
+    local occupied=0
+    for _ in pairs(state.slots) do occupied=occupied+1 end
+    if occupied>=count then return end
     for i=1,count do
         if not state.slots[i] then return i end
     end
@@ -126,6 +132,18 @@ function building.CanSpawn(ply)
     return free_slot(state_for(ply))~=nil
 end
 
+local function bind_removal(ply,state,index,slot)
+    slot.ent:CallOnRemove("HVM.Building.Slot",function()
+        clear_slot(ply,state,index,slot,false)
+    end)
+end
+-- Replace existing callbacks by ID, using the current implementation.
+for ply,state in pairs(building.States) do
+    for index,slot in pairs(state.slots) do
+        if IsValid(slot.ent) then bind_removal(ply,state,index,slot) end
+    end
+end
+
 function building.Register(ply,model,ent)
     if not is_builder(ply) or not IsValid(ent) or building.Entities[ent] then return end
     local state=state_for(ply)
@@ -139,9 +157,7 @@ function building.Register(ply,model,ent)
     local slot={owner=ply,state=state,index=index,ent=ent,model=ent:GetModel() or model}
     state.slots[index]=slot
     building.Entities[ent]=slot
-    ent:CallOnRemove("HVM.Building.Slot",function()
-        clear_slot(ply,state,index,slot,false)
-    end)
+    bind_removal(ply,state,index,slot)
     send(ply,index)
 end
 
@@ -198,6 +214,19 @@ net.Receive(requestName,function(_,ply)
 end)
 HVM.Events.Add("PlayerSpawned","HVM.Building.Snapshot",function(ply)
     send(ply)
+end)
+-- Only a committed human -> monster transition clears pristine objects.
+-- Damaged props and their HP/undo lock remain until destroyed; merely
+-- selecting/rejecting a candidate class must not affect construction.
+HVM.Events.Add("PlayerJoinedTeam","HVM.Building.MonsterTransition",function(ply,side,previous)
+    if previous~=HVM.Constants.Team.HUMANS or side~=HVM.Constants.Team.MONSTERS then return end
+    local state=building.States[ply]
+    if not state then return end
+    local remove={}
+    for _,slot in pairs(state.slots) do
+        if IsValid(slot.ent) and not slot.removalLocked then remove[#remove+1]=slot.ent end
+    end
+    for _,ent in ipairs(remove) do ent:Remove() end
 end)
 hook.Add("PlayerDisconnected","HVM.Building.Disconnect",function(ply)
     local state=building.States[ply]

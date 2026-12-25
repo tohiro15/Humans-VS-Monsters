@@ -1,9 +1,14 @@
 local messages = HVM.Teams.Messages
 
 function HVM.Teams.BroadcastPickerState()
+    local state
     for _, ply in ipairs(player.GetAll()) do
         if IsValid(ply) and ply.HVM_TeamPickerOpen == true then
-            local state = HVM.Teams.GetPickerState(ply)
+            -- All recipients share the roster counts; only the permission to
+            -- retain an occupied monster slot differs by recipient.
+            state = state or HVM.Teams.GetPickerState()
+            state.CanJoinMonsters = state.MonsterAvailable > 0
+                or ply:Team() == HVM.Config.Teams.Monsters.ID
             net.Start(messages.UPDATE)
             HVM.Teams.WritePickerState(state)
             net.Send(ply)
@@ -12,7 +17,7 @@ function HVM.Teams.BroadcastPickerState()
 end
 
 function HVM.Teams.OpenPicker(ply)
-    if not IsValid(ply) or not ply:IsPlayer() then return false end
+    if not IsValid(ply) or not ply:IsPlayer() or ply.HVM_PendingSelection then return false end
 
     ply.HVM_TeamPickerOpen = true
     ply.HVM_ChoosingTeam = not ply.HVM_HasChosenTeam
@@ -41,7 +46,7 @@ function HVM.Teams.OpenPicker(ply)
 end
 
 local function close_picker(ply)
-    if not IsValid(ply) or ply.HVM_HasChosenTeam ~= true then return false end
+    if not IsValid(ply) or ply.HVM_HasChosenTeam ~= true or ply.HVM_PendingSelection then return false end
     if ply.HVM_TeamPickerOpen ~= true then return false end
 
     ply.HVM_TeamPickerOpen = false
@@ -61,9 +66,52 @@ local function reject_selection(ply, reason)
     net.Send(ply)
 end
 
+local function finish_selection(ply, teamID, previousTeam)
+    ply.HVM_PendingSelection = nil
+    ply.HVM_HasChosenTeam = true
+    ply.HVM_ChoosingTeam = false
+    ply.HVM_TeamPickerOpen = false
+    net.Start(messages.CHOSEN)
+    net.Send(ply)
+    HVM.Events.Emit("PlayerJoinedTeam", ply, teamID, previousTeam)
+    HVM.Teams.BroadcastPickerState()
+    local teamName = team.GetName(teamID) or tostring(teamID)
+    HVM.Log.Info(ply:Nick() .. " joined team " .. teamName .. ".")
+end
+
+-- NPC possession happens in PlayerSpawn's deferred callback. A reservation
+-- occupies its team slot, but no success, statistics or team-change cleanup
+-- may occur until the actual body exists.
+function HVM.Teams.CompletePendingSelection(ply, pending)
+    if not pending or ply.HVM_PendingSelection ~= pending or ply:Team() ~= pending.teamID
+        or ply.HVM_ClassID ~= pending.classID then return false end
+    finish_selection(ply, pending.teamID, pending.previousTeam)
+    return true
+end
+
+function HVM.Teams.FailPendingSelection(ply, pending, reason)
+    if not pending or ply.HVM_PendingSelection ~= pending then return false end
+    ply.HVM_PendingSelection = nil
+    local previous = HVM.Classes.Get(pending.previousClass)
+    local restore = pending.previousTeam and previous and previous.Team == pending.previousTeam
+        and HVM.Classes.IsAvailable(previous)
+    ply.HVM_HasChosenTeam = restore == true
+    ply.HVM_ClassID = restore and pending.previousClass or nil
+    ply.HVM_AbilityLoadout = restore and pending.previousLoadout or nil
+    ply.HVM_ChoosingTeam = not restore
+    ply:SetTeam(restore and pending.previousTeam or TEAM_UNASSIGNED)
+    ply:Spawn()
+    -- Restore through the normal spawn path, rather than leaving a hidden
+    -- player with the failed controlled body or an invalid movement mode.
+    HVM.Teams.OpenPicker(ply)
+    reject_selection(ply, reason)
+    HVM.Teams.BroadcastPickerState()
+    return true
+end
+
 function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
     if not IsValid(ply) or not ply:IsPlayer() then return end
-    if ply.HVM_TeamPickerOpen ~= true then return end
+    if ply.HVM_TeamPickerOpen ~= true or ply.HVM_PendingSelection then return end
 
     local now = CurTime()
     if (ply.HVM_NextChoice or 0) > now then return end
@@ -93,26 +141,32 @@ function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
     for index, value in ipairs(loadout) do
         if not ply.HVM_AbilityLoadout or ply.HVM_AbilityLoadout[index] ~= value then changedLoadout = true end
     end
-    -- Confirmed changes use the same spawn/cleanup path as switching sides.
+    local needsSpawn = not sameTeam or changedClass or changedLoadout
+    local deferred = needsSpawn and (class.Backend or "player") ~= "player"
+    if deferred then
+        ply.HVM_PendingSelection = {
+            teamID=teamID, classID=classID, previousTeam=previousTeam,
+            previousClass=ply.HVM_ClassID, previousLoadout=ply.HVM_AbilityLoadout
+        }
+        ply.HVM_ChoosingTeam = true
+    else
+        ply.HVM_TeamPickerOpen = false
+        ply.HVM_ChoosingTeam = false
+        ply.HVM_HasChosenTeam = true
+    end
     ply.HVM_ClassID = classID
     ply.HVM_AbilityLoadout = loadout
-    ply.HVM_TeamPickerOpen = false
-    ply.HVM_ChoosingTeam = false
-    ply.HVM_HasChosenTeam = true
     HVM.Classes.PublishSelection(ply,class)
     ply:SetTeam(teamID)
-    if not sameTeam or changedClass or changedLoadout then
-        ply:Spawn()
+    if needsSpawn then ply:Spawn() end
+
+    if deferred then
+        -- The body provider now owns completion. Broadcast the reserved slot
+        -- while the picker remains open (no CHOSEN yet).
+        if ply.HVM_PendingSelection then HVM.Teams.BroadcastPickerState() end
+        return
     end
-
-    net.Start(messages.CHOSEN)
-    net.Send(ply)
-
-    HVM.Events.Emit("PlayerJoinedTeam", ply, teamID, previousTeam)
-    HVM.Teams.BroadcastPickerState()
-
-    local teamName = team.GetName(teamID) or tostring(teamID)
-    HVM.Log.Info(ply:Nick() .. " joined team " .. teamName .. ".")
+    finish_selection(ply, teamID, previousTeam)
 end
 
 net.Receive(messages.CHOOSE, function(_, ply)
@@ -129,14 +183,15 @@ net.Receive(messages.CHOOSE, function(_, ply)
     HVM.Teams.Choose(ply, teamID, classID, choices)
 end)
 
-net.Receive(messages.OPEN_REQUEST, function(_, ply)
-    if not IsValid(ply) then return end
-
+local function request_picker(ply)
+    if not IsValid(ply) or not ply:IsPlayer() or ply.HVM_PendingSelection then return end
     local now = CurTime()
     if (ply.HVM_NextPickerRequest or 0) > now then return end
     ply.HVM_NextPickerRequest = now + 0.75
-
     HVM.Teams.OpenPicker(ply)
+end
+net.Receive(messages.OPEN_REQUEST, function(_, ply)
+    request_picker(ply)
 end)
 
 net.Receive(messages.CLOSE_REQUEST, function(_, ply)
@@ -147,7 +202,7 @@ end)
 -- Optional server-console helper: hvm_open_team_picker <player name fragment>
 concommand.Add("hvm_open_team_picker", function(caller, _, args)
     if IsValid(caller) then
-        HVM.Teams.OpenPicker(caller)
+        request_picker(caller)
         return
     end
 

@@ -1,8 +1,10 @@
+-- HVM: Связь технических ID вкладок Q-меню с ключами разрешений SAM.
 -- ТЕХНИЧЕСКОЕ сопоставление ID вкладок и прав SAM. Обычно менять не нужно.
 -- CreationTabs = вкладки СЛЕВА: списки, оружие, энтити, NPC, транспорт и т.д.
 -- ToolTabs = вкладки СПРАВА: инструменты, настройки DrGBase, утилиты.
 -- Этот файл нужен только при подключении новой вкладки стороннего аддона.
 return {
+    -- HVM: Левые вкладки создания объектов; ключ — внутреннее имя вкладки, значение — категория прав.
     CreationTabs = {
         ["#spawnmenu.content_tab"] = "spawnlists",
         ["#spawnmenu.category.weapons"] = "weapons",
@@ -14,5 +16,6 @@ return {
         ["#spawnmenu.category.dupes"] = "dupes",
         DrGBase = "drgbase",
     },
+    -- HVM: Правые вкладки инструментов и утилит; не локализованные названия.
     ToolTabs = { AAAAAAA_Main = "tools", Utilities = "utilities", DrGBase = "drgbase_tools" },
 }

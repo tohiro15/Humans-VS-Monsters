@@ -6,7 +6,32 @@ local messages, theme = HVM.Teams.Messages, HVM.UI.Theme
 if IsValid(picker.Frame) then picker.Frame:Remove() end
 picker.Frame, picker.IsOpen, picker.StatusText = nil, false, ""
 
-local play_sound, label, action = HVM.UI.PlaySound, HVM.UI.Label, HVM.UI.Button
+local label = HVM.UI.Label
+local function play_sound(key)
+    -- Avoid holding a stale shared helper across client AutoRefresh.
+    if HVM.UI.PlaySound then HVM.UI.PlaySound(key) end
+end
+local function hover_sound(button)
+    local enter=button.OnCursorEntered
+    button.OnCursorEntered=function(self)
+        if enter then enter(self) end
+        if IsValid(self) and self:IsEnabled()~=false then play_sound("TeamPickerHover") end
+    end
+    return button
+end
+local function sounded_button(button)
+    hover_sound(button)
+    local click=button.DoClick
+    button.DoClick=function(self,...)
+        if not IsValid(self) or self:IsEnabled()==false then return end
+        play_sound("TeamPickerSelect")
+        if click then return click(self,...) end
+    end
+    return button
+end
+local function action(parent,text,callback,accent)
+    return sounded_button(HVM.UI.Button(parent,text,callback,accent))
+end
 
 local function dismiss_confirmation()
     local open = IsValid(picker.Confirmation)
@@ -341,7 +366,6 @@ local function create_frame()
             net.WriteUInt(3, 3)
             for i = 1, 3 do net.WriteString(picker.SelectedAbilities[i] or "") end
             net.SendToServer()
-            play_sound("TeamPickerSelect")
         end
         local deploy = action(footer, "ВСТУПИТЬ В ИГРУ  →", function()
             if IsValid(picker.Confirmation) then return end
@@ -354,7 +378,11 @@ local function create_frame()
                 end
             end
             if changed then
-                picker.Confirmation = HVM.UI.Confirm(frame,"Вы уверены, что хотите поменять набор и класс?",submit,accent)
+                local warning="Вы уверены, что хотите поменять набор и класс?"
+                if ply:Team()==HVM.Constants.Team.HUMANS and side.ID==HVM.Constants.Team.MONSTERS then
+                    warning="Перейти за монстров? Целые постройки исчезнут, повреждённые останутся до разрушения."
+                end
+                picker.Confirmation = HVM.UI.Confirm(frame,warning,submit,accent,sounded_button)
             else submit() end
         end, true)
         deploy.HVMDeploy = true
@@ -429,7 +457,6 @@ local function create_frame()
                     if locked then return end
                     picker.SelectedAbilities[hints[slot].Slot] = option.ID
                     slotButtons[slot].HVMChoice = option.Name
-                    play_sound("TeamPickerSelect")
                 end)
                 row.HVMAbilityOption = option.ID
                 row:Dock(TOP)
@@ -501,7 +528,9 @@ local function create_frame()
         navigation(picker.ShowSides)
         carouselLayer = vgui.Create("DPanel",content)
         carouselLayer:SetSize(ScrW(),ScrH())
+        carouselLayer:SetZPos(0)
         carouselLayer.Paint = nil
+        local layer=carouselLayer
         local classes = HVM.Classes.List(side.ID)
         if #classes == 0 then
             local empty = label(content,"Для этой стороны пока нет доступных классов.","Heading",theme.Muted,100)
@@ -539,20 +568,25 @@ local function create_frame()
             if IsValid(right) then right:SetVisible(cursor<#classes) end
         end
         local function move(amount)
+            if picker.Stage~="classes" or not IsValid(layer) then return end
             if (picker.SlideUntil or 0)>RealTime() then return end
             local nextCursor = cursor+amount
             if nextCursor<1 or nextCursor>#classes then return end
             cursor = nextCursor
             picker.SlideUntil = RealTime()+duration
             for index,card in ipairs(cards) do
-                card.HVMFrom = card.HVMTarget
+                card.HVMFrom = card.HVMLayout or card.HVMTarget
                 card.HVMTarget = target(index)
                 card.HVMStarted = RealTime()
                 card:SetVisible(math.abs(index-cursor)<=2)
                 card:SetZPos(index==cursor and 5 or 1)
+                -- Outgoing invisible/faded cards must not intercept clicks.
+                local clickable=math.abs(index-cursor)<=1
+                card:SetMouseInputEnabled(clickable)
+                card.HVMHitbox:SetMouseInputEnabled(clickable)
             end
             refresh_navigation()
-            play_sound("TeamPickerHover")
+            return true
         end
         move_class = move
         for index,class in ipairs(classes) do
@@ -560,6 +594,11 @@ local function create_frame()
             cards[index] = card
             card.HVMClassID = class.ID
             card:SetText("")
+            -- DButton inherits DLabel's double-click handler: its default
+            -- DoDoubleClick is empty, swallowing a rapid second selection.
+            card:SetDoubleClickingEnabled(false)
+            card:SetZPos(index==cursor and 5 or 1)
+            card:SetMouseInputEnabled(math.abs(index-cursor)<=1)
             card.HVMLayout, card.HVMTarget = target(index), target(index)
             local material = artwork(art_key(side,class))
             local model = portrait(card,side,class,material)
@@ -582,6 +621,20 @@ local function create_frame()
             blurb:SetContentAlignment(7)
             local cta = label(body,class_available(class) and "О КЛАССЕ  →" or "НЕДОСТУПНО  ×","Small",accent,24)
             cta:Dock(NODOCK)
+            -- One transparent hit surface covers portrait, description and CTA.
+            -- It avoids child panels ambiguously taking the parent's mouse input.
+            local hitbox=vgui.Create("DButton",card)
+            card.HVMHitbox=hitbox
+            hitbox.HVMClassHitbox=class.ID
+            hitbox:SetText("")
+            hitbox.Paint=function() end
+            hitbox:SetDoubleClickingEnabled(false)
+            hitbox:SetKeyboardInputEnabled(false)
+            hitbox:SetMouseInputEnabled(math.abs(index-cursor)<=1)
+            hitbox:SetZPos(30)
+            hover_sound(hitbox)
+            hover_sound(card)
+            hitbox.DoClick=function() if IsValid(card) then card:DoClick() end end
             card.Paint = function(self,aw,ah)
                 local border = self.HVMLayout.open>0.5 and accent or theme.Border
                 draw.RoundedBox(10,0,0,aw,ah,Color(border.r,border.g,border.b,65))
@@ -591,6 +644,9 @@ local function create_frame()
                 end)
             end
             card.Think = function(self)
+                -- A settled card does not need repeated geometry/Z-order
+                -- invalidation while the VGUI button is pressed or hovered.
+                if self.HVMGeometryReady and not self.HVMStarted then return end
                 local t = self.HVMStarted and math.min(1,(RealTime()-self.HVMStarted)/duration) or 1
                 t=HVM.UI.Ease(t)
                 local a,b = self.HVMFrom or self.HVMTarget,self.HVMTarget
@@ -599,7 +655,8 @@ local function create_frame()
                 self.HVMLayout = layout
                 self:SetPos(layout.x,layout.y)
                 self:SetSize(layout.w,layout.h)
-                self:SetZPos(index==cursor and 5 or 1)
+                hitbox:SetPos(0,0)
+                hitbox:SetSize(layout.w,layout.h)
                 local distance=(layout.x+layout.w/2-ScrW()/2)/spacing
                 self.HVMEdgeAlpha=HVM.UI.CarouselAlpha(distance,carouselConfig.FadeStart or 1.02,carouselConfig.FadeEnd or 1.90)
                 self:SetAlpha(self.HVMEdgeAlpha)
@@ -638,11 +695,19 @@ local function create_frame()
                 end
                 cta:SetPos(0,math.max(0,full-24))
                 cta:SetSize(layout.w-28,24)
+                if t>=1 then
+                    self.HVMGeometryReady=true
+                    self.HVMStarted,self.HVMFrom=nil,nil
+                end
             end
             card.DoClick = function()
-                if (picker.SlideUntil or 0)>RealTime() then return end
-                if index==cursor then show_detail(side,class)
-                elseif math.abs(index-cursor)==1 then move(index-cursor) end
+                if not IsValid(card) or picker.Stage~="classes" or currentSide~=side then return end
+                -- A second click on the chosen card is an explicit request
+                -- for details, even before its 0.30s slide has finished.
+                if index==cursor then
+                    play_sound("TeamPickerSelect")
+                    show_detail(side,class)
+                elseif math.abs(index-cursor)==1 and move(index-cursor) then play_sound("TeamPickerSelect") end
             end
             card:Think()
         end
@@ -652,10 +717,14 @@ local function create_frame()
             left = action(content,"←",function() move(-1) end)
             left:SetPos(ScrW()/2-outer-48,y)
             left:SetSize(38,40)
+            left:SetZPos(10)
+            left:SetDoubleClickingEnabled(false)
             left.HVMCarouselArrow, left.HVMDirection = true,-1
             right = action(content,"→",function() move(1) end)
             right:SetPos(ScrW()/2+outer+10,y)
             right:SetSize(38,40)
+            right:SetZPos(10)
+            right:SetDoubleClickingEnabled(false)
             right.HVMCarouselArrow, right.HVMDirection = true,1
             refresh_navigation()
         end
@@ -726,7 +795,7 @@ local function create_frame()
                 end
                 draw.SimpleText(text,"HVM.UI.Small",22,ah-24,unavailable(side) and theme.Muted or HVM.UI.Accent(side.ID))
             end
-            button.OnCursorEntered = function() play_sound("TeamPickerHover") end
+            hover_sound(button)
             button.DoClick = function()
                 if (picker.IntroUntil or 0)>RealTime() then return end
                 if unavailable(side) then return end
@@ -741,8 +810,8 @@ local function create_frame()
             return true
         end
         if picker.Stage=="classes" and move_class then
-            if key==KEY_LEFT then move_class(-1) return true end
-            if key==KEY_RIGHT then move_class(1) return true end
+            if key==KEY_LEFT then if move_class(-1) then play_sound("TeamPickerSelect") end return true end
+            if key==KEY_RIGHT then if move_class(1) then play_sound("TeamPickerSelect") end return true end
         end
         if key == KEY_ESCAPE and picker.Stage == "details" then show_classes(currentSide) return true end
         if key == KEY_ESCAPE and picker.Stage == "classes" then picker.ShowSides() return true end

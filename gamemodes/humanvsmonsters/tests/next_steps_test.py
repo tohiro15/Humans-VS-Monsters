@@ -66,6 +66,7 @@ end
 function E:sam_get_pdata() return self.mutedUntil end
 function E:IsBot() return false end
 function E:SteamID64() return self.id end
+function E:UserID() return tonumber(self.id:sub(-2)) end
 function E:AddFrags(n) self.frags=(self.frags or 0)+n end
 function E:AddDeaths(n) self.deaths=(self.deaths or 0)+n end
 function E:KillSilent() self.dead=true;hook.Run('PlayerSilentDeath',self) end
@@ -102,7 +103,7 @@ GM={BaseClass={
 }}
 HVM={Config={},Classes={ForPlayer=function(p) return p.class end},Monsters={},Constants={Team={MONSTERS=2,HUMANS=1}},
   Teams={IsPlayableTeam=function(id) return id==1 or id==2 end},
-  Storage={},Log={Warn=noop},Events={Add=noop}}
+  Storage={},Log={Warn=noop},Events={Add=function(event,id,fn) hook.Add('HVM.'..event,id,fn) end}}
 function HVM.Monsters.GetBody(p) return p.body end
 function HVM.Monsters.ResolvePlayer(ent)
   if not IsValid(ent) then return end
@@ -150,7 +151,7 @@ load("building/sv_props.lua")
 load("players/sv_damage.lua")
 lua.execute(r'''
 local b=HVM.Building
-local props={}
+props={}
 for i=1,10 do
   assert(b.CanSpawn(builder));props[i]=entity('Prop',false,nil,0);b.Register(builder,props[i].model,props[i])
 end
@@ -180,10 +181,24 @@ assert(hook.Run('CanProperty',builder,'remover',p)==false)
 assert(hook.Run('CanUndo',builder,{Owner=builder,Entities={p}})==false)
 assert(hook.Run('PreUndo',{Owner=builder,Entities={p}})==false)
 assert(not p.removed and not b.CanSpawn(builder))
+''')
+# Reload with existing damaged prop and all ten slots still in use.
+load("building/sv_props.lua")
+lua.execute(r'''
+local b=HVM.Building
+local p=props[1]
+local phys=physics()
+assert(b.IsRemovalLocked(p) and b.IsProtectedProp(p) and not b.CanSpawn(builder))
+assert(hook.Run('CanUndo',builder,{Owner=builder,Entities={p}})==false)
 local hit=damage(monster.body,39)
 assert(hook.Run('EntityTakeDamage',p,hit)==true and p.nw['HVM.PropHP']==60 and hit.damage==0)
 phys.moving=true;GM:OnPhysgunFreeze(nil,phys,p,builder);assert(p.nw['HVM.PropHP']==60 and b.IsRemovalLocked(p))
 hook.Run('EntityTakeDamage',p,damage(monster.body,60));assert(p.removed and not b.CanSpawn(builder))
+''')
+# Old recovery callback must still release its original slot after AutoRefresh.
+load("building/sv_props.lua")
+lua.execute(r'''
+local b=HVM.Building
 advance(HVM.Config.Building.RecoverySeconds-0.1);assert(not b.CanSpawn(builder))
 advance(0.2);assert(b.CanSpawn(builder))
 local selfProp=props[2];GM:OnPhysgunFreeze(nil,physics(),selfProp,builder)
@@ -191,6 +206,17 @@ hook.Run('EntityTakeDamage',selfProp,damage(builder,100));assert(selfProp.remove
 props[3]:Remove();assert(b.States[builder].slots[3]==nil)
 local flat=props[4];assert(not b.IsProtectedProp(flat))
 assert(hook.Run('EntityTakeDamage',flat,damage(monster,100))==nil)
+-- Other human class and failed/rejected selection emit no committed side change.
+local saved=props[5];GM:OnPhysgunFreeze(nil,physics(),saved,builder)
+hook.Run('EntityTakeDamage',saved,damage(monster.body,1))
+hook.Run('HVM.PlayerJoinedTeam',builder,1,1);assert(not saved.removed and not props[6].removed)
+builder.side=2
+hook.Run('HVM.PlayerJoinedTeam',builder,2,1)
+assert(b.IsRemovalLocked(saved) and not saved.removed and b.IsProtectedProp(saved))
+assert(props[4].removed and props[6].removed and props[10].removed)
+assert(hook.Run('CanProperty',builder,'remove',saved)==false)
+hook.Run('EntityTakeDamage',saved,damage(monster.body,99));assert(saved.removed)
+builder.side=1
 hook.Run('PostCleanupMap');assert(b.CanSpawn(builder) and not b.IsProtectedProp(props[5]))
 ''')
 print("PASS: ten slots, freeze and HP, locked damaged props including tiny damage, remover/undo/cleanup, recovery and reset")
@@ -207,6 +233,7 @@ end
 assert(c.Route(builder,'локальное','local'))
 local entry=sent[#sent]
 assert(entry.name==c.MessageNet and entry.values[4]=='local')
+assert(entry.values[1]:match(':u1$'))
 assert(sentTo(builder,entry) and sentTo(monster,entry) and sentTo(victim,entry) and not sentTo(far,entry))
 assert(not c.Route(builder,'too fast','local'))
 far.pos.x=800;advance(1);assert(c.Route(builder,'boundary','local'));assert(sentTo(far,sent[#sent]))
@@ -229,11 +256,12 @@ advance(1);assert(c.Route(builder,'!g hello','local'))
 assert(sent[#sent].values[4]=='global' and sentTo(far,sent[#sent]))
 advance(1);assert(c.Route(builder,'/b hello','local'));assert(sent[#sent].values[4]=='global')
 advance(1);assert(not c.Route(builder,'!a denied','local')) -- announcement rank alone not enough
-assert(sent[#sent].recipients==builder and sent[#sent].values[4]=='system')
+assert(sent[#sent].recipients==builder and sent[#sent].values[4]=='system' and sent[#sent].values[1]:match(':s$'))
 builder.seeAdmin=true;victim.seeAdmin=true;far.admin=true
 advance(1);assert(c.Route(builder,'/a secret','local'))
 entry=sent[#sent]
 assert(entry.values[4]=='admin' and entry.values[5]=='secret' and sentTo(builder,entry) and sentTo(victim,entry))
+assert(entry.values[1]:match(':u1$'))
 assert(not sentTo(monster,entry) and not sentTo(far,entry))
 advance(1);reads={2,'second secret'};net.receivers[c.SubmitNet](180,builder)
 entry=sent[#sent];assert(entry.values[4]=='admin' and entry.values[5]=='second secret' and not sentTo(far,entry))
@@ -247,6 +275,11 @@ victim.seeAdmin=false;advance(1);assert(c.Route(builder,'!a last','local'));asse
 assert(c.Parse('!a','local')==nil and c.Parse('/A','local')==nil and c.Parse('!g','local')==nil)
 assert(hook.Run('PlayerSay',victim,'/pm Friend legacy')=='' and victim.said=='!pm Friend legacy')
 assert(hook.Run('PlayerSay',victim,'@ report')==nil and hook.Run('PlayerSay',victim,'!asay report')==nil)
+local beforeServerSay=#sent
+assert(hook.Run('PlayerSay',NULL,'Native console say')==nil)
+assert(hook.Run('PlayerSay',NULL,'/pm console text')==nil and #sent==beforeServerSay)
+advance(1);assert(hook.Run('PlayerSay',victim,'Local console say')=='')
+assert(sent[#sent].values[4]=='local' and sent[#sent].values[1]:match(':u4$'))
 -- Channel ID 3 is announcement: exact grant, all connected recipients,
 -- distinct announcement cooldown and no fallback when the sender is denied.
 advance(5);reads={3,'Direct notice'};net.receivers[c.SubmitNet](180,builder)
@@ -265,7 +298,14 @@ reads={true};net.receivers[c.TypingNet](1,builder);assert(builder:GetNW2Bool('HV
 advance(HVM.Config.Chat.TypingTimeout+1);timers['HVM.Chat.TypingTimeout']()
 assert(not builder:GetNW2Bool('HVM.ChatTyping',true))
 ''')
-print("PASS: local distance, global/announce/admin recipients, exact SAM grant and aliases, literal nested commands, native reports, mute/rate and typing")
+lua.execute("lastChatID=sent[#sent].values[1];oldChatSerial=HVM.Chat.MessageSerial")
+load("chat/sv_chat.lua")
+lua.execute(r"""
+advance(1);assert(HVM.Chat.Route(builder,'After refresh','global'))
+assert(HVM.Chat.MessageSerial==oldChatSerial+1 and sent[#sent].values[1]~=lastChatID)
+assert(sent[#sent].values[1]:match(':u1$'))
+""")
+print("PASS: local distance, global/announce/admin recipients, trusted sender IDs, unique sequence on refresh, exact SAM grant and aliases, literal nested commands, native reports, mute/rate and typing")
 
 load("players/sv_killcredit.lua")
 load("players/sv_stats.lua")

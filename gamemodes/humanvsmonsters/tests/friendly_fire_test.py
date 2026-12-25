@@ -51,6 +51,11 @@ blocked(b2,projectile)
 blocked(m2,world,projectile) -- explosions carrying their source on the inflictor
 allowed(h2,h1);allowed(m2,h1);allowed(h1,b1);allowed(other,b1)
 allowed(m1,m1);allowed(b1,b1);allowed(m1,world) -- self and environmental damage
+m1.HVM_PendingSelection={}
+blocked(m1,h1);blocked(m1,world);blocked(h1,m1)
+allowed(b1,h1) -- the real NPC body is not made immune during provider start
+m1.HVM_PendingSelection=nil
+allowed(m1,h1);allowed(b1,h1)
 local npc=entity{npc=true,owner=m1}
 allowed(npc,b2);allowed(b2,npc) -- ordinary NPCs remain independent of spawn owner
 local stale=entity{nextbot=true,HVM_BodyOwner=m1}

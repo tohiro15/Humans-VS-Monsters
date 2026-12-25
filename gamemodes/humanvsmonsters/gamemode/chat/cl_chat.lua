@@ -15,7 +15,8 @@ for event,id in pairs({
     PlayerBindPress="HVM.Chat.Key", StartChat="HVM.Chat.NativeOpen",
     OnPauseMenuShow="HVM.Chat.CloseOnEscape", OnScreenSizeChanged="HVM.Chat.Resize",
     HUDShouldDraw="HVM.Chat.HideStock", HUDPaint="HVM.Chat.ClosedHUD",
-    ShutDown="HVM.Chat.Close"
+    Think="HVM.Chat.AnnouncementAudio", ShutDown="HVM.Chat.Close",
+    ChatText="HVM.Chat.ServerText", OnPlayerChat="HVM.Chat.ServerPlayerChat"
 }) do hook.Remove(event,id) end
 timer.Remove("HVM.Chat.OpenTick")
 net.Receive(hvm.MessageNet,function() end)
@@ -24,6 +25,7 @@ hvm.UIGeneration=generation
 if not cfg.Enabled then hvm.NativeAddText=nil return end
 local function current() return generation==hvm.UIGeneration and HVM.Config.Chat.Enabled end
 local ui,theme=HVM.UI,HVM.UI.Theme
+if ui.RefreshSoundConfig then ui.RefreshSoundConfig() end
 local limit=math.Clamp(cfg.MaxCharacters or 280,1,1000)
 local historyLimit=math.Clamp(cfg.HistoryLimit or 100,1,300)
 local messages,ids,rows={}, {}, {}
@@ -32,18 +34,40 @@ local history,historyAt,draft=publicHistory,1,""
 local filter="all"
 local tabs,commands,matches={}, {}, {}
 local active,dismissed=1,false
-local frame,entry,log,suggestions,suggestionList,counter,notice,announce,contextMenu
+local frame,entry,log,suggestions,suggestionList,counter,notice,contextMenu
 local savedX,savedY
 local open,updating=false,false
 local localID,lastStaffKey=0,nil
 hvm.IsOpen=false
 
 local font={Title="HVM.UI.ChatTitle",Body="HVM.UI.ChatBody",Name="HVM.UI.ChatName",
-    Meta="HVM.UI.ChatMeta",Tab="HVM.UI.ChatTab"}
-local blue=theme.ChatGlobal or Color(139,201,250)
+    Meta="HVM.UI.ChatMeta",Tab="HVM.UI.ChatTab",ChannelTab="HVM.UI.ChatChannelTab",ChannelTag="HVM.UI.ChatChannelTag",
+    OpenBody="HVM.UI.ChatOpenBody",OpenTime="HVM.UI.ChatOpenTime"}
+-- Keep the same font families in both chat views: Russo One establishes
+-- hierarchy for names/labels, Roboto Medium makes message text readable.
+-- Recreate these fonts here so a live Lua refresh doesn't retain the old set.
+local channelFonts=HVM.Config.UI.Fonts or {}
+local themePath=HVM.LuaRoot and HVM.LuaRoot.."config/ui/theme.lua"
+if (not channelFonts.ChatName or channelFonts.ChatName[3]~="Russo One"
+    or not channelFonts.ChatBody or channelFonts.ChatBody[3]~="Roboto")
+    and themePath and include and file and file.Exists and file.Exists(themePath,"LUA") then
+    local latest=include(themePath)
+    if istable(latest) and istable(latest.Fonts) then channelFonts=latest.Fonts end
+end
+for key,fallback in pairs({ChatChannelTab={14,400,"Russo One"},ChatChannelTag={12,400,"Russo One"},
+    ChatName={16,400,"Russo One"},ChatBody={17,500,"Roboto"},ChatMeta={13,500,"Roboto"},
+    ChatOpenBody={18,500,"Roboto"},ChatOpenTime={14,500,"Roboto"}}) do
+    local data=channelFonts[key] or fallback
+    surface.CreateFont("HVM.UI."..key,{font=data[3],size=data[1],weight=data[2],extended=true,antialias=true})
+end
+local hudBlue=theme.ChatGlobal or Color(139,201,250)
+local blue=theme.ChatOpenGlobal or Color(159,190,218)
 local channels={["local"]="ЛОКАЛЬНЫЙ",global="ГЛОБАЛЬНЫЙ",announce="ОБЪЯВЛЕНИЕ",admin="АДМИНЫ",system="СИСТЕМА"}
-local channelColors={["local"]=theme.ChatLocal or Color(153,219,178),global=blue,
+local hudChannelColors={["local"]=theme.ChatLocal or Color(153,219,178),global=hudBlue,
     announce=theme.ChatAnnouncement or theme.Danger,admin=theme.ChatAdmin or Color(255,103,114),system=theme.Muted}
+local channelColors={["local"]=theme.ChatOpenLocal or Color(171,201,194),global=blue,
+    announce=theme.ChatOpenAnnouncement or Color(220,188,140),
+    admin=theme.ChatOpenAdmin or Color(224,149,154),system=theme.Muted}
 local tabData={{"all","Все"},{"local","Локальный"},{"global","Глобальный"},{"announce","Объявления"},{"admin","Админы"}}
 local palette={Window=theme.ChatWindow or theme.Background,Header=theme.ChatHeader or theme.Surface,
     Log=theme.ChatLog or theme.Background,Card=theme.ChatCard or theme.Surface,
@@ -69,25 +93,46 @@ local function send_tint()
     local alias=hvm.ChannelAlias(text:match("^(%S+)"))
     return channelColors[alias or default_channel()]
 end
-local nextSoundTime=0
+local nextSoundTime,nextAnnouncementSound=0,0
 local function chat_sound(key)
     local sounds=HVM.Config.UI.Sounds or {}
     local path=sounds[key]
     local volume=math.Clamp(tonumber(sounds[key.."Volume"]) or 0,0,0.2)
-    if not current() or not open or not isstring(path) or path=="" or volume==0 then return end
+    local notice=key=="ChatSend" or key=="ChatReceive" or key=="ChatAnnouncement"
+    if not current() or (not open and not notice) or not isstring(path) or path=="" or volume==0 then return end
+    if path:sub(1,4)=="hvm/" and file and file.Exists and not file.Exists("sound/"..path,"GAME") then return end
     local now=RealTime()
-    if now<nextSoundTime then return end
-    nextSoundTime=now+0.055
+    if key=="ChatAnnouncement" then
+        -- The queue only calls this when the previous chime has finished.
+        local duration=SoundDuration and tonumber(SoundDuration(path)) or 0.42
+        nextAnnouncementSound=now+math.max(0.45,(duration or 0.42)+0.03)
+    elseif not notice then
+        -- Only UI interactions are rate-limited. Each distinct accepted
+        -- chat message gets one notification, independently of typing.
+        if now<nextSoundTime then return end
+        nextSoundTime=now+0.08
+    end
     sound.Play(path,EyePos(),0,100,volume)
+    return true
 end
-local function sound_button(button)
+-- Distinct accepted messages from two moderators may arrive together.
+-- Keep one chime for each unique ID, serialized to avoid stacking sounds.
+local pendingAnnouncementSounds=0
+local function flush_announcement_sound()
+    if not current() then pendingAnnouncementSounds=0 return end
+    if pendingAnnouncementSounds==0 or RealTime()<nextAnnouncementSound then return end
+    pendingAnnouncementSounds=pendingAnnouncementSounds-1
+    if not chat_sound("ChatAnnouncement") then pendingAnnouncementSounds=0 end
+end
+hook.Add("Think","HVM.Chat.AnnouncementAudio",flush_announcement_sound)
+local function sound_button(button,hoverOnly)
     local enter,click=button.OnCursorEntered,button.DoClick
     button.OnCursorEntered=function(self)
         if enter then enter(self) end
         chat_sound("ChatHover")
     end
     button.DoClick=function(self,...)
-        chat_sound("ChatClick")
+        if not hoverOnly then chat_sound("ChatClick") end
         if click then return click(self,...) end
     end
 end
@@ -126,26 +171,28 @@ local function create_row(m)
     row:DockMargin(2,1,2,4)
     row:SetMouseInputEnabled(true)
     local width=math.max(100,log:GetWide()-21)
-    local _,height=ui.WrapText(m.text,font.Body,width-27)
+    local _,height=ui.WrapText(m.text,font.OpenBody,width-27)
     row:SetTall(math.max(53,height+38))
     row.Paint=function(_,w,h)
         local accent=channelColors[m.channel] or theme.Muted
         local announcement=m.channel=="announce"
         draw.RoundedBox(7,0,0,w,h,opacity(palette.Card,announcement and 225 or 155))
         if announcement then draw.RoundedBox(7,0,0,w,h,opacity(accent,17)) end
-        draw.RoundedBox(2,0,5,3,h-10,opacity(accent,190))
-        local tint=m.monster and theme.Danger or blue
+        draw.RoundedBox(2,0,5,3,h-10,opacity(accent,announcement and 175 or 110))
+        local tint=m.monster and (theme.ChatOpenMonsterName or Color(214,172,165))
+            or (theme.ChatOpenHumanName or Color(200,218,233))
         if m.channel=="system" then tint=theme.Muted end
         local tag=channels[m.channel] or channels.system
-        surface.SetFont(font.Meta)
+        surface.SetFont(font.ChannelTag)
         local tagWidth=surface.GetTextSize(tag)+12
+        surface.SetFont(font.OpenTime)
         local timeWidth=surface.GetTextSize(m.time)
         local tagX=w-timeWidth-tagWidth-16
-        draw.RoundedBox(4,tagX,7,tagWidth,19,opacity(accent,28))
-        draw.SimpleText(tag,font.Meta,tagX+tagWidth/2,16,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.RoundedBox(4,tagX,7,tagWidth,19,opacity(accent,17))
+        draw.SimpleText(tag,font.ChannelTag,tagX+tagWidth/2,16,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         draw.SimpleText(ui.FitText(m.nick,font.Name,math.max(10,tagX-24)),
             font.Name,12,16,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.SimpleText(m.time,font.Meta,w-8,16,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+        draw.SimpleText(m.time,font.OpenTime,w-8,16,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
     end
     row.OnMousePressed=function(_,key) if key==MOUSE_RIGHT then copy_menu(m) end end
     local body=vgui.Create("RichText",row)
@@ -155,7 +202,7 @@ local function create_row(m)
     body:SetMouseInputEnabled(true)
     body:SetKeyboardInputEnabled(true)
     body.PerformLayout=function(self)
-        self:SetFontInternal(font.Body)
+        self:SetFontInternal(font.OpenBody)
         if self.SetBGColor then self:SetBGColor(Color(0,0,0,0)) end
     end
     body:InsertColorChange(theme.Text.r,theme.Text.g,theme.Text.b,255)
@@ -191,7 +238,21 @@ local function add_message(m)
         create_row(m)
         if follow then scroll_bottom() end
     end
-    if m.channel=="announce" then surface.PlaySound(cfg.AnnouncementSound or "buttons/button9.wav") end
+    if m.channel=="announce" then
+        pendingAnnouncementSounds=pendingAnnouncementSounds+1
+        flush_announcement_sound()
+    elseif m.serverChat then
+        chat_sound("ChatReceive")
+    elseif m.channel=="local" or m.channel=="global" or m.channel=="admin" then
+        -- Only the authoritative accepted message triggers the sound, even
+        -- after the sender's chat closes or the recipient is not viewing it.
+        -- Old servers without a sender suffix show text without guessing.
+        local sender=tonumber(m.id:match(":u(%d+)$"))
+        local ply=LocalPlayer()
+        if sender and sender>=0 and IsValid(ply) then
+            chat_sound(sender==ply:UserID() and "ChatSend" or "ChatReceive")
+        end
+    end
 end
 net.Receive(hvm.MessageNet,function()
     local id,nick,teamID=net.ReadString(),net.ReadString(),net.ReadUInt(16)
@@ -218,6 +279,58 @@ hvm.AddTextWrapper=function(...)
 end
 chat.AddText=hvm.AddTextWrapper
 
+-- The engine may deliver dedicated-console say via ChatText("chat") or
+-- OnPlayerChat with a NULL speaker (see native base gamemode). Neither is
+-- an ordinary chat.AddText/SAM/system log. Use the genuine server event,
+-- no invented player ID, keep the same recipient notification and avoid
+-- duplicating the message if both engine paths report it.
+local unmatchedServerChat={}
+local function server_chat(text,source)
+    if not current() or not isstring(text) or not utf8.len(text) then return end
+    -- Match Sandbox's native filtering for console speech when available.
+    if util and util.FilterText and TEXT_FILTER_GAME_CONTENT then
+        local context=TEXT_FILTER_GAME_CONTENT
+        if bit and GetConVarNumber and TEXT_FILTER_CHAT and bit.band(GetConVarNumber("cl_chatfilters"),64)~=0 then
+            context=TEXT_FILTER_CHAT
+        end
+        text=util.FilterText(text,context,nil)
+    end
+    text=string.Trim(text:gsub("[%c]"," "))
+    if text=="" then return true end
+    local now=RealTime()
+    -- Consume a cross-source pair exactly once. Keep unmatched occurrences
+    -- independently, so two equal messages or interleaved A/B engine events
+    -- cannot silence a later actual message.
+    local matched,index=false,1
+    while index<=#unmatchedServerChat do
+        local previous=unmatchedServerChat[index]
+        if now-previous.time>=0.15 then
+            table.remove(unmatchedServerChat,index)
+        elseif not matched and previous.source~=source and previous.text==text then
+            table.remove(unmatchedServerChat,index)
+            matched=true
+        else
+            index=index+1
+        end
+    end
+    if matched then return true end
+    unmatchedServerChat[#unmatchedServerChat+1]={text=text,source=source,time=now}
+    localID=localID+1
+    -- Use the original AddText only for stock console output; our own
+    -- wrapper must not reclassify this as another generic system entry.
+    native(theme.Muted,"Сервер: ",theme.Text,text)
+    add_message({id="server-chat:"..localID,nick="Сервер",channel="system",serverChat=true,
+        text=text,time=os.date("%H:%M")})
+    return true
+end
+hook.Add("ChatText","HVM.Chat.ServerText",function(index,_,text,kind)
+    if kind=="chat" and isnumber(index) and index<=0 then return server_chat(text,"ChatText") end
+end)
+hook.Add("OnPlayerChat","HVM.Chat.ServerPlayerChat",function(ply,text)
+    if IsValid(ply) then return end -- HVM/SAM/normal player routing unchanged
+    return server_chat(text,"OnPlayerChat")
+end)
+
 local function set_typing(value)
     net.Start(hvm.TypingNet)
     net.WriteBool(value)
@@ -233,7 +346,7 @@ local function close()
     if valid(contextMenu) then contextMenu:Remove() end
     contextMenu=nil
     local old=frame
-    frame,entry,log,suggestions,suggestionList,counter,notice,announce=nil,nil,nil,nil,nil,nil,nil,nil
+    frame,entry,log,suggestions,suggestionList,counter,notice=nil,nil,nil,nil,nil,nil,nil
     hvm.Frame=nil
     rows,tabs={},{}
     if valid(old) then
@@ -416,7 +529,6 @@ local function update_staff()
     if lastStaffKey~=key then
         lastStaffKey=key
         commands=list
-        announce:SetVisible(allowed)
         layout_tabs(admin)
         if not admin then
             purge_admin()
@@ -472,6 +584,8 @@ local function submit(closeEmpty)
     net.WriteUInt(hvm.ChannelID[default_channel()],2)
     net.WriteString(text)
     net.SendToServer()
+    -- No optimistic send sound: muted, rejected, command and empty messages
+    -- must not appear accepted. add_message handles the server's actual echo.
     local bucket=history_for(channel)
     bucket[#bucket+1]=text
     if #bucket>50 then table.remove(bucket,1) end
@@ -514,7 +628,15 @@ local function create()
         draw.RoundedBox(2,width/2-16,8,32,3,opacity(theme.Muted,125))
         local ply=LocalPlayer()
         local quality,tint=0,theme.Muted
-        if IsValid(ply) then quality,tint=ui.PingQuality(ply:Ping()) end
+        if IsValid(ply) then
+            local ping=ply:Ping()
+            if ui.PingQuality then quality,tint=ui.PingQuality(ping)
+            elseif ping<=(tonumber(theme.PingGoodMax) or 80) then
+                quality,tint=3,theme.PingGood or Color(145,224,190)
+            elseif ping<=(tonumber(theme.PingMediumMax) or 150) then
+                quality,tint=2,theme.PingMedium or Color(255,201,125)
+            else quality,tint=1,theme.PingPoor or Color(255,103,114) end
+        end
         for i=0,2 do
             draw.RoundedBox(1,width-60+i*7,20-i*4,4,3+i*4,
                 i<quality and tint or opacity(theme.Muted,42))
@@ -556,7 +678,7 @@ local function create()
             if id=="admin" and not selected then
                 draw.RoundedBox(6,0,0,width,height,opacity(accent,self:IsHovered() and 30 or 14))
             end
-            draw.SimpleText(ui.FitText(label,font.Tab,width-12),font.Tab,width/2,height/2,
+            draw.SimpleText(ui.FitText(label,font.ChannelTab,width-10),font.ChannelTab,width/2,height/2,
                 (selected or id=="admin") and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
             if selected then draw.RoundedBox(2,8,height-3,width-16,2,accent) end
         end
@@ -574,22 +696,23 @@ local function create()
     local inputY=h-78
     entry=vgui.Create("DTextEntry",frame)
     entry:SetPos(10,inputY);entry:SetSize(w-110,34)
-    entry:SetFont(font.Body);entry:SetTextColor(theme.Text)
+    entry:SetFont(font.OpenBody);entry:SetTextColor(theme.Text)
     entry:SetPlaceholderColor(theme.Muted);entry:SetPlaceholderText("Напишите тем, кто рядом…")
     entry:SetDrawBackground(false)
     entry:SetTabbingDisabled(true)
     entry.Paint=function(self,width,height)
-        local accent=send_tint()
-        draw.RoundedBox(7,0,0,width,height,opacity(accent,self:HasFocus() and 105 or 46))
+        local border=self:HasFocus() and (theme.ChatInputFocus or Color(145,174,201,235))
+            or (theme.ChatInputBorder or Color(81,103,127,185))
+        draw.RoundedBox(7,0,0,width,height,border)
         draw.RoundedBox(6,1,1,width-2,height-2,palette.Input)
-        self:DrawTextEntryText(theme.Text,accent,theme.Text)
+        self:DrawTextEntryText(theme.Text,theme.ChatInputSelection or Color(111,145,179),theme.Text)
         if self:GetText()=="" and not self:HasFocus() then
-            draw.SimpleText(self:GetPlaceholderText(),font.Body,7,height/2,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+            draw.SimpleText(self:GetPlaceholderText(),font.OpenBody,7,height/2,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         end
     end
     local send=ui.Button(frame,"Отправить",function() submit(false) end,true)
     send:SetPos(w-94,inputY);send:SetSize(84,34)
-    sound_button(send)
+    sound_button(send,true)
     send.Paint=function(self,width,height)
         local accent=send_tint()
         draw.RoundedBox(7,0,0,width,height,opacity(accent,self:IsHovered() and 245 or 210))
@@ -599,23 +722,11 @@ local function create()
     counter:SetPos(w-90,h-41);counter:SetSize(80,17);counter:SetFont(font.Meta)
     counter:SetTextColor(theme.Muted);counter:SetContentAlignment(6)
     notice=vgui.Create("DLabel",frame)
-    notice:SetPos(12,h-23);notice:SetSize(math.max(40,w-136),18);notice:SetFont(font.Meta)
+    notice:SetPos(12,h-23);notice:SetSize(math.max(40,w-24),18);notice:SetFont(font.Meta)
     notice:SetTextColor(blue);notice:SetText("")
     local hint=vgui.Create("DLabel",frame)
     hint:SetPos(12,h-41);hint:SetSize(w*0.43,17);hint:SetFont(font.Meta)
     hint:SetTextColor(theme.Muted);hint:SetText("! / команды · ↑ ↓ история")
-    announce=ui.Button(frame,"Объявление",function()
-        local text=entry:GetText()
-        if hvm.ChannelAlias(text:match("^(%S+)"))~="announce" then set_input("/announce "..text) end
-        focus_input()
-    end)
-    announce:SetPos(w-118,h-25);announce:SetSize(108,21);announce:SetVisible(false)
-    sound_button(announce)
-    announce.Paint=function(self,width,height)
-        local tint=channelColors.announce
-        draw.RoundedBox(5,0,0,width,height,opacity(tint,self:IsHovered() and 45 or 23))
-        draw.SimpleText("Объявление",font.Meta,width/2,height/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-    end
     suggestions=vgui.Create("DPanel",frame)
     suggestions:SetWide(w-20);suggestions:SetZPos(150);suggestions:SetVisible(false)
     suggestions:SetPaintBackground(false)
@@ -646,7 +757,7 @@ local function create()
     end
     local nativeTyped=entry.OnKeyCodeTyped
     entry.OnKeyCodeTyped=function(self,key)
-        if key==KEY_ENTER or key==KEY_PAD_ENTER then chat_sound("ChatClick");submit(true);return true end
+        if key==KEY_ENTER or key==KEY_PAD_ENTER then submit(true);return true end
         if key==KEY_ESCAPE then
             if valid(suggestions) and suggestions:IsVisible() then dismissed=true;refresh_suggestions()
             else close() end
@@ -753,15 +864,15 @@ hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
         local height=m.hudHeight+34
         if y-height<top and shown>0 then break end
         y=y-height
-        local tint=channelColors[m.channel] or theme.Muted
+        local tint=hudChannelColors[m.channel] or theme.Muted
         local label=channels[m.channel] or channels.system
-        local nickTint=m.channel=="system" and theme.Muted or m.monster and theme.Danger or blue
-        surface.SetFont(font.Meta)
+        local nickTint=m.channel=="system" and theme.Muted or m.monster and theme.Danger or hudBlue
+        surface.SetFont(font.ChannelTag)
         local tagWidth=surface.GetTextSize(label)+14
         draw.RoundedBox(7,x,y,width,height,faded(palette.Window,0.88))
         draw.RoundedBox(2,x,y+5,3,height-10,faded(tint,0.88))
         draw.RoundedBox(4,x+7,y+6,tagWidth,19,faded(tint,0.22))
-        draw.SimpleText(label,font.Meta,x+7+tagWidth/2,y+15,faded(tint),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(label,font.ChannelTag,x+7+tagWidth/2,y+15,faded(tint),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         draw.SimpleText(ui.FitText(m.nick,font.Name,math.max(10,width-tagWidth-26)),
             font.Name,x+14+tagWidth,y+15,faded(nickTint),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         draw.DrawText(m.hudWrapped,font.Body,x+10,y+28,faded(theme.Text),TEXT_ALIGN_LEFT)

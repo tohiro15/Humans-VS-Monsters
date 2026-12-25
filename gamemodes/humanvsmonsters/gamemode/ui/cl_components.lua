@@ -20,19 +20,45 @@ function ui.DrawArtwork(key,x,y,w,h,brightness)
     surface.DrawTexturedRectUV(x,y,w,h,ui.ArtUV(w,h,material:Width(),material:Height(),1))
 end
 
-local nextQuietSound=0
+-- Only refresh sound settings on a stale/partial client AutoRefresh.
+function ui.RefreshSoundConfig()
+    if (HVM.Config.UI.Sounds or {}).Revision==11 then return end
+    local path=HVM.LuaRoot and HVM.LuaRoot.."config/ui/sounds.lua"
+    if path and include and file and file.Exists and file.Exists(path,"LUA") then
+        local latest=include(path)
+        if istable(latest) then HVM.Config.UI.Sounds=latest end
+    end
+end
+ui.RefreshSoundConfig()
+local nextQuietSound,nextPickerHover,nextPickerClick=0,0,0
+local nextWeaponSound={}
+local weaponGap={WeaponSelectorMove=0.06,WeaponSelectorSelect=0.09,WeaponSelectorDeny=0.22}
 function ui.PlaySound(key)
     local settings=HVM.Config.UI.Sounds or {}
     local path=settings[key]
     if not isstring(path) or path=="" then return end
+    if path:sub(1,4)=="hvm/" and file and file.Exists and not file.Exists("sound/"..path,"GAME") then return end
     -- Volume is opt-in. Existing menu sounds without it keep their behavior.
     local volume=settings[key.."Volume"]
     if volume==nil then surface.PlaySound(path) return end
     volume=math.Clamp(tonumber(volume) or 0,0,0.2)
     if volume==0 then return end
     local now=RealTime()
-    if now<nextQuietSound then return end
-    nextQuietSound=now+0.055
+    -- A deliberate click should never disappear merely because the cursor
+    -- entered the picker button a moment before it. Other menus are unchanged.
+    if key=="TeamPickerHover" then
+        if now<nextPickerHover then return end
+        nextPickerHover=now+0.055
+    elseif key=="TeamPickerSelect" or key=="TeamPickerOpen" then
+        if now<nextPickerClick then return end
+        nextPickerClick=now+0.055
+    elseif weaponGap[key] then
+        if now<(nextWeaponSound[key] or 0) then return end
+        nextWeaponSound[key]=now+weaponGap[key]
+    else
+        if now<nextQuietSound then return end
+        nextQuietSound=now+0.055
+    end
     sound.Play(path,EyePos(),0,100,volume)
 end
 
@@ -202,7 +228,7 @@ function ui.ModelPose(panel,class,defaultYaw,portraitSource)
     end
 end
 
-function ui.Confirm(parent,text,onAccept,accent)
+function ui.Confirm(parent,text,onAccept,accent,decorate)
     local overlay = vgui.Create("EditablePanel",parent)
     -- DFrame's default dock padding leaves a title strip and a 5px border.
     -- Explicit geometry covers the whole owner, including those padded edges.
@@ -225,6 +251,7 @@ function ui.Confirm(parent,text,onAccept,accent)
         if IsValid(parent) then onAccept() end
     end,true)
     accept.HVMAccent,accept.HVMConfirmAccept = accent,true
+    if decorate then decorate(cancel);decorate(accept) end
     overlay.PerformLayout = function(self,w,h)
         w,h = w or self:GetWide(),h or self:GetTall()
         local width = math.min(540,math.max(180,w-40))

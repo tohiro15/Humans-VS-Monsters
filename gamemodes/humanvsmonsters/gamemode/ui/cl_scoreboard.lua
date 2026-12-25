@@ -29,8 +29,20 @@ for _,name in ipairs({"Title","TeamTitle","PlayerName","Meta","ProfileName","Sec
     surface.CreateFont("HVM.Scoreboard."..name,{font=font[3],size=font[1],weight=font[2],extended=true,antialias=true})
 end
 local ui=HVM.UI
-local play_ui_sound = ui.PlaySound
-local draw_icon=ui.DrawScoreboardIcon
+-- AutoRefresh may reload this screen before the shared UI helpers.
+local function play_ui_sound(key)
+    if ui.PlaySound then ui.PlaySound(key) end
+end
+local function draw_icon(...)
+    if ui.DrawScoreboardIcon then ui.DrawScoreboardIcon(...) end
+end
+local function ping_tint(ping)
+    if ui.PingQuality then local _,tint=ui.PingQuality(ping);return tint end
+    local theme=ui.Theme
+    if ping<=(tonumber(theme.PingGoodMax) or 80) then return theme.PingGood or Color(145,224,190) end
+    if ping<=(tonumber(theme.PingMediumMax) or 150) then return theme.PingMedium or Color(255,201,125) end
+    return theme.PingPoor or Color(255,103,114)
+end
 local function opacity(color,alpha) return Color(color.r,color.g,color.b,alpha) end
 
 local function icon_button(button, label, icon, tint, filled)
@@ -169,37 +181,54 @@ local function open_admin_action(action,ply,targetID)
     reason:RequestFocus()
 end
 
-local function get_players_for_team(teamID)
-    local result = {}
-    for _, ply in ipairs(player.GetAll()) do
-        if IsValid(ply) and ply:Team() == teamID then
-            result[#result + 1] = ply
-        end
-    end
-
-    table.sort(result, function(a, b)
-        return string.lower(a:Nick()) < string.lower(b:Nick())
-    end)
-
-    return result
+local function player_signature(ply)
+    local class,_,portraitID=HVM.Classes.GetPortrait(ply)
+    -- UserID distinguishes a newly joined bot/player reusing an entity index;
+    -- length-safe nickname quoting avoids separator collisions.
+    return table.concat({tostring(ply:Team()),tostring(ply:EntIndex()),tostring(ply:UserID()),
+        ply:SteamID64() or "",string.format("%q",ply:Nick()),tostring(get_model_path(ply)),
+        portraitID or "",class and class.ID or "",class and class.Name or ""},"\31")
 end
 
-local function make_signature()
-    local parts = {}
+local function profile_signature(ply, rowSignature)
+    if not IsValid(ply) then return "" end
+    local parts={rowSignature or player_signature(ply),tostring(is_muted(ply))}
     for _,action in ipairs(HVM.Config.UI.Scoreboard.AdminActions or {}) do
-        parts[#parts+1] = action.Command..":"..tostring(can_admin_action(action.Command))
+        parts[#parts+1]=action.Command..":"..tostring(can_target_action(action,ply))
     end
-    for _, config in ipairs(HVM.Teams.List()) do
-        for _, ply in ipairs(get_players_for_team(config.ID)) do
-            local class,_,portraitID=HVM.Classes.GetPortrait(ply)
-            parts[#parts + 1] = table.concat({
-                config.Key, tostring(ply:EntIndex()), ply:SteamID64() or "",
-                ply:Nick(), tostring(get_model_path(ply)), portraitID or "", class and class.ID or "",
-                tostring(is_muted(ply))
-            }, ":")
-        end
+    return table.concat(parts,"\30")
+end
+
+local function roster_snapshot()
+    local grouped,signatures={},{}
+    local teams=HVM.Teams.List()
+    for _,config in ipairs(teams) do grouped[config.ID]={} end
+    local players=player.GetAll()
+    for _,ply in ipairs(players) do
+        local group=IsValid(ply) and grouped[ply:Team()]
+        if group then group[#group+1]=ply;signatures[ply]=player_signature(ply) end
     end
-    return table.concat(parts, "|")
+    for _,group in pairs(grouped) do
+        table.sort(group,function(a,b)
+            local an,bn=string.lower(a:Nick()),string.lower(b:Nick())
+            if an==bn then return a:UserID()<b:UserID() end
+            return an<bn
+        end)
+    end
+    return teams,grouped,signatures,#players
+end
+local function header_height()
+    return math.max(32,tonumber(HVM.Config.UI.Scoreboard.TeamHeaderHeight) or 40)
+end
+local function get_scroll(panel)
+    local bar=IsValid(panel) and panel:GetVBar()
+    return IsValid(bar) and bar.GetScroll and tonumber(bar:GetScroll()) or 0
+end
+local function restore_scroll(panel,position)
+    if not IsValid(panel) or position==nil then return end
+    if panel.InvalidateLayout then panel:InvalidateLayout(true) end
+    local bar=panel:GetVBar()
+    if IsValid(bar) and bar.SetScroll then bar:SetScroll(position) end
 end
 
 local function update_row_state(row)
@@ -330,8 +359,7 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     pingIcon:SetMouseInputEnabled(false)
     pingIcon.Paint=function(_,w,h)
         if not IsValid(targetPlayer) then return end
-        local _,tint=ui.PingQuality(targetPlayer:Ping())
-        draw_icon("ping",0,(h-w)/2,w,tint)
+        draw_icon("ping",0,(h-w)/2,w,ping_tint(targetPlayer:Ping()))
     end
     row.PingIcon=pingIcon
 
@@ -370,7 +398,6 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     end
 
     update_row_state(row)
-    scoreboard.Rows[#scoreboard.Rows + 1] = row
     return row
 end
 
@@ -407,11 +434,12 @@ local function create_team_section(parent, key, teamConfig, players)
     section.TeamConfig = teamConfig
     section.PlayerCount = #players
     section.Expanded = scoreboard.ExpandedByTeam[key] ~= false
-    section.CurrentHeight = 40
+    section.CurrentHeight = header_height()
+    section.Rows={}
 
     local header = vgui.Create("DButton", section)
     header:Dock(TOP)
-    header:SetTall(40)
+    header:SetTall(header_height())
     header:SetText("")
     header:SetCursor("hand")
     header.Paint = function(self, w, h)
@@ -439,7 +467,7 @@ local function create_team_section(parent, key, teamConfig, players)
     end
 
     local scroll = vgui.Create("DScrollPanel", section)
-    scroll:SetPos(0, 44)
+    scroll:SetPos(0, header_height())
     scroll:SetSize(100, 0)
     scroll.Paint = nil
     section.Scroll = scroll
@@ -452,22 +480,24 @@ local function create_team_section(parent, key, teamConfig, players)
         play_ui_sound("ScoreboardCategoryToggle")
     end
 
-    for index, ply in ipairs(players) do
-        create_player_row(scroll:GetCanvas(), ply, teamConfig, index)
-    end
-
     return section
 end
 
-local function roster_contains(ply, humans, monsters)
-    if not IsValid(ply) then return false end
-    for _, candidate in ipairs(humans) do
-        if candidate == ply then return true end
+local function update_section(section,players,signatures)
+    local parts={}
+    for _,ply in ipairs(players) do parts[#parts+1]=signatures[ply] end
+    local signature=table.concat(parts,"\29")
+    if section.Signature==signature then return end
+    local scroll=section.Scroll
+    local position=get_scroll(scroll)
+    for _,row in ipairs(section.Rows) do if IsValid(row) then row:Remove() end end
+    section.Rows={}
+    section.PlayerCount=#players
+    section.Signature=signature
+    for index,ply in ipairs(players) do
+        section.Rows[index]=create_player_row(scroll:GetCanvas(),ply,section.TeamConfig,index)
     end
-    for _, candidate in ipairs(monsters) do
-        if candidate == ply then return true end
-    end
-    return false
+    restore_scroll(scroll,position)
 end
 
 local function update_profile_values()
@@ -526,6 +556,8 @@ function scoreboard.BuildProfile(ply)
     local profile = scoreboard.Profile
     if not IsValid(profile) then return end
 
+    local position=profile.SelectedPlayer==ply and get_scroll(profile) or 0
+    profile.Signature=profile_signature(ply)
     local canvas = profile:GetCanvas()
     for _, child in ipairs(canvas:GetChildren()) do
         if IsValid(child) then child:Remove() end
@@ -716,6 +748,7 @@ function scoreboard.BuildProfile(ply)
     end
 
     update_profile_values()
+    restore_scroll(profile,position)
 end
 
 local function layout_sections()
@@ -732,7 +765,7 @@ local function layout_sections()
             end
             return a.TeamConfig.ID < b.TeamConfig.ID
         end)
-        local header = 40
+        local header = header_height()
         local content = math.max(0, h - #sections * header - (#sections - 1) * 8)
         local expanded = 0
         for _, section in ipairs(sections) do
@@ -756,7 +789,7 @@ local function layout_sections()
 
     local roster = scoreboard.Roster
     local w, h = roster:GetSize()
-    local headerHeight = tonumber(HVM.Config.UI.Scoreboard.TeamHeaderHeight) or 40
+    local headerHeight = header_height()
     local gap = 8
     local availableContent = math.max(0, h - headerHeight * 2 - gap)
     local rowPitch = (tonumber(HVM.Config.UI.Scoreboard.RowHeight) or 48) + 4
@@ -819,36 +852,54 @@ local function layout_sections()
     end
 end
 
-local function rebuild_roster()
+local function refresh_roster()
     if not IsValid(scoreboard.Frame) or not IsValid(scoreboard.Roster) then return end
-    for _, section in ipairs(scoreboard.Sections or {}) do
-        if IsValid(section) then section:Remove() end
+    local teams,grouped,signatures,total=roster_snapshot()
+    scoreboard.TotalPlayers=total
+    local existing={}
+    for _,section in ipairs(scoreboard.Sections or {}) do
+        if IsValid(section) then existing[section.TeamConfig.ID]=section end
     end
-    scoreboard.Rows, scoreboard.Sections = {}, {}
-    scoreboard.TotalPlayers=#player.GetAll()
-    local all = {}
-    for _, config in ipairs(HVM.Teams.List()) do
-        local players = get_players_for_team(config.ID)
-        for _, ply in ipairs(players) do all[#all + 1] = ply end
-        local section = create_team_section(scoreboard.Roster, config.Key, config, players)
-        scoreboard.Sections[#scoreboard.Sections + 1] = section
-        if config.ID == HVM.Constants.Team.HUMANS then scoreboard.HumansSection = section end
-        if config.ID == HVM.Constants.Team.MONSTERS then scoreboard.MonstersSection = section end
+    scoreboard.Rows,scoreboard.Sections={},{}
+    scoreboard.HumansSection,scoreboard.MonstersSection=nil,nil
+    local first
+    for _,config in ipairs(teams) do
+        local players=grouped[config.ID]
+        first=first or players[1]
+        local section=existing[config.ID]
+        existing[config.ID]=nil
+        if not IsValid(section) or section.TeamConfig~=config or section:GetParent()~=scoreboard.Roster then
+            if IsValid(section) then section:Remove() end
+            section=create_team_section(scoreboard.Roster,config.Key,config,players)
+        end
+        update_section(section,players,signatures)
+        scoreboard.Sections[#scoreboard.Sections+1]=section
+        for _,row in ipairs(section.Rows) do
+            scoreboard.Rows[#scoreboard.Rows+1]=row
+            update_row_state(row)
+        end
+        if config.ID==HVM.Constants.Team.HUMANS then scoreboard.HumansSection=section end
+        if config.ID==HVM.Constants.Team.MONSTERS then scoreboard.MonstersSection=section end
     end
-    scoreboard.Signature = make_signature()
-    local found = false
-    for _, ply in ipairs(all) do if ply == scoreboard.SelectedPlayer then found = true end end
-    if not found then
-        local own = LocalPlayer()
-        scoreboard.SelectedPlayer = IsValid(own) and HVM.Teams.IsPlayableTeam(own:Team()) and own or all[1]
+    for _,section in pairs(existing) do if IsValid(section) then section:Remove() end end
+    if not signatures[scoreboard.SelectedPlayer] then
+        local own=LocalPlayer()
+        scoreboard.SelectedPlayer=signatures[own] and own or first
     end
-    scoreboard.BuildProfile(scoreboard.SelectedPlayer)
+    local target=scoreboard.SelectedPlayer
+    local profile=scoreboard.Profile
+    if IsValid(profile) then
+        if profile.SelectedPlayer~=target or profile.Signature~=profile_signature(target,signatures[target]) then
+            scoreboard.BuildProfile(target)
+        else update_profile_values() end
+    end
     layout_sections()
 end
 
 function scoreboard.Open()
     if IsValid(scoreboard.Frame) then return end
     if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
+    if ui.RefreshSoundConfig then ui.RefreshSoundConfig() end
 
     local config = HVM.Config.UI.Scoreboard or {}
     local width = math.min(tonumber(config.Width) or 1160, ScrW() - 40)
@@ -911,8 +962,9 @@ function scoreboard.Open()
     scoreboard.Signature = nil
     gui.EnableScreenClicker(true)
 
+    scoreboard.Sections={}
     scoreboard.BuildProfile(nil)
-    rebuild_roster()
+    refresh_roster()
 
     timer.Create("HVM.Scoreboard.Refresh", math.max(0.25, tonumber(config.RefreshInterval) or 0.5), 0, function()
         if not IsValid(scoreboard.Frame) then
@@ -920,17 +972,7 @@ function scoreboard.Open()
             return
         end
 
-        scoreboard.TotalPlayers=#player.GetAll()
-        local signature = make_signature()
-
-        if signature ~= scoreboard.Signature then
-            rebuild_roster()
-        else
-            for _, row in ipairs(scoreboard.Rows) do
-                update_row_state(row)
-            end
-            update_profile_values()
-        end
+        refresh_roster()
     end)
 end
 

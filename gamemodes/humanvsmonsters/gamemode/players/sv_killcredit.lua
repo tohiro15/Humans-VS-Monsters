@@ -61,6 +61,7 @@ end
 -- route bypasses the normal DoPlayerDeath frag accounting. The synthetic
 -- event has an explicit source; don't guess from recent grabs or proximity.
 function GM:DoPlayerDeath(victim, attacker, damage)
+    if victim.HVM_PendingSelection then return end
     self.BaseClass.DoPlayerDeath(self,victim,credit.Resolve(attacker),damage)
 end
 
@@ -70,6 +71,9 @@ hook.Add("PlayerSilentDeath","HVM.KillCredit.Silent",function(victim)
 end)
 
 function GM:PlayerDeath(victim, inflictor, attacker)
+    -- Direct addon Kill/KillSilent may bypass DamageInfo. A pending
+    -- selection is rolled back by its deferred spawn, not counted as PvP.
+    if victim.HVM_PendingSelection then return end
     local owner=credit.Resolve(attacker)
     local serial=victim.HVM_SpawnSerial or 0
     if victim.HVM_NoticeSerial==serial then return end

@@ -68,7 +68,10 @@ function istable(x) return type(x)=='table' end
 function isfunction(x) return type(x)=='function' end
 function IsValid(x) return type(x)=='table' and not rawget(x,'invalid') end
 function Color(r,g,b,a) return {r=r,g=g,b=b,a=a or 255} end
-Vector=Color
+local vec={};vec.__index=vec
+function Vector(x,y,z) return setmetatable({x=x,y=y,z=z},vec) end
+function vec.__add(a,b) return Vector(a.x+b.x,a.y+b.y,a.z+b.z) end
+function vec.__sub(a,b) return Vector(a.x-b.x,a.y-b.y,a.z-b.z) end
 function CurTime() return now end
 function math.Clamp(x,a,b) return math.min(b,math.max(a,x)) end
 SysTime=CurTime
@@ -88,20 +91,24 @@ function hook.Run(e,...)
     if result~=nil then return result end
   end
 end
-net={Receive=noop,Start=noop,WriteUInt=noop,WriteBool=noop,WriteVector=noop,WriteString=noop,Send=noop}
+net={receivers={},sent={}}
+function net.Receive(name,fn) net.receivers[name]=fn end
+function net.Start(name) net.name=name end
+function net.Send(ply) net.sent[#net.sent+1]={name=net.name,ply=ply} end
+net.WriteUInt=noop;net.WriteBool=noop;net.WriteVector=noop;net.WriteString=noop;net.WriteFloat=noop
 team={SetUp=noop,GetName=function() return 'team' end}
 util={AddNetworkString=noop,IsValidModel=function() return true end,PrecacheModel=noop,
  KeyValuesToTable=function(text) return py_keyvalues(text) end}
 list={GetEntry=function() return nil end}
 resource={AddFile=noop}
 scripted_ents={GetStored=function() return nil end}
-concommand={Add=noop}
+commands={};concommand={Add=function(name,fn) commands[name]=fn end}
 timer={Create=noop,Remove=noop,Simple=function(_,f) f() end}
 game={GetMap=function() return 'test' end,GetAmmoID=function(name)
  return ({Pistol=1,Buckshot=7})[name] or -1
 end}
 ents={FindByClass=function() return {} end}
-function isvector() return false end
+function isvector(v) return getmetatable(v)==vec end
 weapons={GetStored=function() return nil end}
 players={}
 player={GetAll=function() return players end}
@@ -166,7 +173,7 @@ fallback.Enabled=false
 assert(classes.Default(2)==nil)
 local found=false
 for _,class in ipairs(classes.List(2)) do if class==road then found=true end end
-assert(found) -- new earlier NPC definitions may be added by the server owner
+assert(found==(road.Enabled~=false)) -- respect the server owner's local class toggle
 fallback.Enabled=true
 local original=scripted_ents
 scripted_ents={GetStored=function() return {} end,GetMember=function(_,key)
@@ -319,6 +326,118 @@ classes.Get('retry_fixture').Enabled=false;classes.Get('mock_player').Enabled=tr
 classes.IsAvailable=availability;HVM.Monsters.SpawnBody=spawnBody
 teams.ChooseBotTeam=oldChoose;players=oldPlayers
 """)
+# Real selection callbacks with asynchronous spawn fixture: reserve, reject,
+# restore, complete, and never write selection statistics before possession.
+lua.execute(r"""
+local t,c=HVM.Teams,HVM.Classes
+local oldPlayers,oldSimple=players,timer.Simple
+local oldAvailability,oldSpawn,oldBody=c.IsAvailable,HVM.Monsters.SpawnBody,HVM.Monsters.GetBody
+c.Register('transaction_npc',{Team=2,Backend='drgbase',EntityClass='fixture',Weapons={},Model='npc_fixture.mdl'})
+c.Register('transaction_npc_other',{Team=2,Backend='drgbase',EntityClass='fixture2',Weapons={},Model='npc_fixture2.mdl'})
+c.IsAvailable=function(class) return class and (class.ID=='transaction_npc' or class.ID=='transaction_npc_other' or oldAvailability(class)) end
+local validClass='transaction_npc'
+local fail=true
+HVM.Monsters.SpawnBody=function(_,class) return not fail and class.ID==validClass,'blocked room' end
+HVM.Monsters.GetBody=function() return {GetModel=function() return 'actual_fixture.mdl' end} end
+local queue={}
+timer.Simple=function(_,fn) queue[#queue+1]=fn end
+local function run()
+ local batch=queue;queue={}
+ for _,callback in ipairs(batch) do callback() end
+end
+local selected={}
+HVM.Events.Add('PlayerJoinedTeam','transaction/test',function(p,side,previous)
+ selected[#selected+1]={p,side,previous}
+end)
+local function chosen(p)
+ local n=0
+ for _,entry in ipairs(net.sent) do if entry.ply==p and entry.name==t.Messages.CHOSEN then n=n+1 end end
+ return n
+end
+local p=NewPlayer('76561198000000011')
+function p:SetNoDraw(v) self.nodraw=v end
+function p:DrawShadow(v) self.shadow=v end
+function p:SetNotSolid(v) self.notSolid=v end
+function p:GodEnable() self.god=true end
+function p:GodDisable() self.god=false end
+players={p}
+GM:PlayerInitialSpawn(p);run()
+now=120;t.Choose(p,1,'builder');run()
+assert(#selected==1 and chosen(p)==1 and p.HVM_ClassID=='builder')
+local record=HVM.Stats.Track(p)
+now=121;t.OpenPicker(p);t.Choose(p,2,'transaction_npc')
+assert(p:Team()==2 and p.HVM_PendingSelection and p.HVM_ChoosingTeam and p.HVM_TeamPickerOpen)
+assert(p.nodraw and p.notSolid and not p.shadow and p.god)
+local stockDeaths=0
+local oldDeath=GM.BaseClass.DoPlayerDeath
+GM.BaseClass.DoPlayerDeath=function() stockDeaths=stockDeaths+1 end
+GM:DoPlayerDeath(p,p,{})
+assert(stockDeaths==0)
+GM.BaseClass.DoPlayerDeath=oldDeath
+assert(#selected==1 and chosen(p)==1 and not record.Pending.monster_selections)
+now=122;t.Choose(p,1,'fighter');assert(p.HVM_ClassID=='transaction_npc')
+net.receivers[t.Messages.CLOSE_REQUEST](0,p);assert(p.HVM_TeamPickerOpen)
+commands.hvm_open_team_picker(p,'',{});assert(p.HVM_PendingSelection)
+run();run()
+assert(p:Team()==1 and p.HVM_ClassID=='builder' and p.HVM_HasChosenTeam and p.HVM_TeamPickerOpen)
+assert(not p.HVM_PendingSelection and #selected==1 and chosen(p)==1 and not record.Pending.monster_selections)
+fail=false;now=123;t.Choose(p,2,'transaction_npc')
+assert(p.HVM_PendingSelection and #selected==1 and not record.Pending.monster_selections)
+run()
+assert(not p.HVM_PendingSelection and p.HVM_HasChosenTeam and not p.HVM_TeamPickerOpen and not p.god)
+assert(#selected==2 and chosen(p)==2 and record.Pending.monster_selections==1)
+local _,published=c.GetPortrait(p);assert(published=='actual_fixture.mdl')
+-- Failed same-side class change restores the prior NPC and never records
+-- another selection. Its stale callbacks cannot commit the rejected class.
+now=124;t.OpenPicker(p);t.Choose(p,2,'transaction_npc_other')
+run();run()
+assert(p.HVM_ClassID=='transaction_npc' and p:Team()==2 and p.HVM_TeamPickerOpen)
+assert(#selected==2 and chosen(p)==2 and record.Pending.monster_selections==1)
+-- No previous team: failed first join uses ordinary unassigned spawn.
+local q=NewPlayer('76561198000000012')
+players={q};GM:PlayerInitialSpawn(q);run();now=125;fail=true
+function q:SetMoveType(value) self.moveType=value end
+function q:DrawShadow(value) self.shadow=value end
+function q:SetNotSolid(value) self.notSolid=value end
+function q:GodEnable() self.god=true end
+t.Choose(q,2,'transaction_npc');run()
+assert(q:Team()==TEAM_UNASSIGNED and not q.HVM_HasChosenTeam and q.HVM_TeamPickerOpen)
+assert(q.shadow==false and q.notSolid==true and q.god and q.HVM_ClassID==nil)
+assert(chosen(q)==0 and #selected==2 and not HVM.Stats.Track(q).Pending.monster_selections)
+-- Both public entry points share a cooldown. Trusted OpenPicker remains
+-- available for initial/admin calls independently.
+local function openings(ply)
+ local n=0
+ for _,entry in ipairs(net.sent) do if entry.ply==ply and entry.name==t.Messages.OPEN then n=n+1 end end
+ return n
+end
+local n=openings(q)
+now=127;net.receivers[t.Messages.OPEN_REQUEST](0,q)
+commands.hvm_open_team_picker(q,'',{});assert(openings(q)==n+1)
+now=128;commands.hvm_open_team_picker(q,'',{});net.receivers[t.Messages.OPEN_REQUEST](0,q)
+assert(openings(q)==n+2)
+t.OpenPicker(q);assert(openings(q)==n+3)
+
+-- Cache default camera anchor and all nine PVS origins. Only the first
+-- picker/cleanup/config change may scan spawn classes.
+local scans=0
+local oldFind=ents.FindByClass
+ents.FindByClass=function() scans=scans+1;return {} end
+local origins={}
+function AddOriginToPVS(point) origins[#origins+1]=point end
+hook.Run('InitPostEntity');GM:SetupPlayerVisibility(q);assert(scans==5 and #origins==9)
+local firstOrigin=origins[2]
+origins={};GM:SetupPlayerVisibility(q);assert(scans==5 and #origins==9 and origins[2]==firstOrigin)
+HVM.Config.UI.TeamPicker.Camera.Radius=432
+GM:SetupPlayerVisibility(q);assert(scans==10)
+hook.Run('PostCleanupMap');GM:SetupPlayerVisibility(q);assert(scans==15)
+ents.FindByClass=oldFind
+HVM.Events.Remove('PlayerJoinedTeam','transaction/test')
+c.IsAvailable=oldAvailability;HVM.Monsters.SpawnBody=oldSpawn;HVM.Monsters.GetBody=oldBody
+c.Get('transaction_npc').Enabled=false;c.Get('transaction_npc_other').Enabled=false
+players=oldPlayers;timer.Simple=oldSimple
+""")
+print("PASS: deferred possession transaction, first/previous-class rollback, exact success/stat count, shared request cooldown and cached PVS")
 for path in ROOT.rglob("*.lua"):
     lua.execute("assert(loadstring(...))", path.read_text("utf-8-sig"))
 print("PASS: realm loading, classes, server selection, equipment, slot limits, statistics and SQL rollback")
@@ -331,7 +450,10 @@ SERVER=false CLIENT=true
 hooks={} -- client realm has no server hooks or server-only storage settings
 TOP=1 BOTTOM=2 LEFT=3 FILL=4 NODOCK=0 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_CENTER=1
 KEY_M=1 KEY_ESCAPE=2
-surface={CreateFont=noop,PlaySound=noop,SetDrawColor=noop,DrawRect=noop,DrawOutlinedRect=noop,
+createdFonts={}
+sound={Play=noop}
+function EyePos() return Vector(0,0,0) end
+surface={CreateFont=function(id,data) createdFonts[id]=data end,PlaySound=noop,SetDrawColor=noop,DrawRect=noop,DrawOutlinedRect=noop,
  SetFont=noop,GetTextSize=function(text) return py_utf8_len(text)*8,16 end}
 draw={RoundedBox=noop,SimpleText=noop}
 gui={EnableScreenClicker=noop}
@@ -522,7 +644,7 @@ killicon={
  GetSize=function() return 120,80 end,
  Render=function(_,_,icon) drawnIcon=icon end
 }
-function Matrix() return {Translate=noop,Scale=function(_,v) iconScale=v.r end} end
+function Matrix() return {Translate=noop,Scale=function(_,v) iconScale=v.x end} end
 cam={PushModelMatrix=noop,PopModelMatrix=noop}
 now=100
 assert(hook.Run('AddDeathNotice','Монстр',2,'weapon_fists','Человек',1)==true)
@@ -572,6 +694,10 @@ local function weapon(class,slot,clip,ammo)
    Clip1=function() return clip end,GetPrimaryAmmoType=function() return ammo end,
    GetSecondaryAmmoType=function() return -1 end}
 end
+weaponSounds={}
+oldUIPlaySound=HVM.UI.PlaySound
+HVM.UI.PlaySound=function(key) weaponSounds[#weaponSounds+1]=key end
+surface.PlaySound=function(path) assert(not path:find('common/wpn_',1,true)) end
 local pistol=weapon('weapon_pistol',1,12,1)
 local crowbar=weapon('weapon_crowbar',0,-1,-1)
 local physgun=weapon('weapon_physgun',2,-1,-1)
@@ -591,13 +717,16 @@ hooks.HUDPaint['HVM.CombatHUD.Paint']()
 assert(lastTexts['12'] and lastTexts['/ 48'])
 assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and selectedWeapon==crowbar)
 assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and selectedWeapon==pistol)
+assert(weaponSounds[#weaponSounds-1]=='WeaponSelectorSelect' and weaponSounds[#weaponSounds]=='WeaponSelectorSelect')
 hooks.HUDPaint['HVM.CombatHUD.WeaponList']()
 assert(hook.Run('HUDShouldDraw','CHudAmmo')==false)
 p.GetActiveWeapon=function() return physgun end
 p.GetWeapons=function() return {crowbar,pistol,physgun} end
 holding=true;selectedWeapon=nil
+local quietCount=#weaponSounds
 assert(hook.Run('PlayerBindPress',p,'invnext',true)==nil and not selectedWeapon)
 assert(hook.Run('PlayerBindPress',p,'invprev',true)==nil and not selectedWeapon)
+assert(#weaponSounds==quietCount)
 lastTexts={};hooks.HUDPaint['HVM.CombatHUD.WeaponList']();assert(next(lastTexts)==nil)
 holding=false
 assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and selectedWeapon==crowbar)
@@ -612,6 +741,10 @@ HVM.Classes.Register('test_body_hud',{Team=2,Backend='drgbase',Adapter='siren_he
 p:SetNW2String('HVM.Class','test_body_hud')
 lastTexts={}
 hooks.HUDPaint['HVM.StatusHUD.Paint']()
+assert(createdFonts['HVM.StatusHUD.Label'].font=='Russo One' and createdFonts['HVM.StatusHUD.Label'].size==14)
+assert(createdFonts['HVM.StatusHUD.Value'].font=='Russo One' and createdFonts['HVM.StatusHUD.Value'].size==22)
+assert(createdFonts['HVM.UI.AbilityTitle'].font=='Russo One' and createdFonts['HVM.UI.AbilityTitle'].size==18)
+assert(createdFonts['HVM.UI.AbilityTitleCompact'].size==16 and createdFonts['HVM.UI.AbilityKey'].font=='Russo One' and createdFonts['HVM.UI.AbilityKey'].size==16)
 hooks.HUDPaint['HVM.CombatHUD.Paint']()
 assert(lastTexts['9000'] and lastTexts['1.5'] and not lastTexts['12'])
 assert(lastTexts['Кнопка аддона'] and lastTexts['R'])
@@ -657,7 +790,15 @@ GetConVar=function(name)
 end
 selectedWeapon=nil
 assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and not selectedWeapon)
+assert(weaponSounds[#weaponSounds]=='WeaponSelectorMove')
 assert(hook.Run('PlayerBindPress',p,'+attack',true)==true and selectedWeapon)
+assert(weaponSounds[#weaponSounds]=='WeaponSelectorSelect')
+local beforeDeny=selectedWeapon
+assert(hook.Run('PlayerBindPress',p,'slot9',true)==true and selectedWeapon==beforeDeny)
+assert(weaponSounds[#weaponSounds]=='WeaponSelectorDeny')
+local oldWeapons=p.GetWeapons;p.GetWeapons=function() return {} end
+assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and weaponSounds[#weaponSounds]=='WeaponSelectorDeny')
+p.GetWeapons=oldWeapons
 selectedWeapon=nil
 hook.Run('PlayerBindPress',p,'invnext',true)
 assert(hook.Run('PlayerBindPress',p,'+attack2',true)==true and not selectedWeapon)
@@ -665,6 +806,7 @@ GetConVar=original
 hook.Run('PlayerBindPress',p,'invnext',true)
 assert(hook.Run('PlayerBindPress',p,'+attack',true)==nil) -- fast switch must not swallow a shot
 assert(hook.Run('HUDShouldDraw','CHudHistory')==false)
+HVM.UI.PlaySound=oldUIPlaySound
 GM:HUDWeaponPickedUp(p:GetActiveWeapon());GM:HUDAmmoPickedUp('Pistol',12)
 assert(#GM.PickupHistory==0)
 """)
