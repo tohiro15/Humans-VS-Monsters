@@ -25,14 +25,20 @@ now=0;RealTime=function() return now end
 KEY_ENTER=1 KEY_PAD_ENTER=2 KEY_ESCAPE=3 KEY_UP=4 KEY_DOWN=5 KEY_TAB=6 MOUSE_RIGHT=7 TOP=8
 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_CENTER=1 TEXT_ALIGN_RIGHT=2 TEXT_ALIGN_TOP=3
 local theme={Text=Color(235,241,245),Muted=Color(180,195,207),Raised=Color(49,67,86),Surface=Color(39,53,70),
- Background=Color(31,43,58),Danger=Color(255,156,127)}
+ Background=Color(31,43,58),Border=Color(108,132,155),Danger=Color(255,156,127)}
 HVM={Config={UI={}},UI={Theme=theme},Constants={Team={MONSTERS=2,HUMANS=1}},TeamPicker={IsOpen=false}}
 function HVM.UI.FitText(text) return text end
 function HVM.UI.WrapText(text) return text,18 end
+function HVM.UI.PingQuality(ping)
+ if ping<=80 then return 3,Color(145,224,190) end
+ if ping<=150 then return 2,Color(255,201,125) end
+ return 1,Color(255,103,114)
+end
 function HVM.UI.Button(parent,text,callback)
  local b=vgui.Create('DButton',parent);b.label=text;b.DoClick=callback;return b
 end
-ply={IsPlayer=function() return true end,IsAdmin=function() return false end,HasPermission=function(_,name) return name=='pm' or allowed[name] end}
+ply={IsPlayer=function() return true end,IsAdmin=function() return false end,HasPermission=function(_,name) return name=='pm' or allowed[name] end,
+ Ping=function(self) return self.latency or 40 end}
 allowed={}
 function LocalPlayer() return ply end
 sam={permissions={exists=function() return true end},command={get_commands=function()
@@ -40,7 +46,7 @@ sam={permissions={exists=function() return true end},command={get_commands=funct
    {name='ban',permission='ban',args={{name='player'},{name='length',optional=true},{hint='reason',optional=true}}}}
  for i=1,25 do list[#list+1]={name=string.format('zz%02d',i),permission='pm',args={}} end
  return list
- end}}
+ end,get_command=function(name) return (name=='pm' or name=='asay' or name=='ban') and {} or nil end}}
 played={}
 function EyePos() return {} end
 sound={Play=function(path,_,level,pitch,volume) played[#played+1]={path=path,level=level,pitch=pitch,volume=volume} end}
@@ -244,6 +250,30 @@ local function tab(name)
  for _,p in ipairs(f.children) do if rawget(p,'HVMChatChannel')==name then return p end end
 end
 assert(not tab('admin').visible)
+-- Header bars follow actual sampled latency: 3, 2, 1 active strokes.
+for _,case in ipairs({{40,3},{95,2},{200,1}}) do
+ ply.latency=case[1]; boxes={};f:Paint(f.w,f.h)
+ local active=0
+ for _,box in ipairs(boxes) do if box.x>=f.w-60 and box.x<=f.w-46 and box.w==4 and box.color.a==255 then active=active+1 end end
+ assert(active==case[2])
+end
+-- Explicit announcements from their own tab, no silent fallback to local.
+allowed.hvm_chat_announce=false;timers['HVM.Chat.OpenTick']()
+tab('announce'):DoClick()
+assert(e.placeholder:find('Только чтение',1,true))
+e:SetText('Unauthorized notice');local attempts=#sent;e:OnEnter()
+assert(#sent==attempts and HVM.Chat.IsOpen)
+queue={'public-notice','Staff',1,'announce','Public notice','12:03'};net.receivers[HVM.Chat.MessageNet]()
+assert(find('RichText').body=='Public notice')
+allowed.hvm_chat_announce=true;timers['HVM.Chat.OpenTick']()
+assert(e.placeholder:find('всему серверу',1,true))
+e:SetText('Direct announcement');e:OnEnter()
+assert(not HVM.Chat.IsOpen and sent[#sent-1].values[1]==3 and sent[#sent-1].values[2]=='Direct announcement')
+hook.Run('PlayerBindPress',ply,'messagemode',true);f=HVM.Chat.Frame;e=find('DTextEntry',f)
+e:OnKeyCodeTyped(KEY_UP);assert(e:GetText()=='Direct announcement')
+tab('all'):DoClick();assert(e:GetText()=='')
+e:OnKeyCodeTyped(KEY_UP);assert(e:GetText()~='Direct announcement')
+tab('all'):DoClick()
 queue={'unauthorized','Staff',1,'admin','PRIVATE UNAUTHORIZED','12:03'};net.receivers[HVM.Chat.MessageNet]()
 for _,p in ipairs(panels) do assert(not (IsValid(p) and p.kind=='RichText' and p.body=='PRIVATE UNAUTHORIZED')) end
 allowed.see_admin_chat=true;timers['HVM.Chat.OpenTick']()
@@ -297,4 +327,4 @@ lua.execute(r'''
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true and HVM.Chat.IsOpen)
 HVM.Chat.CloseUI()
 ''')
-print("PASS: native VGUI focus/drag, Tab-to-Enter, slash hints, quiet/throttled sound, private admin tab/history/revocation, labeled HUD, reload and close")
+print("PASS: native VGUI focus/drag, direct announcement tab/read-only permission, 3/2/1 ping bars, private admin history/revocation, slash hints, sounds and reload")

@@ -209,6 +209,9 @@ local entry=sent[#sent]
 assert(entry.name==c.MessageNet and entry.values[4]=='local')
 assert(sentTo(builder,entry) and sentTo(monster,entry) and sentTo(victim,entry) and not sentTo(far,entry))
 assert(not c.Route(builder,'too fast','local'))
+far.pos.x=800;advance(1);assert(c.Route(builder,'boundary','local'));assert(sentTo(far,sent[#sent]))
+far.pos.x=800.1;advance(1);assert(c.Route(builder,'outside','local'));assert(not sentTo(far,sent[#sent]))
+far.pos.x=1600
 advance(1);assert(c.Route(builder,'/g <b>текст</b>','local'))
 entry=sent[#sent];assert(entry.values[4]=='global' and entry.values[5]=='<b>текст</b>' and sentTo(far,entry))
 advance(1);assert(not c.Route(builder,'/announce hello','local'))
@@ -244,6 +247,20 @@ victim.seeAdmin=false;advance(1);assert(c.Route(builder,'!a last','local'));asse
 assert(c.Parse('!a','local')==nil and c.Parse('/A','local')==nil and c.Parse('!g','local')==nil)
 assert(hook.Run('PlayerSay',victim,'/pm Friend legacy')=='' and victim.said=='!pm Friend legacy')
 assert(hook.Run('PlayerSay',victim,'@ report')==nil and hook.Run('PlayerSay',victim,'!asay report')==nil)
+-- Channel ID 3 is announcement: exact grant, all connected recipients,
+-- distinct announcement cooldown and no fallback when the sender is denied.
+advance(5);reads={3,'Direct notice'};net.receivers[c.SubmitNet](180,builder)
+entry=sent[#sent]
+assert(entry.values[4]=='announce' and entry.values[5]=='Direct notice')
+for _,target in ipairs(listPlayers) do assert(sentTo(target,entry)) end
+advance(1);reads={3,'Spam notice'};net.receivers[c.SubmitNet](180,builder)
+assert(sent[#sent].values[4]=='system' and sent[#sent].recipients==builder)
+advance(1);reads={3,'Denied notice'};net.receivers[c.SubmitNet](180,victim)
+assert(sent[#sent].values[4]=='system' and sent[#sent].recipients==victim)
+advance(1);reads={3,'/g Ordinary global'};net.receivers[c.SubmitNet](180,victim)
+assert(sent[#sent].values[4]=='global' and #sent[#sent].recipients==#listPlayers)
+advance(1);reads={3,'/pm Friend hello'};net.receivers[c.SubmitNet](180,victim)
+assert(victim.said=='!pm Friend hello')
 reads={true};net.receivers[c.TypingNet](1,builder);assert(builder:GetNW2Bool('HVM.ChatTyping',false))
 advance(HVM.Config.Chat.TypingTimeout+1);timers['HVM.Chat.TypingTimeout']()
 assert(not builder:GetNW2Bool('HVM.ChatTyping',true))

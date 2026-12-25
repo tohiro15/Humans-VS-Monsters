@@ -20,9 +20,30 @@ function ui.DrawArtwork(key,x,y,w,h,brightness)
     surface.DrawTexturedRectUV(x,y,w,h,ui.ArtUV(w,h,material:Width(),material:Height(),1))
 end
 
+local nextQuietSound=0
 function ui.PlaySound(key)
-    local path = HVM.Config.UI.Sounds[key]
-    if isstring(path) and path ~= "" then surface.PlaySound(path) end
+    local settings=HVM.Config.UI.Sounds or {}
+    local path=settings[key]
+    if not isstring(path) or path=="" then return end
+    -- Volume is opt-in. Existing menu sounds without it keep their behavior.
+    local volume=settings[key.."Volume"]
+    if volume==nil then surface.PlaySound(path) return end
+    volume=math.Clamp(tonumber(volume) or 0,0,0.2)
+    if volume==0 then return end
+    local now=RealTime()
+    if now<nextQuietSound then return end
+    nextQuietSound=now+0.055
+    sound.Play(path,EyePos(),0,100,volume)
+end
+
+-- Three quality bands, based on the actual player latency in milliseconds.
+function ui.PingQuality(ping)
+    ping=math.max(0,tonumber(ping) or 0)
+    local good=tonumber(theme.PingGoodMax) or 80
+    local medium=math.max(good,tonumber(theme.PingMediumMax) or 150)
+    if ping<=good then return 3,theme.PingGood or Color(145,224,190) end
+    if ping<=medium then return 2,theme.PingMedium or Color(255,201,125) end
+    return 1,theme.PingPoor or Color(255,103,114)
 end
 
 function ui.Label(parent, text, font, color, height)

@@ -23,6 +23,9 @@ utf8={len=function(s) return py_len(s) end,sub=function(s,a,b) return py_sub(s,a
 function math.Clamp(x,a,b) return math.max(a,math.min(b,x)) end
 function Lerp(t,a,b) return a+(b-a)*t end
 function FrameTime() return 1/60 end
+now=0;function RealTime() return now end
+commands={};concommand={Add=function(name,fn) commands[name]=fn end}
+played={};sound={Play=function(path,_,level,pitch,volume) played[#played+1]={path=path,level=level,pitch=pitch,volume=volume} end}
 local vm={};vm.__index=vm
 function Vector(x,y,z) return setmetatable({x=x,y=y,z=z},vm) end
 function vm:DistToSqr(v) return (self.x-v.x)^2+(self.y-v.y)^2+(self.z-v.z)^2 end
@@ -39,9 +42,9 @@ function hook.Remove(event,id) if hook.events[event] then hook.events[event][id]
 callbacks={}
 timer={Create=function(id,_,_,fn) callbacks[id]=fn end,Remove=function(id) callbacks[id]=nil end}
 surface={CreateFont=noop,PlaySound=noop,SetFont=noop,SetDrawColor=noop,DrawPoly=noop,DrawRect=noop,DrawOutlinedRect=noop,
- GetTextSize=function(text) return py_len(text)*16,32 end}
+ DrawCircle=noop,DrawLine=noop,GetTextSize=function(text) return py_len(text)*16,32 end}
 texts={}
-draw={NoTexture=noop,SimpleText=function(text) texts[#texts+1]=text end}
+draw={NoTexture=noop,RoundedBox=noop,RoundedBoxEx=noop,SimpleText=function(text) texts[#texts+1]=text end}
 util={IsValidModel=function(model) return model~='missing.mdl' end,
  TraceLine=function(data) assert(data.mask==MASK_VISIBLE);lastTrace=data;return {Hit=occluded==true} end}
 gui={EnableScreenClicker=noop}
@@ -52,6 +55,7 @@ function entityMethods:GetNW2Entity() return self.body end
 function entityMethods:GetNW2String() return self.class and self.class.ID or "" end
 function entityMethods:GetNWString(key,default) return key=="HVM.Portrait" and self.portrait or default end
 function entityMethods:IsPlayer() return self.player==true end
+function entityMethods:IsSuperAdmin() return self.superadmin==true end
 function entityMethods:Alive() return not self.dead end
 function entityMethods:IsDormant() return self.dormant==true end
 function entityMethods:GetNoDraw() return self.nodraw==true end
@@ -99,6 +103,7 @@ theme = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Theme, g.HVM.Config.UI.Fonts = theme.Theme, theme.Fonts
 g.HVM.Config.UI.PlayerNames = lua.execute((ROOT / "config/ui/player_names.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Scoreboard = lua.execute((ROOT / "config/ui/scoreboard.lua").read_text("utf-8-sig"))
+g.HVM.Config.UI.Sounds = lua.execute((ROOT / "config/ui/sounds.lua").read_text("utf-8-sig"))
 lua.execute((ROOT / "classes/sh_classes.lua").read_text("utf-8-sig"))
 lua.execute("HVM.Classes.Register('medic',human); HVM.Classes.Register('monster',monster); HVM.Classes.IsAvailable=function() return true end")
 for path in ("monsters/sh_providers.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_icons.lua", "ui/cl_player_names.lua"):
@@ -159,6 +164,18 @@ render(false,false,false);assert(#icons==2 and icons[1].alpha>0 and icons[1].alp
 friend.pos=Vector(100,0,0)
 icons={};occluded=true;render(false,false,false);assert(#icons==0)
 occluded=false;friend.typing=false;friend.speaking=false
+-- Local diagnostic must not invent statuses for a normal viewer, reveal an
+-- enemy or override distance and occlusion, and must reset when rank is lost.
+local debug=commands.hvm_test_communication_icons
+icons={};debug(viewer,'',{'0'});render(false,false,false);assert(#icons==0)
+viewer.superadmin=true;icons={};debug(viewer,'',{'0'});render(false,false,false);assert(#icons==2)
+occluded=true;icons={};render(false,false,false);assert(#icons==0);occluded=false
+debug(viewer,'',{'1'});friend.typing=true;friend.speaking=true;icons={}
+render(false,false,false);assert(#icons==0)
+debug(viewer,'',{'2'});icons={};render(false,false,false);assert(#icons==2)
+friend.typing=false;friend.speaking=false;debug(viewer,'',{'0'});viewer.superadmin=false
+icons={};render(false,false,false);assert(#icons==0)
+viewer.superadmin=true;icons={};render(false,false,false);assert(#icons==0);viewer.superadmin=false
 texts={};occluded=true;render(false,false,false);assert(#texts==0)
 occluded=false;texts={};render(true,false,false);assert(#texts==0)
 HVM.TeamPicker.IsOpen=true;render(false,false,false);assert(#texts==0)
@@ -192,6 +209,7 @@ function methods:GetVBar() return nil end
 function methods:GetEntity() return nil end -- no actual client model in mocks
 function methods:SetModel(model) self.model=model end
 function methods:SetText(text) self.text=text end
+function methods:SetFont(font) self.font=font end
 function methods:SetValue(value) self.value=value end
 function methods:GetValue() return self.value end
 function methods:SetPos(x,y) self.x,self.y=x,y end
@@ -225,6 +243,21 @@ local function rowFor(ply)
  for _,row in ipairs(HVM.Scoreboard.Rows) do if row.Player==ply then return row end end
 end
 assert(rowFor(target).ModelIcon.model=='actual_drg.mdl')
+assert(HVM.Scoreboard.TotalPlayers==4 and rowFor(target).RoleIcon and rowFor(target).PingIcon)
+assert(rowFor(friend).RoleLabel.font=='HVM.UI.ScoreboardRole' and rowFor(friend).NameLabel.font=='HVM.Scoreboard.PlayerName')
+local joiner=entity(99,'Waiting for picker',0,'human.mdl',50);joiner.player=true
+players[#players+1]=joiner;callbacks['HVM.Scoreboard.Refresh']()
+assert(HVM.Scoreboard.TotalPlayers==5 and not rowFor(joiner))
+table.remove(players);callbacks['HVM.Scoreboard.Refresh']();assert(HVM.Scoreboard.TotalPlayers==4)
+surface.GetTextSize=function(text) return py_len(text)*8,18 end
+texts={};local f=HVM.Scoreboard.Frame;f:Paint(f.w,f.h)
+local found=false;for _,text in ipairs(texts) do if text=='ИГРОКОВ: 4' then found=true end end;assert(found)
+assert(rowFor(friend).RoleIcon.w==18 and rowFor(friend).PingIcon.w==18)
+rowFor(friend).RoleIcon:Paint(18,18);rowFor(friend).PingIcon:Paint(18,18)
+assert(HVM.UI.PingQuality(80)==3 and HVM.UI.PingQuality(81)==2 and HVM.UI.PingQuality(151)==1)
+now=1;rowFor(friend).SelectButton:OnCursorEntered();local s=#played;assert(s>=1 and played[s].volume==0.075)
+rowFor(friend).SelectButton:OnCursorEntered();assert(#played==s)
+now=now+1;rowFor(friend).SelectButton:DoClick();assert(#played==s+1 and played[#played].volume==0.12)
 local monsterIcon=rowFor(target).ModelIcon
 assert(monsterIcon.w==44 and rowFor(friend).ModelIcon.w==36)
 assert(monsterIcon.kind=='DModelPanel' and rowFor(friend).ModelIcon.kind=='SpawnIcon')
@@ -269,7 +302,8 @@ for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
   assert(panel.HVMAdminAction=='goto');shortcut=panel
  end
 end
-assert(shortcut and shortcut.HVMOutlined==true)
+assert(shortcut and shortcut.HVMOutlined==true and shortcut.HVMIcon=='goto')
+shortcut:Paint(shortcut.w,shortcut.h)
 shortcut:DoClick()
 assert(#calls==1 and calls[1][1]=='sam' and calls[1][2]=='goto' and calls[1][3]=='#3')
 permissions.goto=false;shortcut:DoClick();assert(#calls==1)
@@ -318,4 +352,4 @@ HVM.Scoreboard.Open()
 assert(HVM.Scoreboard.Frame:GetWide()<=640 and HVM.Scoreboard.Frame:GetTall()<=480)
 assert(HVM.Scoreboard.Roster:GetWide()>0 and HVM.Scoreboard.Profile:GetWide()>180)
 ''')
-print("PASS: TAB NPC portraits, small resolution, SAM actions, reason/duration, mute state and revoked permissions")
+print("PASS: TAB portraits, total including unassigned, vector icons, quiet sounds, fonts, small resolution, native SAM actions and permission revocation")

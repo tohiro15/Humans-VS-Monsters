@@ -17,13 +17,13 @@ return {
     Width = 1160,
     -- Кнопки вызывают штатные команды SAM: его права и иммунитет проверяет сервер.
     AdminActions = {
-        {Command="goto",Label="Телепорт к игроку"},
-        {Command="bring",Label="Призвать к себе"},
-        {Command="freeze",Label="Заморозить"},
-        {Command="unfreeze",Label="Разморозить"},
-        {Command="kick",Label="Кикнуть",Reason=true},
-        {Command="ban",Label="Забанить",Reason=true,Duration=true},
-        {Command="mute",Label="Замьютить",Reason=true,Duration=true,Muted=false},
-        {Command="unmute",Label="Размьютить",Muted=true},
+        {Command="goto",Label="Телепорт к игроку",Icon="goto"},
+        {Command="bring",Label="Призвать к себе",Icon="bring"},
+        {Command="freeze",Label="Заморозить",Icon="freeze"},
+        {Command="unfreeze",Label="Разморозить",Icon="unfreeze"},
+        {Command="kick",Label="Кикнуть",Icon="kick",Danger=true,Reason=true},
+        {Command="ban",Label="Забанить",Icon="ban",Danger=true,Reason=true,Duration=true},
+        {Command="mute",Label="Замьютить",Icon="mute",Reason=true,Duration=true,Muted=false},
+        {Command="unmute",Label="Размьютить",Icon="unmute",Muted=true},
     },
 }

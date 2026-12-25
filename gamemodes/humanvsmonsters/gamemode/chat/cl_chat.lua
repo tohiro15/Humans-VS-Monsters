@@ -27,7 +27,7 @@ local ui,theme=HVM.UI,HVM.UI.Theme
 local limit=math.Clamp(cfg.MaxCharacters or 280,1,1000)
 local historyLimit=math.Clamp(cfg.HistoryLimit or 100,1,300)
 local messages,ids,rows={}, {}, {}
-local publicHistory,adminHistory={}, {}
+local publicHistory,adminHistory,announcementHistory={}, {}, {}
 local history,historyAt,draft=publicHistory,1,""
 local filter="all"
 local tabs,commands,matches={}, {}, {}
@@ -51,7 +51,18 @@ local palette={Window=theme.ChatWindow or theme.Background,Header=theme.ChatHead
 local function opacity(c,a) return Color(c.r,c.g,c.b,a) end
 local function staff() return hvm.CanAdmin(LocalPlayer())==true end
 local function default_channel()
-    return filter=="admin" and "admin" or filter=="global" and "global" or "local"
+    return filter=="all" and "local" or filter
+end
+local function history_for(channel)
+    return channel=="admin" and adminHistory or channel=="announce" and announcementHistory or publicHistory
+end
+local function update_channel_hint()
+    if not IsValid(entry) then return end
+    local readOnly=filter=="announce" and not hvm.CanAnnounce(LocalPlayer())
+    entry:SetPlaceholderText(readOnly and "Только чтение · нет права на объявления"
+        or filter=="announce" and "Объявление всему серверу…"
+        or filter=="admin" and "Сообщение только администраторам…"
+        or filter=="global" and "Сообщение всему серверу…" or "Напишите тем, кто рядом…")
 end
 local function send_tint()
     local text=IsValid(entry) and string.Trim(entry:GetText()) or ""
@@ -411,6 +422,13 @@ local function update_staff()
             purge_admin()
             if filter=="admin" then select_filter("admin") end
         end
+        if not allowed then
+            for i=#announcementHistory,1,-1 do announcementHistory[i]=nil end
+            if filter=="announce" then
+                draft="";set_input("");historyAt=#history+1
+            end
+        end
+        update_channel_hint()
         refresh_suggestions()
     end
 end
@@ -420,14 +438,15 @@ select_filter=function(value)
         if filter=="admin" then draft="";set_input("") end
         value="all"
     end
-    if filter=="admin" and value~="admin" then draft="";set_input("") end
-    filter=value
-    history=value=="admin" and adminHistory or publicHistory
-    historyAt=#history+1
-    if valid(entry) then
-        entry:SetPlaceholderText(value=="admin" and "Сообщение только администраторам…"
-            or value=="global" and "Сообщение всему серверу…" or "Напишите тем, кто рядом…")
+    -- Do not carry a private or public announcement draft across tabs, or
+    -- repurpose a draft aimed at someone else when entering a staff channel.
+    if filter~=value and (filter=="admin" or filter=="announce" or value=="admin" or value=="announce") then
+        draft="";set_input("")
     end
+    filter=value
+    history=history_for(value)
+    historyAt=#history+1
+    update_channel_hint()
     if valid(notice) then notice:SetText("") end
     rebuild_messages()
     focus_input()
@@ -440,16 +459,20 @@ local function submit(closeEmpty)
         if closeEmpty then set_input("");close() else focus_input() end
         return
     end
-    local parsed,channel=hvm.Parse(text,default_channel())
+    local parsed,channel,explicit=hvm.Parse(text,default_channel())
     if not parsed then focus_input() return end
-    if channel=="admin" and not staff() then
+    local command=not explicit and hvm.SAMCommand(parsed)
+    if not command and channel=="admin" and not staff() then
         notice:SetText("Нет доступа к чату администрации.");focus_input();return
     end
+    if not command and channel=="announce" and not hvm.CanAnnounce(LocalPlayer()) then
+        notice:SetText("Только чтение: нет права на объявления.");focus_input();return
+    end
     net.Start(hvm.SubmitNet)
-    net.WriteUInt(filter=="admin" and 2 or filter=="global" and 1 or 0,2)
+    net.WriteUInt(hvm.ChannelID[default_channel()],2)
     net.WriteString(text)
     net.SendToServer()
-    local bucket=channel=="admin" and adminHistory or publicHistory
+    local bucket=history_for(channel)
     bucket[#bucket+1]=text
     if #bucket>50 then table.remove(bucket,1) end
     historyAt=#history+1
@@ -457,9 +480,7 @@ local function submit(closeEmpty)
     active,dismissed=1,false
     set_input("")
     if cfg.CloseAfterSend then close() return end
-    if filter=="announce" and channel~="announce" then
-        notice:SetText("Обычный текст отправляется в локальный канал.")
-    else notice:SetText("") end
+    notice:SetText("")
     focus_input()
 end
 
@@ -491,7 +512,13 @@ local function create()
         for i=0,2 do draw.RoundedBox(1,17+i*4,15,2,2,palette.Header) end
         draw.SimpleText("ЧАТ",font.Title,43,17,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         draw.RoundedBox(2,width/2-16,8,32,3,opacity(theme.Muted,125))
-        for i=0,2 do draw.RoundedBox(1,width-60+i*7,20-i*4,4,3+i*4,opacity(blue,140+i*40)) end
+        local ply=LocalPlayer()
+        local quality,tint=0,theme.Muted
+        if IsValid(ply) then quality,tint=ui.PingQuality(ply:Ping()) end
+        for i=0,2 do
+            draw.RoundedBox(1,width-60+i*7,20-i*4,4,3+i*4,
+                i<quality and tint or opacity(theme.Muted,42))
+        end
     end
     frame.OnClose=close
     frame.OnRemove=function(self)
@@ -656,7 +683,7 @@ local function show(global)
     if open and valid(frame) then focus_input() return end
     open,hvm.IsOpen=true,true
     if global then
-        if filter=="admin" then draft="" end
+        if filter=="admin" or filter=="announce" then draft="" end
         filter="global"
     end
     historyAt=#history+1;active,dismissed=1,false

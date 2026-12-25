@@ -39,6 +39,104 @@ function HVM.UI.DrawClaw(x, y, size, tint)
     end
 end
 
+-- Native scorecard symbols, scaled from a square; no extra texture assets.
+function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
+    draw.NoTexture()
+    surface.SetDrawColor(tint)
+    local function snap(value) return math.floor(value+0.5) end
+    local stroke=math.max(1.6,size*.085)
+    local function rect(a,b,w,h)
+        local left,top=snap(x+a*size),snap(y+b*size)
+        surface.DrawRect(left,top,math.max(1,snap(x+(a+w)*size)-left),math.max(1,snap(y+(b+h)*size)-top))
+    end
+    local function outline(a,b,w,h)
+        surface.DrawOutlinedRect(snap(x+a*size),snap(y+b*size),snap(w*size),snap(h*size),math.max(2,snap(stroke)))
+    end
+    -- Thick, consistent diagonal strokes instead of one-pixel lines.
+    local function line(a,b,c,d)
+        local ax,ay,bx,by=x+a*size,y+b*size,x+c*size,y+d*size
+        local dx,dy=bx-ax,by-ay
+        local length=math.sqrt(dx*dx+dy*dy)
+        if length<0.01 then return end
+        local nx,ny=-dy/length*stroke/2,dx/length*stroke/2
+        surface.DrawPoly({{x=ax-nx,y=ay-ny},{x=bx-nx,y=by-ny},
+            {x=bx+nx,y=by+ny},{x=ax+nx,y=ay+ny}})
+    end
+    local function circle(a,b,r)
+        local radius=r*size
+        for offset=0,math.max(1,snap(stroke)-1) do
+            surface.DrawCircle(x+a*size,y+b*size,math.max(1,radius-offset),tint)
+        end
+    end
+    local function polygon(points)
+        local vertices={}
+        for _,p in ipairs(points) do vertices[#vertices+1]={x=x+p[1]*size,y=y+p[2]*size} end
+        surface.DrawPoly(vertices)
+    end
+    if kind=="players" or kind=="human" then
+        if kind=="players" then
+            rect(.08,.27,.25,.23);rect(.03,.54,.32,.28)
+            rect(.67,.27,.25,.23);rect(.65,.54,.32,.28)
+        end
+        draw.RoundedBox(size*.12,x+size*.35,y+size*.08,size*.3,size*.3,tint)
+        draw.RoundedBox(size*.12,x+size*.24,y+size*.43,size*.52,size*.46,tint)
+    elseif kind=="monster" then
+        HVM.UI.DrawClaw(x,y,size,tint)
+    elseif kind=="role" or kind=="staff" then
+        polygon({{.12,.12},{.88,.12},{.83,.58},{.5,.9},{.17,.58}})
+        surface.SetDrawColor(Color(28,40,55))
+        rect(.45,.28,.1,.36);rect(.32,.41,.36,.1)
+    elseif kind=="id" then
+        outline(.07,.18,.86,.64)
+        rect(.17,.3,.2,.2);rect(.14,.55,.26,.12)
+        rect(.49,.36,.32,.08);rect(.49,.57,.24,.08)
+    elseif kind=="copy" then
+        outline(.12,.12,.58,.64);outline(.32,.27,.56,.64)
+    elseif kind=="ping" then
+        for i=0,3 do rect(.08+i*.23,.84-(i+1)*.18,.16,(i+1)*.18) end
+    elseif kind=="goto" or kind=="bring" then
+        outline(.12,.19,.3,.62);outline(.58,.19,.3,.62)
+        if kind=="goto" then
+            rect(.26,.46,.42,.09);polygon({{.59,.32},{.82,.5},{.59,.68}})
+        else
+            rect(.32,.46,.42,.09);polygon({{.41,.32},{.18,.5},{.41,.68}})
+        end
+    elseif kind=="freeze" or kind=="unfreeze" then
+        if kind=="freeze" then
+            line(.5,.08,.5,.92);line(.12,.28,.88,.72);line(.12,.72,.88,.28)
+            line(.36,.2,.5,.34);line(.64,.2,.5,.34);line(.36,.8,.5,.66);line(.64,.8,.5,.66)
+        else
+            circle(.5,.5,.23)
+            for i=0,7 do
+                local a=i*math.pi/4
+                line(.5+math.cos(a)*.32,.5+math.sin(a)*.32,.5+math.cos(a)*.46,.5+math.sin(a)*.46)
+            end
+        end
+    elseif kind=="kick" then
+        outline(.08,.12,.52,.76);rect(.35,.46,.45,.09)
+        polygon({{.69,.31},{.94,.5},{.69,.69}})
+    elseif kind=="ban" then
+        circle(.5,.5,.4);line(.23,.23,.77,.77);line(.27,.23,.8,.76)
+    elseif kind=="mute" or kind=="unmute" then
+        polygon({{.08,.38},{.28,.38},{.52,.17},{.52,.83},{.28,.62},{.08,.62}})
+        if kind=="mute" then line(.63,.35,.92,.66);line(.92,.35,.63,.66)
+        else line(.65,.35,.74,.5);line(.74,.5,.65,.65);line(.78,.2,.92,.5);line(.92,.5,.78,.8) end
+    elseif kind=="kills" then
+        circle(.5,.5,.28);rect(.47,.08,.06,.22);rect(.47,.7,.06,.22)
+        rect(.08,.47,.22,.06);rect(.7,.47,.22,.06)
+    elseif kind=="deaths" then
+        outline(.16,.12,.68,.58);rect(.31,.72,.38,.16);rect(.28,.29,.12,.14);rect(.6,.29,.12,.14)
+    elseif kind=="score" then
+        polygon({{.5,.08},{.92,.5},{.5,.92},{.08,.5}})
+        surface.SetDrawColor(Color(28,40,55))
+        rect(.46,.29,.08,.42);rect(.29,.46,.42,.08)
+    elseif kind=="check" then
+        line(.14,.53,.39,.78);line(.39,.78,.87,.23)
+    else
+        outline(.15,.15,.7,.7);rect(.34,.45,.32,.1)
+    end
+end
+
 function HVM.UI.DrawWeaponIcon(weapon, x, y, w, h, alpha)
     local class = weapon:GetClass()
     if killicon.Exists(class) then

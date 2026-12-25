@@ -17,10 +17,10 @@
 | gameplay/progression.lua, rounds.lua | Заготовки прогрессии и вылазок |
 | classes/humans/, classes/monsters/ | Отдельный файл каждой роли, автоматическое обнаружение |
 | ui/status_hud.lua | Шкалы здоровья/брони и их анимация |
-| ui/player_names.lua, crosshair.lua | Никнеймы и прицел |
+| ui/player_names.lua, crosshair.lua | Никнеймы, дальность, значки связи и прицел; локальная проверка суперадмином hvm_test_communication_icons 0/1/2 |
 | ui/team_picker.lua, scoreboard.lua | Меню выбора, камера по умолчанию и TAB |
-| ui/onboarding.lua | Памятка первого спавна: длительность, размеры, включение; StartHint задаётся в классе |
-| ui/theme.lua, sounds.lua | Палитра/шрифты (в том числе отдельные Chat*), звуки; ChatHover/ChatClick/ChatKey и их Volume (0 = без звука) |
+| ui/onboarding.lua | Памятка первого визита: длительность видимого показа, SlideDuration, размеры, включение; StartHint задаётся в классе |
+| ui/theme.lua, sounds.lua | Палитра, шрифты Chat*/Scoreboard*, пороги пинга PingGoodMax/PingMediumMax; локальные звуки Chat*, Scoreboard*, OnboardingOpen и их Volume (0 = без звука) |
 | server/storage.lua | База данных, загружается только сервером |
 | maps/<имя_карты>.lua | Камера меню и точки появления одной карты, только сервер |
 

@@ -23,29 +23,36 @@ local C = {
     RedText = Color(255, 183, 166)
 }
 
-surface.CreateFont("HVM.Scoreboard.Title", {
-    font = "Russo One", size = 23, weight = 400, antialias = true, extended = true
-})
-surface.CreateFont("HVM.Scoreboard.TeamTitle", {
-    font = "Russo One", size = 16, weight = 400, antialias = true, extended = true
-})
-surface.CreateFont("HVM.Scoreboard.PlayerName", {
-    font = "PT Sans", size = 17, weight = 400, antialias = true, extended = true
-})
-surface.CreateFont("HVM.Scoreboard.Meta", {
-    font = "PT Sans", size = 13, weight = 400, antialias = true, extended = true
-})
-surface.CreateFont("HVM.Scoreboard.ProfileName", {
-    font = "Russo One", size = 20, weight = 400, antialias = true, extended = true
-})
-surface.CreateFont("HVM.Scoreboard.Section", {
-    font = "Roboto", size = 12, weight = 800, antialias = true
-})
-surface.CreateFont("HVM.Scoreboard.StatValue", {
-    font = "Roboto", size = 19, weight = 800, antialias = true
-})
+-- Keep the existing scoreboard font IDs; values are configured centrally.
+for _,name in ipairs({"Title","TeamTitle","PlayerName","Meta","ProfileName","Section","StatValue"}) do
+    local font=HVM.Config.UI.Fonts["Scoreboard"..name] or HVM.Config.UI.Fonts.ChatName or {17,700,"PT Sans"}
+    surface.CreateFont("HVM.Scoreboard."..name,{font=font[3],size=font[1],weight=font[2],extended=true,antialias=true})
+end
+local ui=HVM.UI
+local play_ui_sound = ui.PlaySound
+local draw_icon=ui.DrawScoreboardIcon
+local function opacity(color,alpha) return Color(color.r,color.g,color.b,alpha) end
 
-local play_ui_sound = HVM.UI.PlaySound
+local function icon_button(button, label, icon, tint, filled)
+    button.Paint=function(self,w,h)
+        local enabled=self:IsEnabled()
+        local accent=enabled==false and C.MutedText or tint
+        local hovered=enabled~=false and self:IsHovered()
+        ui.AngularPanel(0,0,w,h,opacity(accent,hovered and 170 or 95))
+        ui.AngularPanel(1,1,w-2,h-2,filled and opacity(accent,hovered and 235 or 210)
+            or (hovered and HVM.UI.Theme.Raised or C.Panel))
+        -- Identical tile and optical scale for every action glyph.
+        local tile=math.min(28,h-6)
+        local glyph=tile-5
+        local iconTint=filled and C.Background or accent
+        draw.RoundedBox(5,8,math.floor((h-tile)/2),tile,tile,opacity(iconTint,filled and 38 or 25))
+        draw_icon(icon,8+(tile-glyph)/2,(h-glyph)/2,glyph,iconTint)
+        local font="HVM.UI.ScoreboardAction"
+        draw.SimpleText(ui.FitText(label,font,math.max(10,w-54)),font,46,h/2,
+            filled and C.Background or (enabled==false and C.MutedText or C.Text),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+    end
+    button.OnCursorEntered=function() play_ui_sound("ScoreboardCategoryHover") end
+end
 
 local function get_team_config(key)
     return HVM.Config and HVM.Config.Teams and HVM.Config.Teams[key]
@@ -115,17 +122,18 @@ local function open_admin_action(action,ply,targetID)
     frame:Center()
     frame:MakePopup()
     frame:SetZPos(32767)
-    local reasonLabel=HVM.UI.Label(frame,"Причина","Small",C.Text,1)
+    local reasonLabel=HVM.UI.Label(frame,"Причина","ScoreboardSection",C.Text,1)
     reasonLabel:Dock(NODOCK)
     reasonLabel:SetPos(16,36)
     reasonLabel:SetSize(frame:GetWide()-32,22)
     local reason=vgui.Create("DTextEntry",frame)
     reason:SetPos(16,61)
     reason:SetSize(frame:GetWide()-32,30)
+    reason:SetFont("HVM.UI.ScoreboardAction")
     reason:SetPlaceholderText("Укажите причину")
     local minutes
     if action.Duration then
-        local label=HVM.UI.Label(frame,"Срок в минутах (0 — бессрочно)","Small",C.Text,1)
+        local label=HVM.UI.Label(frame,"Срок в минутах (0 — бессрочно)","ScoreboardSection",C.Text,1)
         label:Dock(NODOCK)
         label:SetPos(16,96)
         label:SetSize(frame:GetWide()-32,22)
@@ -134,15 +142,18 @@ local function open_admin_action(action,ply,targetID)
         minutes:SetSize(frame:GetWide()-32,26)
         minutes:SetMinMax(0,5256000)
         minutes:SetDecimals(0)
+        minutes:SetFont("HVM.UI.ScoreboardAction")
         minutes:SetValue(30)
     end
     local accept=HVM.UI.Button(frame,"Подтвердить",function()
         if not valid_target() then frame:Remove() return end
+        play_ui_sound("ScoreboardPlayerSelect")
         run(reason:GetValue(),IsValid(minutes) and minutes:GetValue() or nil)
         frame:Remove()
     end,true)
     accept:SetPos(16,frame:GetTall()-46)
     accept:SetSize(frame:GetWide()-32,32)
+    icon_button(accept,"Подтвердить","check",C.BlueText,true)
     frame.Think=function(self)
         if not valid_target() then self:Remove() end
     end
@@ -307,16 +318,26 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     local ping = vgui.Create("DLabel", row)
     ping:Dock(RIGHT)
     ping:DockMargin(5, 0, 5, 0)
-    ping:SetWide(54)
+    ping:SetWide(52)
     ping:SetFont("HVM.Scoreboard.Meta")
-    ping:SetTextColor(Color(170, 184, 201))
+    ping:SetTextColor(C.Text)
     ping:SetContentAlignment(5)
     ping:SetMouseInputEnabled(false)
     row.PingLabel = ping
+    local pingIcon=vgui.Create("DPanel",row)
+    pingIcon:SetPos(math.max(0,row:GetWide()-75),19)
+    pingIcon:SetSize(18,18)
+    pingIcon:SetMouseInputEnabled(false)
+    pingIcon.Paint=function(_,w,h)
+        if not IsValid(targetPlayer) then return end
+        local _,tint=ui.PingQuality(targetPlayer:Ping())
+        draw_icon("ping",0,(h-w)/2,w,tint)
+    end
+    row.PingIcon=pingIcon
 
     local name = vgui.Create("DLabel", row)
     name:SetPos(nameLeft,7)
-    name:SetSize(math.max(20,row:GetWide()-nameLeft-70),22)
+    name:SetSize(math.max(20,row:GetWide()-nameLeft-85),22)
     name:SetFont("HVM.Scoreboard.PlayerName")
     name:SetTextColor(row.TextColor)
     name:SetText(targetPlayer:Nick())
@@ -326,10 +347,14 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     row.NameLabel = name
 
     local class=HVM.Classes.GetPortrait(targetPlayer)
+    local roleIcon=vgui.Create("DPanel",row)
+    roleIcon:SetPos(nameLeft,30);roleIcon:SetSize(18,18);roleIcon:SetMouseInputEnabled(false)
+    roleIcon.Paint=function(_,w,h) draw_icon(monster and "monster" or "role",0,0,math.min(w,h),row.TextColor) end
+    row.RoleIcon=roleIcon
     local role = vgui.Create("DLabel",row)
-    role:SetPos(nameLeft,30)
-    role:SetSize(math.max(20,row:GetWide()-nameLeft-70),18)
-    role:SetFont("HVM.Scoreboard.Meta")
+    role:SetPos(nameLeft+23,30)
+    role:SetSize(math.max(20,row:GetWide()-nameLeft-108),18)
+    role:SetFont("HVM.UI.ScoreboardRole")
     role:SetTextColor(C.MutedText)
     role:SetText(class and class.Name or teamConfig.Name)
     role:SetMouseInputEnabled(false)
@@ -337,10 +362,11 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     local layout = row.PerformLayout
     row.PerformLayout = function(self,w,h)
         layout(self,w,h)
-        name:SetSize(math.max(20,w-nameLeft-70),22)
-        name:SetText(HVM.UI.FitText(targetPlayer:Nick(),"HVM.Scoreboard.PlayerName",math.max(20,w-nameLeft-70)))
-        role:SetSize(math.max(20,w-nameLeft-70),18)
-        role:SetText(HVM.UI.FitText(class and class.Name or teamConfig.Name,"HVM.Scoreboard.Meta",math.max(20,w-nameLeft-70)))
+        name:SetSize(math.max(20,w-nameLeft-85),22)
+        name:SetText(ui.FitText(targetPlayer:Nick(),"HVM.Scoreboard.PlayerName",math.max(20,w-nameLeft-85)))
+        role:SetSize(math.max(20,w-nameLeft-108),18)
+        role:SetText(ui.FitText(class and class.Name or teamConfig.Name,"HVM.UI.ScoreboardRole",math.max(20,w-nameLeft-108)))
+        pingIcon:SetPos(math.max(0,w-75),(h-18)/2)
     end
 
     update_row_state(row)
@@ -398,13 +424,15 @@ local function create_team_section(parent, key, teamConfig, players)
         )
         draw.RoundedBox(8, 0, 0, w, h, bg)
         draw.RoundedBox(8, 0, 0, 3, h, color)
-        draw.SimpleText(teamConfig.Name:upper(), "HVM.Scoreboard.TeamTitle", 15, h * 0.5,
-            teamConfig.TextColor or color, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        draw.SimpleText(tostring(section.PlayerCount), "HVM.Scoreboard.TeamTitle", w - 39, h * 0.5,
-            teamConfig.TextColor or color, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-        draw.SimpleText(section.Expanded and "−" or "+", "HVM.Scoreboard.TeamTitle",
-            w - 17, h * 0.5, teamConfig.TextColor or color,
-            TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+        local tint=teamConfig.TextColor or color
+        ui.AngularPanel(8,(h-32)/2,32,32,opacity(color,65))
+        draw_icon(teamConfig.ID==HVM.Constants.Team.MONSTERS and "monster" or "human",11.5,(h-25)/2,25,tint)
+        draw.SimpleText(ui.FitText(teamConfig.Name:upper(),"HVM.Scoreboard.TeamTitle",math.max(10,w-128)),
+            "HVM.Scoreboard.TeamTitle",44,h*.5,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.RoundedBox(6,w-82,(h-24)/2,47,24,opacity(color,50))
+        draw.SimpleText(tostring(section.PlayerCount),"HVM.UI.ScoreboardCount",w-58.5,h*.5,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(section.Expanded and "−" or "+","HVM.Scoreboard.TeamTitle",
+            w-17,h*.5,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
     header.OnCursorEntered = function()
         play_ui_sound("ScoreboardCategoryHover")
@@ -507,8 +535,9 @@ function scoreboard.BuildProfile(ply)
     if not IsValid(ply) then
         profile.Paint = function(_, w, h)
             draw.RoundedBox(10, 0, 0, w, h, C.Panel)
-            draw.SimpleText("ПРОФИЛЬ ИГРОКА", "HVM.Scoreboard.Section", 16, 20,
-                C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            draw_icon("human",16,10,20,C.MutedText)
+            draw.SimpleText("ПРОФИЛЬ ИГРОКА","HVM.Scoreboard.Section",39,20,
+                C.MutedText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
             draw.SimpleText("Выберите игрока в списке", "HVM.Scoreboard.Meta",
                 w * 0.5, h * 0.5, C.MutedText, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
         end
@@ -518,8 +547,9 @@ function scoreboard.BuildProfile(ply)
     profile.Paint = function(_, w, h)
         draw.RoundedBox(10, 0, 0, w, h, C.Panel)
         draw.RoundedBox(10, 0, 0, w, 2, Color(90, 105, 125, 135))
-        draw.SimpleText("ПРОФИЛЬ ИГРОКА", "HVM.Scoreboard.Section", 16, 20,
-            C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        draw_icon("human",16,10,20,C.MutedText)
+        draw.SimpleText("ПРОФИЛЬ ИГРОКА","HVM.Scoreboard.Section",39,20,
+            C.MutedText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
 
     local y = 34
@@ -561,12 +591,12 @@ function scoreboard.BuildProfile(ply)
     teamLabel:SetSize(profile:GetWide() - 32, 25)
     teamLabel.Paint = function(_, w, h)
         local tc = teamConfig and teamConfig.Color or C.MutedText
-        draw.RoundedBox(6, 0, 0, w, h, HVM.UI.Theme.Raised)
+        draw.RoundedBox(6,0,0,w,h,opacity(tc,32))
+        draw_icon(ply:Team()==HVM.Constants.Team.MONSTERS and "monster" or "role",7,(h-20)/2,20,tc)
         local caption = class and class.Name or (teamConfig and teamConfig.Name or "Неизвестно")
-        draw.SimpleText(HVM.UI.FitText(caption,"HVM.Scoreboard.Meta",w-18),
-            "HVM.Scoreboard.Meta", 9, h * 0.5,
-            teamConfig and (teamConfig.TextColor or tc) or C.Text,
-            TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        draw.SimpleText(ui.FitText(caption,"HVM.UI.ScoreboardRole",math.max(10,w-38)),
+            "HVM.UI.ScoreboardRole",31,h*.5,
+            teamConfig and (teamConfig.TextColor or tc) or C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
     y = y + 34
 
@@ -576,10 +606,11 @@ function scoreboard.BuildProfile(ply)
     steamPanel:SetSize(profile:GetWide() - 32, 44)
     steamPanel.Paint = function(_, w, h)
         draw.RoundedBox(6, 0, 0, w, h, HVM.UI.Theme.Raised)
-        draw.SimpleText("STEAM ID", "HVM.Scoreboard.Section", 9, 9,
-            C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        draw.SimpleText(steamID, "HVM.Scoreboard.Meta", 9, 29,
-            C.Text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        draw_icon("id",9,12,22,C.BlueText)
+        draw.SimpleText("STEAM ID","HVM.Scoreboard.Section",38,10,
+            C.MutedText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.SimpleText(ui.FitText(steamID,"HVM.UI.ScoreboardID",math.max(10,w-84)),
+            "HVM.UI.ScoreboardID",38,29,C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
 
     local copyButton = vgui.Create("DButton", steamPanel)
@@ -590,10 +621,9 @@ function scoreboard.BuildProfile(ply)
     copyButton.Paint = function(self, w, h)
         draw.RoundedBox(5, 0, 0, w, h,
             self:IsHovered() and Color(57, 75, 99) or Color(36, 47, 63))
-        surface.SetDrawColor(220, 229, 240, 240)
-        surface.DrawOutlinedRect(w * 0.27, h * 0.20, 10, 12, 1)
-        surface.DrawOutlinedRect(w * 0.43, h * 0.36, 10, 12, 1)
+        draw_icon("copy",(w-20)/2,(h-20)/2,20,C.BlueText)
     end
+    copyButton.OnCursorEntered=function() play_ui_sound("ScoreboardPlayerHover") end
     copyButton.DoClick = function()
         if SetClipboardText then
             SetClipboardText(steamID)
@@ -615,10 +645,10 @@ function scoreboard.BuildProfile(ply)
     y = y + 25
 
     local statItems = {
-        { key = "KillsValue", title = "УБИЙСТВА", value = ply:Frags() },
-        { key = "DeathsValue", title = "СМЕРТИ", value = ply:Deaths() },
-        { key = "ScoreValue", title = "СЧЁТ", value = ply.GetScore and ply:GetScore() or ply:Frags() },
-        { key = "PingValue", title = "ПИНГ", value = tostring(ply:Ping()) .. " ms" }
+        { key = "KillsValue", title = "УБИЙСТВА", icon="kills", value = ply:Frags() },
+        { key = "DeathsValue", title = "СМЕРТИ", icon="deaths", value = ply:Deaths() },
+        { key = "ScoreValue", title = "СЧЁТ", icon="score", value = ply.GetScore and ply:GetScore() or ply:Frags() },
+        { key = "PingValue", title = "ПИНГ", icon="ping", value = tostring(ply:Ping()) .. " ms" }
     }
 
     local gap = 8
@@ -632,8 +662,10 @@ function scoreboard.BuildProfile(ply)
         card:SetSize(statWidth, 54)
         card.Paint = function(_, w, h)
             draw.RoundedBox(7, 0, 0, w, h, HVM.UI.Theme.Raised)
-            draw.SimpleText(statData.title, "HVM.Scoreboard.Section", 9, 13,
-                C.MutedText, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            local drawBadge=w>=112
+            if drawBadge then draw_icon(statData.icon,w-27,4,19,C.BlueText) end
+            draw.SimpleText(ui.FitText(statData.title,"HVM.Scoreboard.Section",math.max(10,w-(drawBadge and 35 or 18))),
+                "HVM.Scoreboard.Section",9,13,C.MutedText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         end
 
         local valueLabel = vgui.Create("DLabel", card)
@@ -653,19 +685,28 @@ function scoreboard.BuildProfile(ply)
     end
     if #actions>0 then
         local heading = vgui.Create("DLabel",canvas)
-        heading:SetPos(16,y)
-        heading:SetSize(profile:GetWide()-32,24)
+        heading:SetPos(39,y)
+        heading:SetSize(profile:GetWide()-55,24)
         heading:SetFont("HVM.Scoreboard.Section")
         heading:SetTextColor(C.MutedText)
-        heading:SetText("ДЕЙСТВИЯ АДМИНИСТРАТОРА")
+        heading:SetText(ui.FitText("ДЕЙСТВИЯ АДМИНИСТРАТОРА","HVM.Scoreboard.Section",math.max(10,profile:GetWide()-55)))
+        local shield=vgui.Create("DPanel",canvas)
+        shield:SetPos(15,y+2);shield:SetSize(21,21);shield:SetMouseInputEnabled(false)
+        shield.Paint=function(_,w,h) draw_icon("staff",0,0,math.min(w,h),C.BlueText) end
         y = y+30
         local targetID = ply:UserID()
         local height=tonumber(config.AdminButtonHeight) or 36
         local gap=tonumber(config.AdminButtonGap) or 6
         for i,action in ipairs(actions) do
-            local button=HVM.UI.Button(canvas,action.Label,function() open_admin_action(action,ply,targetID) end)
+            local button=HVM.UI.Button(canvas,action.Label,function()
+                if not IsValid(ply) or ply:UserID()~=targetID or not can_target_action(action,ply) then return end
+                play_ui_sound("ScoreboardPlayerSelect")
+                open_admin_action(action,ply,targetID)
+            end)
             button.HVMAdminAction=action.Command
             button.HVMOutlined=true
+            button.HVMIcon=action.Icon or action.Command
+            icon_button(button,action.Label,button.HVMIcon,action.Danger and C.RedText or C.BlueText,false)
             button:SetPos(16,y+(i-1)*(height+gap))
             button:SetSize(profile:GetWide()-32,height)
             button.Think=function(self)
@@ -784,6 +825,7 @@ local function rebuild_roster()
         if IsValid(section) then section:Remove() end
     end
     scoreboard.Rows, scoreboard.Sections = {}, {}
+    scoreboard.TotalPlayers=#player.GetAll()
     local all = {}
     for _, config in ipairs(HVM.Teams.List()) do
         local players = get_players_for_team(config.ID)
@@ -829,8 +871,15 @@ function scoreboard.Open()
         -- Thin, inset blue/red accents: no oversized stripe outside the frame.
         draw.RoundedBoxEx(2, 14, 8, (w - 28) * 0.5, 2, C.Blue, true, false, false, false)
         draw.RoundedBoxEx(2, 14 + (w - 28) * 0.5, 8, (w - 28) * 0.5, 2, C.Red, false, true, false, false)
-        draw.SimpleText(HVM.Config.General.Name or "Люди VS Монстры",
-            "HVM.Scoreboard.Title", 18, 30, C.Text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        local badgeW=math.min(156,math.max(76,w*.27))
+        local badgeX=w-badgeW-15
+        draw.SimpleText(ui.FitText(HVM.Config.General.Name or "Люди VS Монстры","HVM.Scoreboard.Title",math.max(10,badgeX-29)),
+            "HVM.Scoreboard.Title",18,30,C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        ui.AngularPanel(badgeX,17,badgeW,27,opacity(C.Blue,60))
+        draw_icon("players",badgeX+7,20,21,C.BlueText)
+        local total="ИГРОКОВ: "..tostring(scoreboard.TotalPlayers or 0)
+        draw.SimpleText(ui.FitText(total,"HVM.UI.ScoreboardCount",math.max(10,badgeW-34)),
+            "HVM.UI.ScoreboardCount",badgeX+30,30,C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
 
     local contentX, contentY = 12, 54
@@ -871,6 +920,7 @@ function scoreboard.Open()
             return
         end
 
+        scoreboard.TotalPlayers=#player.GetAll()
         local signature = make_signature()
 
         if signature ~= scoreboard.Signature then
@@ -898,6 +948,7 @@ function scoreboard.Close()
     scoreboard.Rows = {}
     scoreboard.Signature = nil
     scoreboard.SelectedPlayer = nil
+    scoreboard.TotalPlayers=0
     if IsValid(scoreboard.ActionDialog) then scoreboard.ActionDialog:MakePopup()
     else gui.EnableScreenClicker(false) end
 end

@@ -3,6 +3,9 @@ local chat=HVM.Chat
 chat.SubmitNet="HVM.Chat.Submit"
 chat.MessageNet="HVM.Chat.Message"
 chat.TypingNet="HVM.Chat.Typing"
+chat.ChannelByID={[0]="local",[1]="global",[2]="admin",[3]="announce"}
+chat.ChannelID={}
+for id,channel in pairs(chat.ChannelByID) do chat.ChannelID[channel]=id end
 
 local function has_staff_permission(ply,permission)
     if not IsValid(ply) or not ply:IsPlayer() then return false end

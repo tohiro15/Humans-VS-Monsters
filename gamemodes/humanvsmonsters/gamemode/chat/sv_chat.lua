@@ -66,8 +66,8 @@ net.Receive(chat.SubmitNet,function(len,ply)
     if (ply.HVM_NextChatRequest or 0)>now then return end
     ply.HVM_NextChatRequest=now+0.12
     local channelID=net.ReadUInt(2)
-    if channelID>2 then return end
-    local channel=channelID==2 and "admin" or channelID==1 and "global" or "local"
+    local channel=chat.ChannelByID[channelID]
+    if not channel then return end
     local text=net.ReadString()
     local normalized,_,explicit=chat.Parse(text,channel)
     local command=normalized and not explicit and chat.SAMCommand(normalized)
