@@ -133,6 +133,9 @@ function monsters.SpawnBody(ply, class)
     end
     local body = ents.Create(class.EntityClass)
     if not IsValid(body) then return false, "Не удалось создать тело монстра." end
+    -- Establish any provider-specific pending state before checking room,
+    -- possession compatibility or anything else that can reject the body.
+    if provider.PrepareBody then provider.PrepareBody(body) end
     local session = { body = body, provider = provider }
     ply.HVM_BodySession = session
     managedBodies[body]={ply=ply,session=session}

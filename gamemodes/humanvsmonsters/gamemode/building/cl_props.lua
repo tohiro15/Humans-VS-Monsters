@@ -79,6 +79,9 @@ hook.Add("HUDPaint","HVM.Building.HUD",function()
         if maximum>0 then
             local label=("%d / %d HP"):format(target:GetNW2Int("HVM.PropHP",0),maximum)
             draw.SimpleText(label,"HVM.UI.Body",ScrW()/2,ScrH()/2+25,theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            if target:GetNW2Bool("HVM.PropRemovalLocked",false) then
+                draw.SimpleText("Удаление заблокировано","HVM.UI.Small",ScrW()/2,ScrH()/2+43,theme.Danger,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            end
         end
     end
 end)

@@ -180,9 +180,10 @@ local function make_signature()
     end
     for _, config in ipairs(HVM.Teams.List()) do
         for _, ply in ipairs(get_players_for_team(config.ID)) do
+            local class,_,portraitID=HVM.Classes.GetPortrait(ply)
             parts[#parts + 1] = table.concat({
                 config.Key, tostring(ply:EntIndex()), ply:SteamID64() or "",
-                ply:Nick(), tostring(get_model_path(ply)), ply:GetNW2String("HVM.Class", ""),
+                ply:Nick(), tostring(get_model_path(ply)), portraitID or "", class and class.ID or "",
                 tostring(is_muted(ply))
             }, ":")
         end
@@ -278,16 +279,29 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
 
     local model = get_model_path(targetPlayer)
     local nameLeft = 12
+    local config=HVM.Config.UI.Scoreboard
+    local monster=teamConfig.ID==HVM.Constants.Team.MONSTERS
+    local size=math.max(12,math.min(tonumber(monster and config.MonsterIconSize or config.IconSize) or 36,row:GetTall()-4))
     if model then
-        local config=HVM.Config.UI.Scoreboard
-        local monster=teamConfig.ID==HVM.Constants.Team.MONSTERS
-        local size=math.max(12,math.min(tonumber(monster and config.MonsterIconSize or config.IconSize) or 36,row:GetTall()-4))
+        local class=HVM.Classes.GetPortrait(targetPlayer)
+        -- If the manifest isn't present yet, still animate the authoritative
+        -- NPC preview with generic idle candidates, not a stock SpawnIcon.
         local icon = HVM.UI.ModelIcon(row,model,size,monster and config.MonsterIconZoom or 1,
-            monster and HVM.Classes.ForPlayer(targetPlayer) or nil,
-            monster and function() return HVM.UI.PlayerEntity(targetPlayer) end or nil)
+            monster and (class or {}) or nil,
+            monster and function() return HVM.Monsters.GetBody(targetPlayer) end or nil)
         icon:SetPos(5,(row:GetTall()-size)/2)
         row.ModelIcon = icon
         nameLeft = size+12
+    elseif monster then
+        local placeholder=vgui.Create("DPanel",row)
+        placeholder:SetPos(5,(row:GetTall()-size)/2)
+        placeholder:SetSize(size,size);placeholder:SetMouseInputEnabled(false)
+        placeholder.Paint=function(_,w,h)
+            draw.RoundedBox(6,0,0,w,h,HVM.UI.Theme.Raised)
+            draw.SimpleText("…","HVM.Scoreboard.Meta",w/2,h/2,C.RedText,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        end
+        row.ModelPlaceholder=placeholder
+        nameLeft=size+12
     end
 
     local ping = vgui.Create("DLabel", row)
@@ -311,7 +325,7 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     name:SetMouseInputEnabled(false)
     row.NameLabel = name
 
-    local class = HVM.Classes.ForPlayer(targetPlayer)
+    local class=HVM.Classes.GetPortrait(targetPlayer)
     local role = vgui.Create("DLabel",row)
     role:SetPos(nameLeft,30)
     role:SetSize(math.max(20,row:GetWide()-nameLeft-70),18)
@@ -519,9 +533,9 @@ function scoreboard.BuildProfile(ply)
         preview:SetMouseInputEnabled(false)
         preview:SetKeyboardInputEnabled(false)
         preview:SetModel(model)
-        HVM.UI.ModelPose(preview,HVM.Classes.ForPlayer(ply),38)
+        local class=HVM.Classes.GetPortrait(ply)
+        HVM.UI.ModelPose(preview,class,38)
         local drawModel = preview.Paint
-        local class = HVM.Classes.ForPlayer(ply)
         local art = class and class.Art or (ply:Team()==HVM.Constants.Team.MONSTERS and "faction_monsters" or "faction_humans")
         preview.Paint = function(self,w,h)
             HVM.UI.RoundedImage(8,0,0,w,h,function() HVM.UI.DrawArtwork(art,0,0,w,h,75) end)
@@ -541,7 +555,7 @@ function scoreboard.BuildProfile(ply)
     y = y + 31
 
     local teamConfig = HVM.Teams.GetConfig(ply:Team())
-    local class = HVM.Classes.ForPlayer(ply)
+    local class = HVM.Classes.GetPortrait(ply)
     local teamLabel = vgui.Create("DPanel", canvas)
     teamLabel:SetPos(16, y)
     teamLabel:SetSize(profile:GetWide() - 32, 25)

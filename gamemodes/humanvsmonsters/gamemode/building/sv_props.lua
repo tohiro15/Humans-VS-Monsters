@@ -70,6 +70,57 @@ function building.IsProtectedProp(ent)
     return slot~=nil and slot.maxHealth~=nil
 end
 
+function building.IsRemovalLocked(ent)
+    local slot=building.Entities[ent]
+    return slot~=nil and slot.removalLocked==true
+end
+
+local function deny_remove(ply)
+    if IsValid(ply) and (ply.HVM_NextRemovalNotice or 0)<=CurTime() then
+        ply.HVM_NextRemovalNotice=CurTime()+1
+        ply:ChatPrint("Повреждённую постройку нельзя удалить. Она должна быть разрушена.")
+    end
+    return false
+end
+
+local function lock_removal(ent,slot)
+    if slot.removalLocked then return end
+    slot.removalLocked=true
+    ent:SetNW2Bool("HVM.PropRemovalLocked",true)
+    -- Sandbox's gmod_cleanup has no per-entity veto hook; remove only this
+    -- damaged prop from the native cleanup references. Keep its undo entry:
+    -- CanUndo/PreUndo must see it, otherwise Z skips the empty entry and
+    -- unexpectedly deletes a different, earlier healthy prop. HVM still
+    -- owns the slot and handles real destruction/map/disconnect cleanup.
+    if cleanup and cleanup.ReplaceEntity then cleanup.ReplaceEntity(ent,NULL) end
+end
+
+hook.Add("CanTool","HVM.Building.DamagedRemover",function(ply,trace,mode,_,button)
+    if mode~="remover" or button==3 then return end
+    local ent=trace and trace.Entity
+    if building.IsRemovalLocked(ent) then return deny_remove(ply) end
+    -- Right click removes the whole constrained graph, not just trace.Entity.
+    if IsValid(ent) and (button==2 or button==nil) and constraint and constraint.GetAllConstrainedEntities then
+        for _,other in pairs(constraint.GetAllConstrainedEntities(ent)) do
+            if building.IsRemovalLocked(other) then return deny_remove(ply) end
+        end
+    end
+end)
+hook.Add("CanProperty","HVM.Building.DamagedProperty",function(ply,property,ent)
+    if (property=="remove" or property=="remover") and building.IsRemovalLocked(ent) then return deny_remove(ply) end
+end)
+local function contains_locked(entry)
+    for _,ent in pairs(entry and entry.Entities or {}) do
+        if building.IsRemovalLocked(ent) then return true end
+    end
+end
+hook.Add("CanUndo","HVM.Building.DamagedUndo",function(ply,entry)
+    if contains_locked(entry) then return deny_remove(ply) end
+end)
+hook.Add("PreUndo","HVM.Building.DamagedUndo",function(entry)
+    if contains_locked(entry) then return deny_remove(entry.Owner) end
+end)
+
 function building.CanSpawn(ply)
     if not is_builder(ply) then return true end
     return free_slot(state_for(ply))~=nil
@@ -121,6 +172,7 @@ hook.Add("EntityTakeDamage","HVM.Building.Damage",function(ent,damage)
     if amount~=amount or amount<=0 then return end
     -- Own HP replaces native prop-break damage. Fractional hits still count.
     slot.hp=math.max(0,slot.hp-math.max(1,math.floor(amount+0.5)))
+    lock_removal(ent,slot)
     slot.flashUntil=CurTime()+(config.DamageFlashSeconds or 2.5)
     ent:SetNW2Int("HVM.PropHP",slot.hp)
     local attacker=damage:GetAttacker()

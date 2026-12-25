@@ -8,8 +8,9 @@
 | gameplay/teams.lua | Стороны, цвета, цели, политика ботов; Key задаёт папку классов |
 | gameplay/monster_slots.lua | Лимит монстров и его увеличение |
 | gameplay/qmenu.lua | Права разделов QMenu, вкладки и разрешённые spawnlists; docs/QMENU.md |
-| gameplay/building.lua | Число слотов строителя, прочность, восстановление, HP по модели |
+| gameplay/building.lua | Число слотов строителя, прочность, восстановление, HP по модели; после урона удаление блокируется сервером |
 | gameplay/chat.lua | Локальный радиус, ограничения длины/частоты, история, CloseAfterSend и отключение нативного чата |
+| gameplay/fall_damage.lua | Enabled — урон от падения, Realistic — зависимость от скорости, SafeSpeed/SpeedFor100Damage — пороги Source, StaticDamage — постоянный урон |
 | qmenu/blocked_models.lua | Список запрещённых пропов: вставьте строку из меню ПКМ |
 | qmenu/blocked_tools.lua | Список запрещённых инструментов: ID из ПКМ → Копировать |
 | qmenu/tabs.lua | Технические ID левых/правых вкладок; обычно менять не нужно |
@@ -19,7 +20,7 @@
 | ui/player_names.lua, crosshair.lua | Никнеймы и прицел |
 | ui/team_picker.lua, scoreboard.lua | Меню выбора, камера по умолчанию и TAB |
 | ui/onboarding.lua | Памятка первого спавна: длительность, размеры, включение; StartHint задаётся в классе |
-| ui/theme.lua, sounds.lua | Палитра/шрифты и звуки |
+| ui/theme.lua, sounds.lua | Палитра/шрифты (в том числе отдельные Chat*), звуки; ChatHover/ChatClick/ChatKey и их Volume (0 = без звука) |
 | server/storage.lua | База данных, загружается только сервером |
 | maps/<имя_карты>.lua | Камера меню и точки появления одной карты, только сервер |
 

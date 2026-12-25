@@ -27,7 +27,8 @@ local ui,theme=HVM.UI,HVM.UI.Theme
 local limit=math.Clamp(cfg.MaxCharacters or 280,1,1000)
 local historyLimit=math.Clamp(cfg.HistoryLimit or 100,1,300)
 local messages,ids,rows={}, {}, {}
-local history,historyAt,draft={},1,""
+local publicHistory,adminHistory={}, {}
+local history,historyAt,draft=publicHistory,1,""
 local filter="all"
 local tabs,commands,matches={}, {}, {}
 local active,dismissed=1,false
@@ -37,22 +38,65 @@ local open,updating=false,false
 local localID,lastStaffKey=0,nil
 hvm.IsOpen=false
 
-local blue=Color(139,201,250)
-local channels={["local"]="ЛОКАЛЬНЫЙ",global="ГЛОБАЛЬНЫЙ",announce="ОБЪЯВЛЕНИЕ",system="СИСТЕМА"}
-local channelColors={["local"]=Color(153,219,178),global=blue,announce=theme.Danger,system=theme.Muted}
+local font={Title="HVM.UI.ChatTitle",Body="HVM.UI.ChatBody",Name="HVM.UI.ChatName",
+    Meta="HVM.UI.ChatMeta",Tab="HVM.UI.ChatTab"}
+local blue=theme.ChatGlobal or Color(139,201,250)
+local channels={["local"]="ЛОКАЛЬНЫЙ",global="ГЛОБАЛЬНЫЙ",announce="ОБЪЯВЛЕНИЕ",admin="АДМИНЫ",system="СИСТЕМА"}
+local channelColors={["local"]=theme.ChatLocal or Color(153,219,178),global=blue,
+    announce=theme.ChatAnnouncement or theme.Danger,admin=theme.ChatAdmin or Color(255,103,114),system=theme.Muted}
+local tabData={{"all","Все"},{"local","Локальный"},{"global","Глобальный"},{"announce","Объявления"},{"admin","Админы"}}
+local palette={Window=theme.ChatWindow or theme.Background,Header=theme.ChatHeader or theme.Surface,
+    Log=theme.ChatLog or theme.Background,Card=theme.ChatCard or theme.Surface,
+    Input=theme.ChatInput or theme.Raised}
+local function opacity(c,a) return Color(c.r,c.g,c.b,a) end
+local function staff() return hvm.CanAdmin(LocalPlayer())==true end
+local function default_channel()
+    return filter=="admin" and "admin" or filter=="global" and "global" or "local"
+end
+local function send_tint()
+    local text=IsValid(entry) and string.Trim(entry:GetText()) or ""
+    local alias=hvm.ChannelAlias(text:match("^(%S+)"))
+    return channelColors[alias or default_channel()]
+end
+local nextSoundTime=0
+local function chat_sound(key)
+    local sounds=HVM.Config.UI.Sounds or {}
+    local path=sounds[key]
+    local volume=math.Clamp(tonumber(sounds[key.."Volume"]) or 0,0,0.2)
+    if not current() or not open or not isstring(path) or path=="" or volume==0 then return end
+    local now=RealTime()
+    if now<nextSoundTime then return end
+    nextSoundTime=now+0.055
+    sound.Play(path,EyePos(),0,100,volume)
+end
+local function sound_button(button)
+    local enter,click=button.OnCursorEntered,button.DoClick
+    button.OnCursorEntered=function(self)
+        if enter then enter(self) end
+        chat_sound("ChatHover")
+    end
+    button.DoClick=function(self,...)
+        chat_sound("ChatClick")
+        if click then return click(self,...) end
+    end
+end
 local argLabels={player="игрок",players="игроки",length="срок",amount="количество",number="число",
     reason="причина",text="текст",message="сообщение",seconds="секунды",damage="урон",rank="ранг",
     steamid="SteamID",model="модель",minutes="минуты"}
 local function valid(panel) return IsValid(panel) end
-local function visible(m) return filter=="all" or m.channel==filter or m.channel=="system" end
+local function visible(m)
+    if m.channel=="admin" then return filter=="admin" and staff() end
+    return m.channel=="system" or filter=="all" or m.channel==filter
+end
 local function focus_input()
     if open and valid(entry) then entry:RequestFocus() end
 end
 local function copy_menu(m)
-    if not open then return end
+    if not open or (m.channel=="admin" and not staff()) then return end
     if valid(contextMenu) then contextMenu:Remove() end
     contextMenu=DermaMenu(false,frame)
     contextMenu:AddOption("Скопировать",function()
+        if m.channel=="admin" and not staff() then return end
         SetClipboardText("["..m.time.."] ["..(channels[m.channel] or "").."] "..m.nick..": "..m.text)
         focus_input()
     end)
@@ -71,33 +115,36 @@ local function create_row(m)
     row:DockMargin(2,1,2,4)
     row:SetMouseInputEnabled(true)
     local width=math.max(100,log:GetWide()-21)
-    local wrapped,height=ui.WrapText(m.text,"HVM.UI.Small",width-22)
-    row:SetTall(math.max(43,height+33))
+    local _,height=ui.WrapText(m.text,font.Body,width-27)
+    row:SetTall(math.max(53,height+38))
     row.Paint=function(_,w,h)
+        local accent=channelColors[m.channel] or theme.Muted
         local announcement=m.channel=="announce"
-        draw.RoundedBox(7,0,0,w,h,announcement and Color(255,156,127,17) or Color(49,67,86,75))
+        draw.RoundedBox(7,0,0,w,h,opacity(palette.Card,announcement and 225 or 155))
+        if announcement then draw.RoundedBox(7,0,0,w,h,opacity(accent,17)) end
+        draw.RoundedBox(2,0,5,3,h-10,opacity(accent,190))
         local tint=m.monster and theme.Danger or blue
         if m.channel=="system" then tint=theme.Muted end
-        local tag=channels[m.channel] or ""
-        surface.SetFont("HVM.UI.Small")
-        local tagWidth=surface.GetTextSize(tag)
-        surface.SetFont("HVM.UI.Small")
+        local tag=channels[m.channel] or channels.system
+        surface.SetFont(font.Meta)
+        local tagWidth=surface.GetTextSize(tag)+12
         local timeWidth=surface.GetTextSize(m.time)
-        draw.SimpleText(ui.FitText(m.nick,"HVM.UI.Body",math.max(45,w-tagWidth-timeWidth-40)),
-            "HVM.UI.Body",9,12,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.SimpleText(tag,"HVM.UI.Small",w-timeWidth-21-tagWidth,12,
-            announcement and theme.Danger or theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.SimpleText(m.time,"HVM.UI.Small",w-8,12,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+        local tagX=w-timeWidth-tagWidth-16
+        draw.RoundedBox(4,tagX,7,tagWidth,19,opacity(accent,28))
+        draw.SimpleText(tag,font.Meta,tagX+tagWidth/2,16,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(ui.FitText(m.nick,font.Name,math.max(10,tagX-24)),
+            font.Name,12,16,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.SimpleText(m.time,font.Meta,w-8,16,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
     end
     row.OnMousePressed=function(_,key) if key==MOUSE_RIGHT then copy_menu(m) end end
     local body=vgui.Create("RichText",row)
-    body:SetPos(8,24)
-    body:SetSize(width-16,height+7)
+    body:SetPos(12,30)
+    body:SetSize(width-22,height+7)
     body:SetVerticalScrollbarEnabled(false)
     body:SetMouseInputEnabled(true)
     body:SetKeyboardInputEnabled(true)
     body.PerformLayout=function(self)
-        self:SetFontInternal("HVM.UI.Small")
+        self:SetFontInternal(font.Body)
         if self.SetBGColor then self:SetBGColor(Color(0,0,0,0)) end
     end
     body:InsertColorChange(theme.Text.r,theme.Text.g,theme.Text.b,255)
@@ -117,7 +164,7 @@ local function rebuild_messages()
     scroll_bottom()
 end
 local function add_message(m)
-    if not current() or ids[m.id] then return end
+    if not current() or ids[m.id] or (m.channel=="admin" and not staff()) then return end
     m.arrived=RealTime()
     messages[#messages+1]=m
     ids[m.id]=true
@@ -205,21 +252,31 @@ local function choose(index)
     local choice=matches[index]
     if not choice then return end
     dismissed=false
-    set_input("!"..choice.name.." ")
+    local sigil=entry:GetText():sub(1,1)
+    set_input((sigil=="/" and "/" or "!")..choice.name.." ")
     focus_input()
+    local target=entry
+    timer.Simple(0,function()
+        if current() and open and entry==target and valid(target) then target:RequestFocus() end
+    end)
 end
 refresh_suggestions=function()
     if not valid(entry) or not valid(suggestions) then return end
     local text=entry:GetText()
     local length=utf8.len(text) or 0
     counter:SetText(length.." / "..limit)
-    local prefix=not dismissed and text:match("^!(%S*)$")
-    local selected=not dismissed and text:match("^!(%S+)%s")
+    local sigil,prefix,selected
+    if not dismissed then
+        sigil,prefix=text:match("^([!/])(%S*)$")
+        if not sigil then sigil,selected=text:match("^([!/])(%S+)%s") end
+    end
     local syntax
     matches={}
     for _,cmd in ipairs(commands) do
-        if prefix and cmd.name:sub(1,#prefix)==prefix:lower() then matches[#matches+1]=cmd end
-        if selected and cmd.name==selected:lower() and cmd.args~="" then syntax=cmd end
+        if not cmd.onlySlash or sigil=="/" then
+            if prefix and cmd.name:sub(1,#prefix)==prefix:lower() then matches[#matches+1]=cmd end
+            if selected and cmd.name==selected:lower() and cmd.args~="" then syntax=cmd end
+        end
     end
     active=math.Clamp(active,1,math.max(1,#matches))
     suggestionList:Clear()
@@ -228,10 +285,11 @@ refresh_suggestions=function()
 
     local _,inputY=entry:GetPos()
     local innerWidth=suggestions:GetWide()-8
-    local maxHeight=math.max(44,inputY-61)
-    -- Fixed, keyboard/clickable pages rather than a scrollbar. Keep the
-    -- complete permitted registry reachable, even for superadmins.
-    local pageSize=math.max(1,math.min(5,math.floor((maxHeight-34)/40)))
+    local headerHeight=25
+    local maxHeight=math.max(44,inputY-78)
+    -- Room for the small command header, the paging footer and separated rows.
+    -- The complete permitted registry remains accessible with ↑/↓ or clicks.
+    local pageSize=math.max(1,math.min(5,math.floor((maxHeight-headerHeight-32)/44)))
     local page=math.floor((active-1)/pageSize)
     local first=page*pageSize+1
     local last=math.min(#matches,first+pageSize-1)
@@ -242,53 +300,94 @@ refresh_suggestions=function()
     local y=0
     for _,item in ipairs(shown) do
         local cmd,index=item.cmd,item.index
-        local rowHeight=cmd.args=="" and 28 or 40
+        local rowHeight=cmd.args=="" and 29 or 41
         local b=vgui.Create(index and "DButton" or "DPanel",suggestionList)
-        b:SetPos(0,y);b:SetSize(innerWidth,rowHeight)
-        if index then b:SetText("");b.DoClick=function() choose(index) end end
+        b:SetPos(0,y);b:SetSize(innerWidth,rowHeight);b:SetPaintBackground(false)
+        if index then b:SetText("");b.DoClick=function() choose(index) end;sound_button(b) end
         b.Paint=function(self,w,h)
-            if index and (active==index or self:IsHovered()) then draw.RoundedBox(5,0,0,w,h,theme.Raised) end
-            draw.SimpleText("!"..cmd.name,"HVM.UI.Small",8,5,blue,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+            local selected=not index or active==index
+            local hovered=index and self:IsHovered()
+            draw.RoundedBox(6,0,0,w,h,opacity(palette.Input,255))
+            if selected or hovered then
+                draw.RoundedBox(6,0,0,w,h,opacity(blue,selected and 45 or 23))
+                draw.RoundedBox(2,0,5,3,h-10,opacity(blue,selected and 220 or 105))
+            end
+            draw.SimpleText((sigil or "!")..cmd.name,font.Name,12,cmd.args=="" and h/2 or 4,
+                selected and blue or theme.Text,TEXT_ALIGN_LEFT,cmd.args=="" and TEXT_ALIGN_CENTER or TEXT_ALIGN_TOP)
             if cmd.args~="" then
-                draw.SimpleText(ui.FitText(cmd.args,"HVM.UI.Small",w-16),"HVM.UI.Small",8,21,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+                draw.SimpleText(ui.FitText(cmd.args,font.Meta,w-24),font.Meta,12,24,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
             end
         end
         if cmd.args~="" then b:SetTooltip(cmd.args) end
-        y=y+rowHeight
+        y=y+rowHeight+3
     end
     if paged then
         local function page_button(label,x,target)
             local b=vgui.Create("DButton",suggestionList)
-            b:SetPos(x,y);b:SetSize(28,24);b:SetText(label)
-            b:SetFont("HVM.UI.Body");b:SetTextColor(blue)
+            b:SetPos(x,y);b:SetSize(28,24);b:SetText("")
+            b:SetPaintBackground(false)
             b.Paint=function(self,w,h)
-                if self:IsHovered() then draw.RoundedBox(5,0,0,w,h,theme.Raised) end
+                draw.RoundedBox(5,0,0,w,h,opacity(blue,self:IsHovered() and 48 or 24))
+                draw.SimpleText(label,font.Name,w/2,h/2,blue,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
             end
             b.DoClick=function()
                 active=target;refresh_suggestions();focus_input()
             end
+            sound_button(b)
         end
         page_button("‹",0,math.max(1,first-pageSize))
         page_button("›",innerWidth-28,math.min(#matches,last+1))
         local pagination=vgui.Create("DLabel",suggestionList)
         pagination:SetPos(32,y);pagination:SetSize(innerWidth-64,24)
-        pagination:SetContentAlignment(5);pagination:SetFont("HVM.UI.Small")
+        pagination:SetContentAlignment(5);pagination:SetFont(font.Meta)
         pagination:SetTextColor(theme.Muted)
         pagination:SetText((page+1).." / "..math.ceil(#matches/pageSize).."   ·   ↑ ↓   ·   Tab")
         y=y+24
     end
-    suggestions:SetTall(y+8)
+    suggestions:SetTall(y+headerHeight+5)
     suggestions:SetPos(10,inputY-suggestions:GetTall()-5)
+    suggestionList:SetPos(4,headerHeight)
     suggestionList:SetSize(innerWidth,y)
 end
 
+local select_filter
+local function layout_tabs(allowed)
+    if not valid(frame) then return end
+    local count=allowed and #tabData or #tabData-1
+    local gap=4
+    local width=(frame:GetWide()-20-gap*(count-1))/count
+    for i,data in ipairs(tabData) do
+        local tab=tabs[data[1]]
+        if valid(tab) then
+            tab:SetVisible(i<=count)
+            if i<=count then tab:SetPos(10+(i-1)*(width+gap),40);tab:SetSize(width,31) end
+        end
+    end
+end
+local function purge_admin()
+    for i=#adminHistory,1,-1 do adminHistory[i]=nil end
+    for i=#messages,1,-1 do
+        local m=messages[i]
+        if m.channel=="admin" then
+            ids[m.id]=nil
+            if valid(rows[m.id]) then rows[m.id]:Remove() end
+            rows[m.id]=nil
+            table.remove(messages,i)
+        end
+    end
+    if valid(contextMenu) then contextMenu:Remove();contextMenu=nil end
+end
 local function update_staff()
     if not open or not valid(entry) then return end
     local ply=LocalPlayer()
-    local list={}
+    local admin,allowed=staff(),hvm.CanAnnounce(ply)
+    local list={{name="g",args="<сообщение>"},{name="b",args="<сообщение>",onlySlash=true}}
+    if admin then list[#list+1]={name="a",args="<сообщение>"} end
+    if allowed then list[#list+1]={name="announce",args="<сообщение>"} end
     if IsValid(ply) and sam and sam.command and sam.command.get_commands then
         for _,cmd in ipairs(sam.command.get_commands()) do
-            if not cmd.permission or (ply.HasPermission and ply:HasPermission(cmd.permission)) then
+            if not hvm.ChannelAlias("!"..cmd.name) and not hvm.ChannelAlias("/"..cmd.name)
+                and (not cmd.permission or (ply.HasPermission and ply:HasPermission(cmd.permission))) then
                 local args={}
                 for _,arg in ipairs(cmd.args or {}) do
                     local name=tostring(arg.hint or arg.name or "")
@@ -298,46 +397,67 @@ local function update_staff()
                 list[#list+1]={name=cmd.name,args=table.concat(args," ")}
             end
         end
-        table.sort(list,function(a,b) return a.name<b.name end)
     end
+    table.sort(list,function(a,b) return a.name<b.name end)
     local signature={}
     for _,cmd in ipairs(list) do signature[#signature+1]=cmd.name..":"..cmd.args end
-    local allowed=hvm.CanAnnounce(ply)
-    local key=tostring(allowed).."|"..table.concat(signature,"|")
+    local key=tostring(allowed).."|"..tostring(admin).."|"..table.concat(signature,"|")
     if lastStaffKey~=key then
         lastStaffKey=key
         commands=list
         announce:SetVisible(allowed)
+        layout_tabs(admin)
+        if not admin then
+            purge_admin()
+            if filter=="admin" then select_filter("admin") end
+        end
         refresh_suggestions()
     end
 end
-local function select_filter(value)
+select_filter=function(value)
+    if value=="admin" and not staff() then
+        -- Never reinterpret a private draft as local/global on rank loss.
+        if filter=="admin" then draft="";set_input("") end
+        value="all"
+    end
+    if filter=="admin" and value~="admin" then draft="";set_input("") end
     filter=value
+    history=value=="admin" and adminHistory or publicHistory
+    historyAt=#history+1
     if valid(entry) then
-        entry:SetPlaceholderText(value=="global" and "Сообщение всему серверу…" or "Напишите тем, кто рядом…")
+        entry:SetPlaceholderText(value=="admin" and "Сообщение только администраторам…"
+            or value=="global" and "Сообщение всему серверу…" or "Напишите тем, кто рядом…")
     end
     if valid(notice) then notice:SetText("") end
     rebuild_messages()
     focus_input()
 end
-local function submit()
+local function submit(closeEmpty)
     if not current() then close() return end
     if not open or not valid(entry) then return end
     local text=string.Trim(entry:GetText())
-    local parsed=hvm.Parse(text,filter=="global" and "global" or "local")
+    if text=="" then
+        if closeEmpty then set_input("");close() else focus_input() end
+        return
+    end
+    local parsed,channel=hvm.Parse(text,default_channel())
     if not parsed then focus_input() return end
+    if channel=="admin" and not staff() then
+        notice:SetText("Нет доступа к чату администрации.");focus_input();return
+    end
     net.Start(hvm.SubmitNet)
-    net.WriteUInt(filter=="global" and 1 or 0,2)
+    net.WriteUInt(filter=="admin" and 2 or filter=="global" and 1 or 0,2)
     net.WriteString(text)
     net.SendToServer()
-    history[#history+1]=text
-    if #history>50 then table.remove(history,1) end
+    local bucket=channel=="admin" and adminHistory or publicHistory
+    bucket[#bucket+1]=text
+    if #bucket>50 then table.remove(bucket,1) end
     historyAt=#history+1
     draft=""
     active,dismissed=1,false
     set_input("")
     if cfg.CloseAfterSend then close() return end
-    if filter=="announce" and not text:match("^/announce%s") then
+    if filter=="announce" and channel~="announce" then
         notice:SetText("Обычный текст отправляется в локальный канал.")
     else notice:SetText("") end
     focus_input()
@@ -354,17 +474,24 @@ local function create()
     frame:SetPaintShadow(false)
     frame:SetBackgroundBlur(false)
     frame:SetDeleteOnClose(false)
-    local w,h=math.min(535,ScrW()-30),math.min(390,ScrH()-55)
+    local w,h=math.min(570,ScrW()-30),math.min(410,ScrH()-55)
     frame:SetSize(w,h)
     frame:SetPos(math.Clamp(savedX or 16,0,math.max(0,ScrW()-w)),
         math.Clamp(savedY or (ScrH()-h-28),0,math.max(0,ScrH()-h)))
     if valid(frame.lblTitle) then frame.lblTitle:SetMouseInputEnabled(false) end
     -- Crucial: keep DFrame's native Think/OnMousePressed; it implements drag.
     frame.Paint=function(_,width,height)
-        draw.RoundedBox(10,0,0,width,height,Color(25,36,49,245))
-        draw.RoundedBox(8,1,1,width-2,height-2,theme.Background)
-        surface.SetDrawColor(123,147,171,180)
-        surface.DrawRect(width/2-16,9,32,2)
+        draw.RoundedBox(10,0,0,width,height,opacity(theme.Border,125))
+        draw.RoundedBox(9,1,1,width-2,height-2,palette.Window)
+        draw.RoundedBox(8,2,2,width-4,33,palette.Header)
+        -- Small game-HUD badge rather than a web-style title bar.
+        draw.RoundedBox(6,10,6,25,23,opacity(blue,34))
+        draw.RoundedBox(3,14,10,17,12,blue)
+        draw.RoundedBox(1,16,20,4,5,blue)
+        for i=0,2 do draw.RoundedBox(1,17+i*4,15,2,2,palette.Header) end
+        draw.SimpleText("ЧАТ",font.Title,43,17,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.RoundedBox(2,width/2-16,8,32,3,opacity(theme.Muted,125))
+        for i=0,2 do draw.RoundedBox(1,width-60+i*7,20-i*4,4,3+i*4,opacity(blue,140+i*40)) end
     end
     frame.OnClose=close
     frame.OnRemove=function(self)
@@ -375,66 +502,113 @@ local function create()
             close()
         end
     end
-    frame.OnKeyCodePressed=function(_,key) if key==KEY_ESCAPE then close() end end
+    frame.OnKeyCodePressed=function(_,key)
+        if key==KEY_ESCAPE then close()
+        elseif (key==KEY_ENTER or key==KEY_PAD_ENTER) and valid(entry) and string.Trim(entry:GetText())=="" then
+            submit(true)
+        end
+    end
     local x=vgui.Create("DButton",frame)
-    x:SetPos(w-25,2);x:SetSize(22,20);x:SetText("×");x:SetFont("HVM.UI.Body")
-    x:SetTextColor(theme.Muted);x.Paint=function() end;x.DoClick=close
-    local tabData={{"all","Все"},{"local","Локальный"},{"global","Глобальный"},{"announce","Объявления"}}
-    local tabW=(w-20)/#tabData
-    for i,data in ipairs(tabData) do
+    x:SetPos(w-30,4);x:SetSize(25,25);x:SetText("")
+    x.Paint=function(self,width,height)
+        local red=channelColors.admin
+        draw.RoundedBox(5,0,0,width,height,opacity(red,self:IsHovered() and 78 or 35))
+        draw.SimpleText("×",font.Name,width/2,height/2,red,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
+    x.DoClick=close
+    sound_button(x)
+    for _,data in ipairs(tabData) do
         local id,label=data[1],data[2]
         local tab=vgui.Create("DButton",frame)
-        tab:SetPos(10+(i-1)*tabW,24);tab:SetSize(tabW,33);tab:SetText("")
+        tab:SetText("")
         tab.Paint=function(self,width,height)
-            draw.SimpleText(label,"HVM.UI.Small",width/2,height/2,
-                filter==id and blue or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-            if filter==id then surface.SetDrawColor(blue);surface.DrawRect(5,height-2,width-10,2) end
+            local accent=channelColors[id] or blue
+            local selected=filter==id
+            draw.RoundedBox(6,0,0,width,height,selected and opacity(accent,38)
+                or opacity(palette.Card,self:IsHovered() and 200 or 120))
+            if id=="admin" and not selected then
+                draw.RoundedBox(6,0,0,width,height,opacity(accent,self:IsHovered() and 30 or 14))
+            end
+            draw.SimpleText(ui.FitText(label,font.Tab,width-12),font.Tab,width/2,height/2,
+                (selected or id=="admin") and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            if selected then draw.RoundedBox(2,8,height-3,width-16,2,accent) end
         end
         tab.DoClick=function() select_filter(id) end
+        sound_button(tab)
+        tab.HVMChatChannel=id
         tabs[id]=tab
     end
+    layout_tabs(staff())
     log=vgui.Create("DScrollPanel",frame)
-    log:SetPos(10,59);log:SetSize(w-20,math.max(60,h-145))
-    log.Paint=function(_,width,height) draw.RoundedBox(7,0,0,width,height,Color(23,34,47,105)) end
+    log:SetPos(10,78);log:SetSize(w-20,math.max(60,h-164))
+    log.Paint=function(_,width,height) draw.RoundedBox(7,0,0,width,height,palette.Log) end
     local bar=log:GetVBar()
     if valid(bar) then bar:SetWide(5);bar:SetHideButtons(true) end
     local inputY=h-78
     entry=vgui.Create("DTextEntry",frame)
     entry:SetPos(10,inputY);entry:SetSize(w-110,34)
-    entry:SetFont("HVM.UI.Body");entry:SetTextColor(theme.Text)
+    entry:SetFont(font.Body);entry:SetTextColor(theme.Text)
     entry:SetPlaceholderColor(theme.Muted);entry:SetPlaceholderText("Напишите тем, кто рядом…")
     entry:SetDrawBackground(false)
+    entry:SetTabbingDisabled(true)
     entry.Paint=function(self,width,height)
-        draw.RoundedBox(7,0,0,width,height,theme.Raised)
-        self:DrawTextEntryText(theme.Text,blue,theme.Text)
+        local accent=send_tint()
+        draw.RoundedBox(7,0,0,width,height,opacity(accent,self:HasFocus() and 105 or 46))
+        draw.RoundedBox(6,1,1,width-2,height-2,palette.Input)
+        self:DrawTextEntryText(theme.Text,accent,theme.Text)
         if self:GetText()=="" and not self:HasFocus() then
-            draw.SimpleText(self:GetPlaceholderText(),"HVM.UI.Small",7,height/2,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+            draw.SimpleText(self:GetPlaceholderText(),font.Body,7,height/2,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         end
     end
-    local send=ui.Button(frame,"Отправить",submit,true)
-    send.HVMAccent=blue;send:SetPos(w-94,inputY);send:SetSize(84,34)
+    local send=ui.Button(frame,"Отправить",function() submit(false) end,true)
+    send:SetPos(w-94,inputY);send:SetSize(84,34)
+    sound_button(send)
+    send.Paint=function(self,width,height)
+        local accent=send_tint()
+        draw.RoundedBox(7,0,0,width,height,opacity(accent,self:IsHovered() and 245 or 210))
+        draw.SimpleText("Отправить",font.Tab,width/2,height/2,palette.Window,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
     counter=vgui.Create("DLabel",frame)
-    counter:SetPos(w-90,h-41);counter:SetSize(80,17);counter:SetFont("HVM.UI.Small")
+    counter:SetPos(w-90,h-41);counter:SetSize(80,17);counter:SetFont(font.Meta)
     counter:SetTextColor(theme.Muted);counter:SetContentAlignment(6)
     notice=vgui.Create("DLabel",frame)
-    notice:SetPos(12,h-23);notice:SetSize(math.max(40,w-136),18);notice:SetFont("HVM.UI.Small")
+    notice:SetPos(12,h-23);notice:SetSize(math.max(40,w-136),18);notice:SetFont(font.Meta)
     notice:SetTextColor(blue);notice:SetText("")
     local hint=vgui.Create("DLabel",frame)
-    hint:SetPos(12,h-41);hint:SetSize(w*0.43,17);hint:SetFont("HVM.UI.Small")
-    hint:SetTextColor(theme.Muted);hint:SetText("! команды · ↑ ↓ история")
+    hint:SetPos(12,h-41);hint:SetSize(w*0.43,17);hint:SetFont(font.Meta)
+    hint:SetTextColor(theme.Muted);hint:SetText("! / команды · ↑ ↓ история")
     announce=ui.Button(frame,"Объявление",function()
         local text=entry:GetText()
-        if not text:match("^/announce%s") then set_input("/announce "..text) end
+        if hvm.ChannelAlias(text:match("^(%S+)"))~="announce" then set_input("/announce "..text) end
         focus_input()
     end)
     announce:SetPos(w-118,h-25);announce:SetSize(108,21);announce:SetVisible(false)
+    sound_button(announce)
+    announce.Paint=function(self,width,height)
+        local tint=channelColors.announce
+        draw.RoundedBox(5,0,0,width,height,opacity(tint,self:IsHovered() and 45 or 23))
+        draw.SimpleText("Объявление",font.Meta,width/2,height/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
     suggestions=vgui.Create("DPanel",frame)
     suggestions:SetWide(w-20);suggestions:SetZPos(150);suggestions:SetVisible(false)
-    suggestions.Paint=function(_,width,height) draw.RoundedBox(8,0,0,width,height,theme.Surface) end
+    suggestions:SetPaintBackground(false)
+    suggestions.Paint=function(_,width,height)
+        draw.RoundedBox(8,0,0,width,height,opacity(blue,105))
+        draw.RoundedBox(7,1,1,width-2,height-2,opacity(palette.Header,255))
+        draw.SimpleText("КОМАНДЫ",font.Meta,12,12,blue,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        if #matches>0 then
+            draw.SimpleText("↑ ↓ · TAB",font.Meta,width-12,12,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+        end
+    end
     suggestionList=vgui.Create("DPanel",suggestions)
-    suggestionList:SetPos(4,4)
+    -- DPanel's default Derma skin paints a light background over the
+    -- parent; the list is a transparent layout container only.
+    suggestionList:SetPaintBackground(false)
+    suggestionList.Paint=function() end
+    suggestionList:SetPos(4,25)
     entry.OnChange=function(self)
         if updating then return end
+        chat_sound("ChatKey")
         local text=self:GetText()
         local length=utf8.len(text) or 0
         if length>limit then set_input(utf8.sub(text,1,limit));text=self:GetText() end
@@ -445,26 +619,32 @@ local function create()
     end
     local nativeTyped=entry.OnKeyCodeTyped
     entry.OnKeyCodeTyped=function(self,key)
-        if key==KEY_ENTER or key==KEY_PAD_ENTER then submit() return end
+        if key==KEY_ENTER or key==KEY_PAD_ENTER then chat_sound("ChatClick");submit(true);return true end
         if key==KEY_ESCAPE then
             if valid(suggestions) and suggestions:IsVisible() then dismissed=true;refresh_suggestions()
             else close() end
-            return
+            return true
         end
-        if #matches>0 and (key==KEY_UP or key==KEY_DOWN or key==KEY_TAB) then
-            if key==KEY_TAB then choose(active) return end
+        if key==KEY_TAB then
+            chat_sound("ChatClick")
+            if #matches>0 then choose(active) else focus_input() end
+            return true
+        end
+        if #matches>0 and (key==KEY_UP or key==KEY_DOWN) then
+            chat_sound("ChatKey")
             active=(active-1+(key==KEY_UP and -1 or 1))%#matches+1
-            refresh_suggestions();return
+            refresh_suggestions();return true
         elseif key==KEY_UP or key==KEY_DOWN then
+            chat_sound("ChatKey")
             if historyAt==#history+1 then draft=self:GetText() end
             historyAt=math.Clamp(historyAt+(key==KEY_UP and -1 or 1),1,#history+1)
             dismissed=false;active=1
             set_input(historyAt==#history+1 and draft or history[historyAt] or "")
-            return
-        elseif key==KEY_TAB then return end
-        if nativeTyped then nativeTyped(self,key) end
+            return true
+        end
+        if nativeTyped then return nativeTyped(self,key) end
     end
-    entry.OnEnter=submit
+    entry.OnEnter=function() submit(true) end
     lastStaffKey=nil
     set_input(draft)
     select_filter(filter)
@@ -475,7 +655,10 @@ local function show(global)
     if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
     if open and valid(frame) then focus_input() return end
     open,hvm.IsOpen=true,true
-    if global then filter="global" end
+    if global then
+        if filter=="admin" then draft="" end
+        filter="global"
+    end
     historyAt=#history+1;active,dismissed=1,false
     create()
     frame:MakePopup()
@@ -528,31 +711,36 @@ hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
     local width=math.max(140,math.min(440,math.floor(ScrW()*0.34),ScrW()-36))
     local top=math.max(22,y-math.floor(ScrH()*0.44))
     local now=RealTime()
-    for i=#messages,math.max(1,#messages-5),-1 do
+    local shown,admin=0,staff()
+    for i=#messages,1,-1 do
         local m=messages[i]
         local age=now-m.arrived
-        if age>=9 then break end
+        if age>=9 or shown>=6 then break end
+        if m.channel~="admin" or admin then
         local alpha=math.floor(255*math.Clamp(9-age,0,1))
         local function faded(c,opacity) return Color(c.r,c.g,c.b,math.floor(alpha*(opacity or 1))) end
         if m.hudWidth~=width then
             m.hudWidth=width
-            m.hudWrapped,m.hudHeight=ui.WrapText(m.text,"HVM.UI.Small",width-22)
+            m.hudWrapped,m.hudHeight=ui.WrapText(m.text,font.Body,width-22)
         end
         local height=m.hudHeight+34
-        if y-height<top and i<#messages then break end
+        if y-height<top and shown>0 then break end
         y=y-height
         local tint=channelColors[m.channel] or theme.Muted
         local label=channels[m.channel] or channels.system
         local nickTint=m.channel=="system" and theme.Muted or m.monster and theme.Danger or blue
-        surface.SetFont("HVM.UI.Small")
+        surface.SetFont(font.Meta)
         local tagWidth=surface.GetTextSize(label)+14
-        draw.RoundedBox(7,x,y,width,height,faded(theme.Background,0.84))
+        draw.RoundedBox(7,x,y,width,height,faded(palette.Window,0.88))
+        draw.RoundedBox(2,x,y+5,3,height-10,faded(tint,0.88))
         draw.RoundedBox(4,x+7,y+6,tagWidth,19,faded(tint,0.22))
-        draw.SimpleText(label,"HVM.UI.Small",x+7+tagWidth/2,y+15,faded(tint),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-        draw.SimpleText(ui.FitText(m.nick,"HVM.UI.Small",math.max(10,width-tagWidth-26)),
-            "HVM.UI.Small",x+14+tagWidth,y+15,faded(nickTint),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.DrawText(m.hudWrapped,"HVM.UI.Small",x+10,y+28,faded(theme.Text),TEXT_ALIGN_LEFT)
+        draw.SimpleText(label,font.Meta,x+7+tagWidth/2,y+15,faded(tint),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(ui.FitText(m.nick,font.Name,math.max(10,width-tagWidth-26)),
+            font.Name,x+14+tagWidth,y+15,faded(nickTint),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.DrawText(m.hudWrapped,font.Body,x+10,y+28,faded(theme.Text),TEXT_ALIGN_LEFT)
         y=y-5
+        shown=shown+1
+        end
     end
 end)
 hook.Add("ShutDown","HVM.Chat.Close",close)

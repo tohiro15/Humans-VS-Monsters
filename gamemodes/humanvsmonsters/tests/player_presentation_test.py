@@ -49,7 +49,8 @@ local entityMethods={}
 function entityMethods:GetPos() return self.pos end
 function entityMethods:GetModel() return self.model end
 function entityMethods:GetNW2Entity() return self.body end
-function entityMethods:GetNW2String() return self.class.ID end
+function entityMethods:GetNW2String() return self.class and self.class.ID or "" end
+function entityMethods:GetNWString(key,default) return key=="HVM.Portrait" and self.portrait or default end
 function entityMethods:IsPlayer() return self.player==true end
 function entityMethods:Alive() return not self.dead end
 function entityMethods:IsDormant() return self.dormant==true end
@@ -73,8 +74,8 @@ function entity(id,name,side,model,x,height)
  return setmetatable({id=id,name=name,side=side,model=model,pos=Vector(x,0,0),height=height or 72},
   {__index=entityMethods})
 end
-human={ID='medic',Name='Медик'}
-monster={ID='monster',Name='Существо',EntityClass='drg_fixture',Model='fallback_npc.mdl'}
+human={ID='medic',Name='Медик',Team=1,Backend='player'}
+monster={ID='monster',Name='Существо',Team=2,Backend='drgbase',EntityClass='drg_fixture',Model='fallback_npc.mdl'}
 viewer=entity(1,'Viewer',1,'human.mdl',0);viewer.player=true;viewer.class=human
 friend=entity(2,'Medic',1,'human.mdl',100);friend.player=true;friend.class=human
 target=entity(3,'Monster',2,'proxy_zombie.mdl',10000);target.player=true;target.class=monster;target.nodraw=true
@@ -98,6 +99,8 @@ theme = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Theme, g.HVM.Config.UI.Fonts = theme.Theme, theme.Fonts
 g.HVM.Config.UI.PlayerNames = lua.execute((ROOT / "config/ui/player_names.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Scoreboard = lua.execute((ROOT / "config/ui/scoreboard.lua").read_text("utf-8-sig"))
+lua.execute((ROOT / "classes/sh_classes.lua").read_text("utf-8-sig"))
+lua.execute("HVM.Classes.Register('medic',human); HVM.Classes.Register('monster',monster); HVM.Classes.IsAvailable=function() return true end")
 for path in ("monsters/sh_providers.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_icons.lua", "ui/cl_player_names.lua"):
     lua.execute((ROOT / path).read_text("utf-8-sig"))
 lua.execute(r'''
@@ -105,7 +108,27 @@ assert(HVM.UI.PlayerModel(target)=='actual_drg.mdl')
 local realBody=target.body
 target.body=nil
 assert(HVM.UI.PlayerModel(target)=='fallback_npc.mdl')
+target.class=nil -- no NW2/manifest metadata yet: never show zombie proxy
+assert(HVM.UI.PlayerModel(target)==nil)
+target.portrait="2|monster|fallback_npc.mdl"
+assert(HVM.UI.PlayerModel(target)=='fallback_npc.mdl')
+target.portrait="2|manifest_pending|published_only.mdl"
+assert(HVM.UI.PlayerModel(target)=='published_only.mdl' and HVM.Classes.GetPortrait(target)==nil)
+target.portrait="1|medic|human.mdl"
+assert(HVM.UI.PlayerModel(target)==nil) -- reject stale other-side portrait
+target.portrait=nil;target.class=monster
 target.body=realBody
+-- New selected portrait reaches clients while the old NW2 body is valid:
+-- never pair the old model with the new class. Later actual variant wins
+-- when the server republishes the new body's real model.
+local newClass={ID='other_monster',Name='Другой монстр',Team=2,Backend='drgbase',EntityClass='other',Model='other_preview.mdl'}
+HVM.Classes.Register(newClass.ID,newClass)
+target.portrait="2|other_monster|other_preview.mdl"
+assert(HVM.UI.PlayerModel(target)=='other_preview.mdl')
+target.portrait="2|other_monster|other_actual_variant.mdl"
+assert(HVM.UI.PlayerModel(target)=='other_actual_variant.mdl')
+target.portrait=nil
+assert(HVM.UI.PlayerModel(target)=='actual_drg.mdl')
 assert(HVM.UI.PlayerModel(friend)=='human.mdl')
 local render=hook.events.PostDrawTranslucentRenderables['HVM.PlayerNames.DrawFriendlyNames']
 local communication,icons=HVM.UI.DrawCommunicationIcon,{}
@@ -213,6 +236,20 @@ target.body.model='actual_vj.mdl'
 callbacks['HVM.Scoreboard.Refresh']()
 assert(rowFor(target).ModelIcon.model=='actual_vj.mdl' and profileModel()=='actual_vj.mdl')
 target.body=nil
+callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(target).ModelIcon.model=='fallback_npc.mdl' and profileModel()=='fallback_npc.mdl')
+target.class=nil
+callbacks['HVM.Scoreboard.Refresh']()
+assert(not rawget(rowFor(target),'ModelIcon') and rawget(rowFor(target),'ModelPlaceholder') and not profileModel())
+target.portrait="2|manifest_pending|published_only.mdl"
+callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(target).ModelIcon.model=='published_only.mdl' and rowFor(target).ModelIcon.kind=='DModelPanel')
+target.body=entity(99,'old body',2,'actual_drg.mdl',50,300)
+target.portrait="2|other_monster|other_preview.mdl";target.class=monster
+callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(target).ModelIcon.model=='other_preview.mdl' and rowFor(target).RoleLabel.text=='Другой монстр')
+target.body=nil
+target.portrait="2|monster|fallback_npc.mdl";target.class=monster
 callbacks['HVM.Scoreboard.Refresh']()
 assert(rowFor(target).ModelIcon.model=='fallback_npc.mdl' and profileModel()=='fallback_npc.mdl')
 -- Staff shortcuts use the existing SAM command registry/permissions and a

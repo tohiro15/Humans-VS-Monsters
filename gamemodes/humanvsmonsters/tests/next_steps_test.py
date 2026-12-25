@@ -10,7 +10,7 @@ lua.execute(r'''
 SERVER=true CLIENT=false
 function noop() end
 function isstring(x) return type(x)=='string' end
-function istable(x) return type(x)=='table' end
+function istable(x) return type(x)=='table' and x.player==nil end -- GLua entities are not tables
 function isfunction(x) return type(x)=='function' end
 function IsValid(x) return type(x)=='table' and not x.removed and not x.invalid end
 function math.Clamp(x,a,b) return math.max(a,math.min(b,x)) end
@@ -47,6 +47,7 @@ function E:Alive() return not self.dead end
 function E:GetPos() return self.pos end
 function E:Team() return self.side end
 function E:Nick() return self.name end
+function E:ChatPrint(text) self.lastMessage=text end
 function E:Name() return self.name end
 function E:GetNW2String(key,default) return self.nw[key] or default end
 function E:GetClass() return self.npc and 'npc_fixture' or 'player' end
@@ -59,7 +60,9 @@ function E:GetNW2Bool(k,d) if self.nw[k]~=nil then return self.nw[k] end return 
 function E:SetNW2Int(k,v) self.nw[k]=v end
 function E:GetNW2Entity() return self.body end
 function E:IsAdmin() return self.admin==true end
-function E:HasPermission(key) return self.admin==true and key=='hvm_chat_announce' end
+function E:HasPermission(key)
+  return (self.admin==true and key=='hvm_chat_announce') or (self.seeAdmin==true and key=='see_admin_chat')
+end
 function E:sam_get_pdata() return self.mutedUntil end
 function E:IsBot() return false end
 function E:SteamID64() return self.id end
@@ -108,7 +111,7 @@ function HVM.Monsters.ResolvePlayer(ent)
   if IsValid(owner) and owner.body==ent then return owner end
 end
 function HVM.Monsters.IsFriendlyFire() return false end
-sam={permissions={exists=function(key) return key=='hvm_chat_announce' end},
+sam={permissions={exists=function(key) return key=='hvm_chat_announce' or key=='see_admin_chat' end},
  command={get_command=function(name) return (name=='pm' or name=='asay') and {} or false end}}
 function damage(attacker,amount)
   return {GetAttacker=function() return attacker end,GetInflictor=function() return attacker end,
@@ -117,12 +120,32 @@ end
 function physics()
   return {moving=true,IsMoveable=function(self) return self.moving end}
 end
+cleanupRefs={}
+undo={ReplaceEntity=function() error("must retain native undo reference to deny rather than undoing preceding healthy prop") end}
+cleanup={ReplaceEntity=function(ent,to) cleanupRefs[ent]=to end}
+constraint={GetAllConstrainedEntities=function(ent) return ent.constrained or {ent} end}
 ''')
 def load(name):
     return lua.execute((ROOT / name).read_text("utf-8-sig"), name=name)
 
 g.HVM.Config.Building = load("config/gameplay/building.lua")
 g.HVM.Config.Chat = load("config/gameplay/chat.lua")
+g.HVM.Config.FallDamage = load("config/gameplay/fall_damage.lua")
+load("players/sv_fall_damage.lua")
+lua.execute(r'''
+local cfg=HVM.Config.FallDamage
+assert(GM:GetFallDamage(builder,400)==0 and GM:GetFallDamage(builder,526.5)==0)
+assert(math.abs(GM:GetFallDamage(builder,724.5)-50)<0.0001)
+assert(GM:GetFallDamage(builder,922.5)==100 and GM:GetFallDamage(builder,1200)>100)
+cfg.Realistic=false;assert(GM:GetFallDamage(builder,600)==10 and GM:GetFallDamage(builder,400)==0)
+cfg.Enabled=false;assert(GM:GetFallDamage(builder,1500)==0)
+cfg.Enabled=true;cfg.Realistic=true
+monster.HVM_BodySession={body=monster.body}
+assert(GM:GetFallDamage(monster,1500)==0)
+monster.HVM_BodySession=nil
+assert(GM:GetFallDamage(monster,922.5)==100 and GM:GetFallDamage(builder,0/0)==0)
+''')
+print("PASS: fall damage disabled/static/velocity curve and controlled NPC proxy exclusion")
 load("building/sv_props.lua")
 load("players/sv_damage.lua")
 lua.execute(r'''
@@ -144,9 +167,22 @@ monster.body.Grab=function() grabCalls=grabCalls+1 end
 HVM.Monsters.ProtectTargetActions(monster.body)
 monster.body:Grab(p);assert(grabCalls==0 and not p.removed)
 monster.body:Grab(builder);assert(grabCalls==1)
-local hit=damage(monster.body,40)
+assert(not b.IsRemovalLocked(p) and hook.Run('CanTool',builder,{Entity=p},'remover',nil,1)==nil)
+local tiny=damage(monster.body,0.1)
+assert(hook.Run('EntityTakeDamage',p,tiny)==true and p.nw['HVM.PropHP']==99)
+assert(b.IsRemovalLocked(p) and p.nw['HVM.PropRemovalLocked'] and cleanupRefs[p]==NULL)
+assert(hook.Run('CanTool',builder,{Entity=p},'remover',nil,1)==false and builder.lastMessage)
+assert(hook.Run('CanTool',builder,{Entity=p},'remover',nil,3)==nil) -- constraints only
+props[3].constrained={props[3],p}
+assert(hook.Run('CanTool',builder,{Entity=props[3]},'remover',nil,1)==nil)
+assert(hook.Run('CanTool',builder,{Entity=props[3]},'remover',nil,2)==false)
+assert(hook.Run('CanProperty',builder,'remover',p)==false)
+assert(hook.Run('CanUndo',builder,{Owner=builder,Entities={p}})==false)
+assert(hook.Run('PreUndo',{Owner=builder,Entities={p}})==false)
+assert(not p.removed and not b.CanSpawn(builder))
+local hit=damage(monster.body,39)
 assert(hook.Run('EntityTakeDamage',p,hit)==true and p.nw['HVM.PropHP']==60 and hit.damage==0)
-phys.moving=true;GM:OnPhysgunFreeze(nil,phys,p,builder);assert(p.nw['HVM.PropHP']==60)
+phys.moving=true;GM:OnPhysgunFreeze(nil,phys,p,builder);assert(p.nw['HVM.PropHP']==60 and b.IsRemovalLocked(p))
 hook.Run('EntityTakeDamage',p,damage(monster.body,60));assert(p.removed and not b.CanSpawn(builder))
 advance(HVM.Config.Building.RecoverySeconds-0.1);assert(not b.CanSpawn(builder))
 advance(0.2);assert(b.CanSpawn(builder))
@@ -157,7 +193,7 @@ local flat=props[4];assert(not b.IsProtectedProp(flat))
 assert(hook.Run('EntityTakeDamage',flat,damage(monster,100))==nil)
 hook.Run('PostCleanupMap');assert(b.CanSpawn(builder) and not b.IsProtectedProp(props[5]))
 ''')
-print("PASS: ten slots, duplicate/overflow, owner-only real freeze, HP, grab protection, recovery, undo and map reset")
+print("PASS: ten slots, freeze and HP, locked damaged props including tiny damage, remover/undo/cleanup, recovery and reset")
 
 load("chat/sh_chat.lua")
 load("chat/sv_chat.lua")
@@ -185,11 +221,34 @@ assert(builder:GetNW2Bool('HVM.TextMuted',false))
 advance(3);timers['HVM.Admin.MuteExpiration']();assert(not builder:GetNW2Bool('HVM.TextMuted',true))
 assert(c.Parse(string.rep('x',281),'local')==nil and c.Parse('/g','local')==nil)
 reads={0,'!pm Friend hello'};net.receivers[c.SubmitNet](180,builder);assert(builder.said=='!pm Friend hello')
+advance(1);reads={0,'/pm Friend hi'};net.receivers[c.SubmitNet](180,builder);assert(builder.said=='!pm Friend hi')
+advance(1);assert(c.Route(builder,'!g hello','local'))
+assert(sent[#sent].values[4]=='global' and sentTo(far,sent[#sent]))
+advance(1);assert(c.Route(builder,'/b hello','local'));assert(sent[#sent].values[4]=='global')
+advance(1);assert(not c.Route(builder,'!a denied','local')) -- announcement rank alone not enough
+assert(sent[#sent].recipients==builder and sent[#sent].values[4]=='system')
+builder.seeAdmin=true;victim.seeAdmin=true;far.admin=true
+advance(1);assert(c.Route(builder,'/a secret','local'))
+entry=sent[#sent]
+assert(entry.values[4]=='admin' and entry.values[5]=='secret' and sentTo(builder,entry) and sentTo(victim,entry))
+assert(not sentTo(monster,entry) and not sentTo(far,entry))
+advance(1);reads={2,'second secret'};net.receivers[c.SubmitNet](180,builder)
+entry=sent[#sent];assert(entry.values[4]=='admin' and entry.values[5]=='second secret' and not sentTo(far,entry))
+advance(1);reads={2,'intruder'};net.receivers[c.SubmitNet](180,far)
+assert(sent[#sent].values[4]=='system' and sent[#sent].recipients==far)
+advance(1);builder.said=nil;reads={0,'!g !pm Friend literal'};net.receivers[c.SubmitNet](180,builder)
+assert(builder.said==nil and sent[#sent].values[4]=='global' and sent[#sent].values[5]=='!pm Friend literal')
+advance(1);reads={1,'!a !pm Friend literal'};net.receivers[c.SubmitNet](180,builder)
+assert(builder.said==nil and sent[#sent].values[4]=='admin' and sent[#sent].values[5]=='!pm Friend literal')
+victim.seeAdmin=false;advance(1);assert(c.Route(builder,'!a last','local'));assert(not sentTo(victim,sent[#sent]))
+assert(c.Parse('!a','local')==nil and c.Parse('/A','local')==nil and c.Parse('!g','local')==nil)
+assert(hook.Run('PlayerSay',victim,'/pm Friend legacy')=='' and victim.said=='!pm Friend legacy')
+assert(hook.Run('PlayerSay',victim,'@ report')==nil and hook.Run('PlayerSay',victim,'!asay report')==nil)
 reads={true};net.receivers[c.TypingNet](1,builder);assert(builder:GetNW2Bool('HVM.ChatTyping',false))
 advance(HVM.Config.Chat.TypingTimeout+1);timers['HVM.Chat.TypingTimeout']()
 assert(not builder:GetNW2Bool('HVM.ChatTyping',true))
 ''')
-print("PASS: local real NPC distance, global/announce, authorisation, mute expiry, text limit, SAM route, typing expiry")
+print("PASS: local distance, global/announce/admin recipients, exact SAM grant and aliases, literal nested commands, native reports, mute/rate and typing")
 
 load("players/sv_killcredit.lua")
 load("players/sv_stats.lua")

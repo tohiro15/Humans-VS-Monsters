@@ -2,6 +2,26 @@ local monsters = HVM.Monsters
 local drg = {}
 monsters.DrG = drg
 
+-- DrGBase schedules a relationship update on OnEntityCreated, but only
+-- allocates faction state inside Initialize/_InitRelationships (Spawn).
+-- During simultaneous bot spawns a valid, not-yet-spawned or pending-removal
+-- HVM body can be observed by other NextBots. A pending body has no faction
+-- membership yet. DrGBase replaces this table in its regular initialization.
+function drg.PrepareBody(body)
+    if not body.IsDrGNextbot then return end
+    if body._DrGBaseFactions==nil then body._DrGBaseFactions={} end
+    local update=body.UpdateRelationshipWith
+    if not isfunction(update) then return end
+    body.UpdateRelationshipWith=function(self,target,...)
+        if not IsValid(self) or self:IsMarkedForDeletion() or not IsValid(target) or target:IsMarkedForDeletion() then return end
+        -- A different addon may also expose an uninitialized DrG entity.
+        -- Its own initialization/OnEntityCreated update will establish the
+        -- actual relationship; don't query its not-yet-existent membership.
+        if target.IsDrGNextbot and type(target._DrGBaseFactions)~="table" then return end
+        return update(self,target,...)
+    end
+end
+
 function drg.Detach(body, ply)
     -- DrGBase normally teleports back to the original spawn on exit.
     local pos, eyes = ply:GetPos(), ply:EyeAngles()
@@ -91,6 +111,55 @@ local function configure_siren(body, ply)
     end
 end
 
+-- The Workshop Huggy implementation copies GetBodyGroups() (descriptors)
+-- to SetBodyGroups() (a string), and errors before the broken door is spawned.
+-- Replace only this managed instance's door callback, not the global Entity
+-- metatable, the Workshop archive or the rest of CustomThink.
+function drg.FixHuggyDoors(body)
+    if not isfunction(body.DestroyedDoor) then return end
+    body.DestroyedDoor=function(self)
+        if not IsValid(self) then return end
+        for _,door in ipairs(ents.FindInSphere(self:LocalToWorld(Vector(0,0,5)),50)) do
+            if not IsValid(self) then return end
+            if IsValid(door) and not door:IsMarkedForDeletion() then
+                local class=door:GetClass()
+                if class=="prop_door_rotating" then
+                    -- Preserve the active submodel IDs, not bodygroup metadata.
+                    local groups={}
+                    for id=0,door:GetNumBodyGroups()-1 do groups[id]=door:GetBodygroup(id) end
+                    local skin=door:GetSkin()
+                    local replacement=ents.Create("prop_physics")
+                    if not IsValid(replacement) then return end
+                    replacement:SetModel(door:GetModel())
+                    replacement:SetPos(door:GetPos())
+                    replacement:SetAngles(door:GetAngles())
+                    replacement:SetCustomCollisionCheck(true)
+                    replacement:Spawn()
+                    -- Do not destroy the original door if creation failed.
+                    if IsValid(replacement) and not replacement:IsMarkedForDeletion() then
+                        local phys=replacement:GetPhysicsObject()
+                        if IsValid(phys) and IsValid(door) and not door:IsMarkedForDeletion() and IsValid(self) then
+                            replacement:SetSkin(skin)
+                            for id,value in pairs(groups) do
+                                if id<replacement:GetNumBodyGroups() and value>=0 and value<replacement:GetBodygroupCount(id) then
+                                    replacement:SetBodygroup(id,value)
+                                end
+                            end
+                            door:EmitSound("doors/heavy_metal_stop1.wav",350,120)
+                            door:Remove()
+                            -- ApplyForceOffset expects a world point; the addon
+                            -- passed a local center. Apply at mass center directly.
+                            phys:ApplyForceCenter(self:GetForward()*30000)
+                        else replacement:Remove() end
+                    end
+                elseif class=="func_door" or class=="func_door_rotating" then
+                    door:Fire("Open")
+                end
+            end
+        end
+    end
+end
+
 function drg.Spawn(ply, class, session)
     local body = session.body
     local siren = class.Adapter == "siren_head"
@@ -108,7 +177,7 @@ function drg.Spawn(ply, class, session)
     if siren then
         configure_siren(body, ply)
         body.PossessionViews = { body.PossessionViews[1] }
-    end
+    elseif class.EntityClass=="npc_drg_huggy_wuggy" then drg.FixHuggyDoors(body) end
     local canPossess, onDamage = body.CanPossess, body.OnDealtDamage
     body.CanPossess = function(self, candidate)
         return candidate == ply and ply.HVM_BodySession == session and not session.dying

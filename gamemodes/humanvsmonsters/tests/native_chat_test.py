@@ -26,7 +26,7 @@ KEY_ENTER=1 KEY_PAD_ENTER=2 KEY_ESCAPE=3 KEY_UP=4 KEY_DOWN=5 KEY_TAB=6 MOUSE_RIG
 TEXT_ALIGN_LEFT=0 TEXT_ALIGN_CENTER=1 TEXT_ALIGN_RIGHT=2 TEXT_ALIGN_TOP=3
 local theme={Text=Color(235,241,245),Muted=Color(180,195,207),Raised=Color(49,67,86),Surface=Color(39,53,70),
  Background=Color(31,43,58),Danger=Color(255,156,127)}
-HVM={Config={},UI={Theme=theme},Constants={Team={MONSTERS=2,HUMANS=1}},TeamPicker={IsOpen=false}}
+HVM={Config={UI={}},UI={Theme=theme},Constants={Team={MONSTERS=2,HUMANS=1}},TeamPicker={IsOpen=false}}
 function HVM.UI.FitText(text) return text end
 function HVM.UI.WrapText(text) return text,18 end
 function HVM.UI.Button(parent,text,callback)
@@ -41,10 +41,13 @@ sam={permissions={exists=function() return true end},command={get_commands=funct
  for i=1,25 do list[#list+1]={name=string.format('zz%02d',i),permission='pm',args={}} end
  return list
  end}}
+played={}
+function EyePos() return {} end
+sound={Play=function(path,_,level,pitch,volume) played[#played+1]={path=path,level=level,pitch=pitch,volume=volume} end}
 surface={PlaySound=noop,SetFont=noop,GetTextSize=function(text) return py_len(text)*7,16 end,SetDrawColor=noop,DrawRect=noop}
-painted,boxes={},{}
+painted,boxes,paintedFonts={},{},{}
 draw={RoundedBox=function(_,x,y,w,h,c) boxes[#boxes+1]={x=x,y=y,w=w,h=h,color=c} end,
- SimpleText=function(s) painted[#painted+1]=s end,SimpleTextOutlined=noop,
+ SimpleText=function(s,font) painted[#painted+1]=s;paintedFonts[s]=font end,SimpleTextOutlined=noop,
  DrawText=function(s) painted[#painted+1]=s end}
 gui={EnableScreenClicker=function(v) clicker=v end}
 input={}
@@ -81,6 +84,8 @@ function methods:GetTall() return self.h or 20 end
 function methods:SetText(s) self.text=s;if self.kind=='DTextEntry' and rawget(self,'OnChange') then self:OnChange() end end
 function methods:GetText() return self.text or '' end
 function methods:SetVisible(v) self.visible=v end
+function methods:SetPaintBackground(v) self.paintBackground=v end
+function methods:SetTabbingDisabled(v) self.tabbingDisabled=v end
 function methods:IsVisible() return self.visible end
 function methods:SetTooltip(v) self.tooltip=v end
 function methods:IsHovered() return false end
@@ -138,13 +143,14 @@ function find(kind,parent,label)
 end
 ''')
 g.HVM.Config.Chat=lua.execute((ROOT/"config/gameplay/chat.lua").read_text("utf-8-sig"))
+g.HVM.Config.UI.Sounds=lua.execute((ROOT/"config/ui/sounds.lua").read_text("utf-8-sig"))
 lua.execute((ROOT/"chat/sh_chat.lua").read_text("utf-8-sig"))
 lua.execute((ROOT/"chat/cl_chat.lua").read_text("utf-8-sig"))
 lua.execute(r'''
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true)
 local f=HVM.Chat.Frame
 local e=find('DTextEntry',f)
-assert(HVM.Chat.IsOpen and IsValid(f) and e==focus)
+assert(HVM.Chat.IsOpen and IsValid(f) and e==focus and e.tabbingDisabled)
 assert(f.draggable and f.screenlock and rawget(f,'Think')==nil and not find('DHTML'))
 local x=f.x;f.Dragging=true;f:Think();f.Dragging=nil;assert(f.x==x+10)
 e:SetText('Привет')
@@ -155,19 +161,37 @@ assert(not HVM.Chat.IsOpen and not IsValid(f) and focus==nil and sent[#sent].val
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true)
 f=HVM.Chat.Frame;e=find('DTextEntry',f)
 assert(e:GetText()=='' and focus==e)
+-- Empty Enter closes only the UI and emits typing=false, not a chat message.
+local n=#sent
+e:OnKeyCodeTyped(KEY_ENTER)
+assert(not HVM.Chat.IsOpen and not IsValid(f) and #sent==n+1)
+assert(sent[#sent].name==HVM.Chat.TypingNet and sent[#sent].values[1]==false)
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+f=HVM.Chat.Frame;e=find('DTextEntry',f)
+e:SetText('   ');n=#sent;e:OnEnter()
+assert(not HVM.Chat.IsOpen and not IsValid(f) and #sent==n+1 and sent[#sent].values[1]==false)
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+f=HVM.Chat.Frame;e=find('DTextEntry',f)
+assert(e:GetText()=='' and focus==e)
+find('DButton',f,'Отправить'):DoClick()
+assert(HVM.Chat.IsOpen and e:GetText()=='')
 e:OnKeyCodeTyped(KEY_UP);assert(e:GetText()=='Привет')
 e:OnKeyCodeTyped(KEY_DOWN);assert(e:GetText()=='')
-e:SetText('!p');e:OnKeyCodeTyped(KEY_TAB);assert(e:GetText()=='!pm ')
+e:SetText('!p');assert(e:OnKeyCodeTyped(KEY_TAB)==true and e:GetText()=='!pm ' and focus==e)
+e:SetText('/p');assert(e:OnKeyCodeTyped(KEY_TAB)==true and e:GetText()=='/pm ' and focus==e)
 e:SetText('!b');e:OnKeyCodeTyped(KEY_TAB);assert(e:GetText()=='!b') -- unavailable admin command
 allowed.ban=true;allowed.hvm_chat_announce=true;timers['HVM.Chat.OpenTick']()
 local announce=find('DButton',f,'Объявление')
 assert(announce.visible and announce.y==f.h-25)
-e:OnKeyCodeTyped(KEY_TAB);assert(e:GetText()=='!ban ')
+assert(e:OnKeyCodeTyped(KEY_TAB)==true and e:GetText()=='!ban ' and focus==e)
 local hint
 for _,p in ipairs(panels) do
  if IsValid(p) and p.tooltip=='<игрок> [срок] [причина]' then hint=p end
 end
 assert(hint and hint.kind=='DPanel')
+assert(hint.paintBackground==false and hint.parent.paintBackground==false and hint.parent.parent.paintBackground==false)
+boxes={};hint.parent:Paint(hint.parent.w,hint.parent.h);assert(#boxes==0) -- no default white list
+boxes={};hint:Paint(hint.w,hint.h);assert(#boxes>=1 and boxes[1].color.r<100 and boxes[1].color.a==255)
 e:SetText('!zz')
 for i=1,24 do e:OnKeyCodeTyped(KEY_DOWN) end
 e:OnKeyCodeTyped(KEY_TAB);assert(e:GetText()=='!zz25 ')
@@ -190,6 +214,7 @@ local labels={}
 for _,s in ipairs(painted) do labels[s]=true end
 assert(labels['ЛОКАЛЬНЫЙ'] and labels['ГЛОБАЛЬНЫЙ'] and labels['ОБЪЯВЛЕНИЕ'])
 assert(labels['<img src=x>'] and labels['Глобальное сообщение'] and #boxes>=6)
+assert(paintedFonts['Player']=='HVM.UI.ChatName' and paintedFonts['Other']=='HVM.UI.ChatName')
 assert(boxes[1].color.a>100 and boxes[1].w>100)
 now=9;painted,boxes={},{};hook.Run('HUDPaint');assert(#boxes==0)
 assert(sent[#sent].name==HVM.Chat.TypingNet and sent[#sent].values[1]==false)
@@ -210,6 +235,50 @@ f=HVM.Chat.Frame;e=find('DTextEntry',f)
 e:SetText('Продолжить');e:OnEnter()
 assert(HVM.Chat.IsOpen and IsValid(f) and e:GetText()=='')
 HVM.Chat.CloseUI()
+-- Private tab is hidden without the exact SAM grant; the server also checks
+-- this, but old/forged private packets must never be shown in a normal client.
+HVM.Config.Chat.CloseAfterSend=true
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+f=HVM.Chat.Frame;e=find('DTextEntry',f)
+local function tab(name)
+ for _,p in ipairs(f.children) do if rawget(p,'HVMChatChannel')==name then return p end end
+end
+assert(not tab('admin').visible)
+queue={'unauthorized','Staff',1,'admin','PRIVATE UNAUTHORIZED','12:03'};net.receivers[HVM.Chat.MessageNet]()
+for _,p in ipairs(panels) do assert(not (IsValid(p) and p.kind=='RichText' and p.body=='PRIVATE UNAUTHORIZED')) end
+allowed.see_admin_chat=true;timers['HVM.Chat.OpenTick']()
+assert(tab('admin').visible)
+tab('all'):DoClick()
+queue={'private','Staff',1,'admin','PRIVATE STAFF','12:03'};net.receivers[HVM.Chat.MessageNet]()
+for _,p in ipairs(panels) do assert(not (IsValid(p) and p.kind=='RichText' and p.body=='PRIVATE STAFF')) end
+tab('admin'):DoClick()
+assert(e.placeholder=='Сообщение только администраторам…' and find('RichText').body=='PRIVATE STAFF')
+e:SetText('/a');assert(e:OnKeyCodeTyped(KEY_TAB)==true and e:GetText()=='/a ' and focus==e)
+e:SetText('Секрет');assert(e:OnKeyCodeTyped(KEY_ENTER)==true)
+assert(not HVM.Chat.IsOpen and sent[#sent-1].values[1]==2 and sent[#sent-1].values[2]=='Секрет')
+painted={};hook.Run('HUDPaint')
+local found=false;for _,s in ipairs(painted) do if s=='PRIVATE STAFF' then found=true end end
+assert(found)
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+f=HVM.Chat.Frame;e=find('DTextEntry',f)
+e:OnKeyCodeTyped(KEY_UP);assert(e:GetText()=='Секрет')
+tab('all'):DoClick();assert(e:GetText()=='')
+e:OnKeyCodeTyped(KEY_UP);assert(e:GetText()~='Секрет')
+tab('admin'):DoClick();e:SetText('Private draft')
+allowed.see_admin_chat=false;timers['HVM.Chat.OpenTick']()
+assert(not tab('admin').visible and e:GetText()=='')
+for _,p in ipairs(panels) do assert(not (IsValid(p) and p.kind=='RichText' and p.body=='PRIVATE STAFF')) end
+-- Quiet sounds use a local zero-attenuation sound, only with configured volume.
+now=now+1;tab('all'):OnCursorEntered()
+local count=#played
+tab('all'):OnCursorEntered();assert(#played==count)
+now=now+1;e:SetText('/p');assert(#played>count)
+for _,s in ipairs(played) do assert(s.level==0 and s.volume>0 and s.volume<=0.12) end
+assert(e:OnKeyCodeTyped(KEY_TAB)==true and focus==e)
+e:SetText('/pm Player test');assert(e:OnKeyCodeTyped(KEY_ENTER)==true and not HVM.Chat.IsOpen)
+assert(sent[#sent-1].values[2]=='/pm Player test')
+painted={};hook.Run('HUDPaint')
+for _,s in ipairs(painted) do assert(s~='PRIVATE STAFF' and s~='PRIVATE UNAUTHORIZED') end
 hook.Run('PlayerBindPress',ply,'messagemode',true)
 oldFrame=HVM.Chat.Frame
 assert(IsValid(oldFrame) and chat.AddText~=nativeAddText)
@@ -228,4 +297,4 @@ lua.execute(r'''
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true and HVM.Chat.IsOpen)
 HVM.Chat.CloseUI()
 ''')
-print("PASS: native VGUI focus/drag, close after Enter or button, history/copy, paged SAM syntax, permission, labeled closed HUD and fade")
+print("PASS: native VGUI focus/drag, Tab-to-Enter, slash hints, quiet/throttled sound, private admin tab/history/revocation, labeled HUD, reload and close")

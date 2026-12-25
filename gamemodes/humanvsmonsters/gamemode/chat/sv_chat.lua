@@ -37,6 +37,7 @@ function chat.Route(ply,text,channel)
     if not text then return false end
     if chat.IsMuted(ply) then system(ply,"Текстовый чат ограничен администрацией.") return false end
     if channel=="announce" and not chat.CanAnnounce(ply) then system(ply,"Нет права на объявления.") return false end
+    if channel=="admin" and not chat.CanAdmin(ply) then system(ply,"Нет доступа к чату администрации.") return false end
     local announcement=channel=="announce"
     local key=announcement and "HVM_NextChatAnnouncement" or "HVM_NextChatMessage"
     local now=CurTime()
@@ -49,7 +50,9 @@ function chat.Route(ply,text,channel)
     local origin=channel=="local" and position(ply)
     local rangeSq=(tonumber(cfg.LocalRadius) or 800)^2
     for _,target in ipairs(player.GetAll()) do
-        if IsValid(target) and (target==ply or not origin or position(target):DistToSqr(origin)<=rangeSq) then
+        if IsValid(target)
+            and (channel~="admin" or chat.CanAdmin(target))
+            and (target==ply or not origin or position(target):DistToSqr(origin)<=rangeSq) then
             recipients[#recipients+1]=target
         end
     end
@@ -63,24 +66,32 @@ net.Receive(chat.SubmitNet,function(len,ply)
     if (ply.HVM_NextChatRequest or 0)>now then return end
     ply.HVM_NextChatRequest=now+0.12
     local channelID=net.ReadUInt(2)
-    if channelID>1 then return end
-    local channel=channelID==1 and "global" or "local"
+    if channelID>2 then return end
+    local channel=channelID==2 and "admin" or channelID==1 and "global" or "local"
     local text=net.ReadString()
-    local normalized=chat.Parse(text,channel)
-    if normalized and text:sub(1,1)==normalized:sub(1,1) and chat.IsSAMCommand(normalized) then
+    local normalized,_,explicit=chat.Parse(text,channel)
+    local command=normalized and not explicit and chat.SAMCommand(normalized)
+    if command then
         -- Preserve the installed SAM PlayerSay handler, permissions, immunity,
         -- command cooldown and private responses. Never execute arbitrary Lua.
         local now=CurTime()
         if (ply.HVM_NextChatCommand or 0)>now then return end
         ply.HVM_NextChatCommand=now+0.66
-        ply:Say(normalized)
+        ply:Say(command)
         return
     end
     chat.Route(ply,text,channel)
 end)
 
 hook.Add("PlayerSay","HVM.Chat.RouteLegacy",function(ply,text)
-    if not cfg.Enabled or chat.IsSAMCommand(text) then return end
+    if not cfg.Enabled then return end
+    local command=chat.SAMCommand(text)
+    if command then
+        -- Native ! commands and @ reports are already handled by SAM.
+        -- Its parser expects !, so only forward a recognized slash form.
+        if text:sub(1,1)=="/" then ply:Say(command);return "" end
+        return
+    end
     chat.Route(ply,text,"local")
     return ""
 end)

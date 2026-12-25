@@ -2,7 +2,18 @@ HVM.Access = HVM.Access or {}
 local access, config = HVM.Access, HVM.Config.QMenu
 access.SpawnMenuPermission = "hvm_spawnmenu"
 
-if sam and sam.hvm_register_permissions then sam.hvm_register_permissions(config.Defaults) end
+if sam and sam.hvm_register_permissions then
+    sam.hvm_register_permissions(config.Defaults)
+    -- SAM keeps its initial registration function on AutoRefresh.
+    -- Correct only the HVM permission's category, not any rank grants.
+    if sam.permissions and sam.permissions.get and sam.permissions.get_index then
+        local index=sam.permissions.get_index("hvm_suicide")
+        local data=index and sam.permissions.get()[index]
+        if data and data.category~="Other" then
+            sam.permissions.add("hvm_suicide","Other",data.rank)
+        end
+    end
+end
 
 local function allowed(ply, permission, default)
     if not IsValid(ply) or not ply:IsPlayer() then return false end

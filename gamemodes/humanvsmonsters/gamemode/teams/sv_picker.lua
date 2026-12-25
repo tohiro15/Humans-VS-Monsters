@@ -99,9 +99,9 @@ function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
     ply.HVM_TeamPickerOpen = false
     ply.HVM_ChoosingTeam = false
     ply.HVM_HasChosenTeam = true
+    HVM.Classes.PublishSelection(ply,class)
     ply:SetTeam(teamID)
     if not sameTeam or changedClass or changedLoadout then
-        ply:SetNW2String("HVM.Class", classID)
         ply:Spawn()
     end
 

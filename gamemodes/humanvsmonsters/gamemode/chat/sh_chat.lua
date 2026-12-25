@@ -4,11 +4,20 @@ chat.SubmitNet="HVM.Chat.Submit"
 chat.MessageNet="HVM.Chat.Message"
 chat.TypingNet="HVM.Chat.Typing"
 
-function chat.CanAnnounce(ply)
+local function has_staff_permission(ply,permission)
     if not IsValid(ply) or not ply:IsPlayer() then return false end
     if not sam then return ply:IsAdmin() end
-    return sam.permissions and sam.permissions.exists and sam.permissions.exists("hvm_chat_announce")
-        and isfunction(ply.HasPermission) and ply:HasPermission("hvm_chat_announce")==true
+    return sam.permissions and sam.permissions.exists and sam.permissions.exists(permission)
+        and isfunction(ply.HasPermission) and ply:HasPermission(permission)==true
+end
+
+function chat.CanAnnounce(ply) return has_staff_permission(ply,"hvm_chat_announce") end
+function chat.CanAdmin(ply) return has_staff_permission(ply,"see_admin_chat") end
+
+local aliases={["/g"]="global",["!g"]="global",["/b"]="global",
+    ["/a"]="admin",["!a"]="admin",["/announce"]="announce",["!announce"]="announce"}
+function chat.ChannelAlias(token)
+    return isstring(token) and aliases[token:lower()] or nil
 end
 
 function chat.Parse(text,channel)
@@ -18,12 +27,12 @@ function chat.Parse(text,channel)
     text=string.Trim(text:gsub("[%c]"," "))
     if text=="" then return end
     local prefix,rest=text:match("^(%S+)%s+(.+)$")
-    if prefix=="/g" then channel,text="global",string.Trim(rest)
-    elseif prefix=="/announce" then channel,text="announce",string.Trim(rest)
-    elseif text=="/g" or text=="/announce" then return end
-    if channel~="local" and channel~="global" and channel~="announce" then return end
+    local explicit=chat.ChannelAlias(prefix)
+    if explicit then channel,text=explicit,string.Trim(rest)
+    elseif chat.ChannelAlias(text) then return end
+    if channel~="local" and channel~="global" and channel~="announce" and channel~="admin" then return end
     if text=="" or utf8.len(text)>max then return end
-    return text,channel
+    return text,channel,explicit~=nil
 end
 
 function chat.IsMuted(ply)
@@ -32,9 +41,16 @@ function chat.IsMuted(ply)
     return type(unmute)=="number" and (unmute==0 or unmute>SysTime())
 end
 
-function chat.IsSAMCommand(text)
-    if not sam or not sam.command or not sam.command.get_command then return false end
-    if text:sub(1,1)=="@" then return not not sam.command.get_command("asay") end
-    local name=text:match("^!(%S+)")
-    return name~=nil and not not sam.command.get_command(name:lower())
+function chat.SAMCommand(text)
+    if not isstring(text) or not sam or not sam.command or not sam.command.get_command then return end
+    if text:sub(1,1)=="@" then
+        if sam.command.get_command("asay") then return text end
+        return
+    end
+    local sigil,name=text:match("^([!/])(%S+)")
+    if name and not chat.ChannelAlias(sigil..name) and sam.command.get_command(name:lower()) then
+        return sigil=="!" and text or "!"..text:sub(2)
+    end
 end
+
+function chat.IsSAMCommand(text) return chat.SAMCommand(text)~=nil end

@@ -322,13 +322,34 @@ end
 function ui.PlayerModel(ply)
     local source=ui.PlayerEntity(ply)
     if not IsValid(source) then return end
-    local class=HVM.Classes.ForPlayer(ply)
+    local class,publishedModel,_,authoritative=HVM.Classes.GetPortrait(ply)
+    local function usable(model)
+        return isstring(model) and model~="" and model~="models/error.mdl" and util.IsValidModel(model)
+    end
+    local preview=authoritative and usable(publishedModel) and publishedModel
+        or class and HVM.Classes.PreviewModel(class) or publishedModel
+    if not usable(preview) then preview=publishedModel end
     local model=source:GetModel()
-    -- A missing/not-yet-networked body must not expose the hidden proxy model.
-    if source==ply and class and class.EntityClass then model=HVM.Classes.PreviewModel(class) end
-    if isstring(model) and model~="" and model~="models/error.mdl" and util.IsValidModel(model) then
+    if source~=ply and usable(model) then
+        -- The class/portrait is atomic and globally visible, whereas HVM.Body
+        -- can still point at an earlier class outside PVS. The server replaces
+        -- the preview with the new body's actual model after possession.
+        if authoritative and usable(preview) then return preview end
         return model
     end
+    if source==ply and ply:Team()==HVM.Constants.Team.MONSTERS then
+        -- Never show the proxy zombie, even before the class manifest or
+        -- NPC body reaches the client. A real player-backed monster is the
+        -- sole exception; its selected class makes that choice explicit.
+        if class and (class.Backend or "player")=="player" and not class.EntityClass then
+            if usable(preview) then return preview end
+            if usable(model) then return model end
+        end
+        return usable(preview) and preview or nil
+    end
+    if class and class.EntityClass then return usable(preview) and preview or nil end
+    if usable(model) then return model end
+    if usable(preview) then return preview end
 end
 
 -- Zoom the local image inside its clipped icon, without rebuilding the shared

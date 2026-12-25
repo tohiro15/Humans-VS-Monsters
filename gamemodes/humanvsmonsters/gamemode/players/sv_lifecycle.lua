@@ -51,10 +51,58 @@ local function apply_team_loadout(ply, teamConfig)
     return true
 end
 
+-- Randomly choose among the least represented *available* monster classes.
+-- This gives actual variety in the TAB even with only two or three bots.
+local function choose_bot_class(side,requester,excluded)
+    if side~=HVM.Constants.Team.MONSTERS then return HVM.Classes.Default(side) end
+    local counts={}
+    for _,other in ipairs(player.GetAll()) do
+        if other~=requester and IsValid(other) and other:IsBot() and other:Team()==side and other.HVM_ClassID then
+            local id=other.HVM_ClassID
+            counts[id]=(counts[id] or 0)+1
+        end
+    end
+    local candidates,best={},math.huge
+    for _,class in ipairs(HVM.Classes.List(side)) do
+        if HVM.Classes.IsAvailable(class) and not (excluded and excluded[class.ID]) then
+            local n=counts[class.ID] or 0
+            if n<best then best=n;candidates={} end
+            if n==best then candidates[#candidates+1]=class end
+        end
+    end
+    if #candidates>0 then return candidates[math.random(#candidates)] end
+end
+
+local function retry_bot(ply,selected,teamID)
+    if not ply:IsBot() or teamID~=HVM.Constants.Team.MONSTERS then return false end
+    local tried=ply.HVM_BotTriedClasses or {}
+    tried[selected.ID]=true
+    ply.HVM_BotTriedClasses=tried
+    local alternative=choose_bot_class(teamID,ply,tried)
+    local side=teamID
+    if not alternative then
+        side=HVM.Constants.Team.HUMANS
+        alternative=HVM.Classes.Default(side)
+    end
+    if not alternative then ply.HVM_BotTriedClasses=nil return false end
+    ply.HVM_ClassID=alternative.ID
+    ply.HVM_AbilityLoadout=nil
+    HVM.Classes.PublishSelection(ply,alternative)
+    if side~=teamID then
+        ply.HVM_BotTriedClasses=nil
+        ply:SetTeam(side)
+        HVM.Events.Emit("PlayerJoinedTeam",ply,side,teamID)
+        HVM.Teams.BroadcastPickerState()
+    end
+    ply:Spawn()
+    return true
+end
+
 function GM:PlayerInitialSpawn(ply, transition)
     self.BaseClass.PlayerInitialSpawn(self, ply, transition)
 
     ply:SetTeam(TEAM_UNASSIGNED)
+    HVM.Classes.PublishSelection(ply,nil)
     ply.HVM_HasChosenTeam = false
     ply.HVM_TeamPickerOpen = false
     ply.HVM_ChoosingTeam = true
@@ -66,7 +114,7 @@ function GM:PlayerInitialSpawn(ply, transition)
             if not IsValid(ply) then return end
 
             local botTeam = HVM.Teams.ChooseBotTeam()
-            local class = HVM.Classes.Default(botTeam)
+            local class = choose_bot_class(botTeam,ply)
             if not class then
                 botTeam = HVM.Constants.Team.HUMANS
                 class = HVM.Classes.Default(botTeam)
@@ -77,8 +125,10 @@ function GM:PlayerInitialSpawn(ply, transition)
             end
             ply.HVM_HasChosenTeam = true
             ply.HVM_ChoosingTeam = false
-            ply:SetTeam(botTeam)
+            ply.HVM_BotTriedClasses=nil
             ply.HVM_ClassID = class.ID
+            HVM.Classes.PublishSelection(ply,class)
+            ply:SetTeam(botTeam)
             ply:Spawn()
             HVM.Events.Emit("PlayerJoinedTeam", ply, botTeam, nil)
 
@@ -99,6 +149,7 @@ end
 function GM:PlayerSpawn(ply, transition)
     if HVM.Monsters then HVM.Monsters.Cleanup(ply) end
     if not HVM.Teams.IsPlayableTeam(ply:Team()) then
+        HVM.Classes.PublishSelection(ply,nil)
         ply:StripWeapons()
         ply:SetNoDraw(true)
         ply:DrawShadow(false)
@@ -119,7 +170,7 @@ function GM:PlayerSpawn(ply, transition)
     for index = 1, 3 do
         ply:SetNW2String("HVM.Ability." .. index, ply.HVM_ActiveAbilities[index] or "")
     end
-    ply:SetNW2String("HVM.Class", selected.ID)
+    HVM.Classes.PublishSelection(ply,selected)
     self.BaseClass.PlayerSpawn(self, ply, transition)
 
     -- The base Sandbox spawn path can apply its player class/model/loadout.
@@ -150,19 +201,27 @@ function GM:PlayerSpawn(ply, transition)
         if (selected.Backend or "player") ~= "player" then
             local ok, err = HVM.Monsters.SpawnBody(ply, selected)
             if not ok then
+                if retry_bot(ply,selected,teamID) then return end
                 ply:ChatPrint("Не удалось создать монстра: " .. tostring(err))
                 ply.HVM_HasChosenTeam = false
                 ply.HVM_ChoosingTeam = true
                 ply:SetTeam(TEAM_UNASSIGNED)
-                ply:SetNW2String("HVM.Class", "")
+                HVM.Classes.PublishSelection(ply,nil)
                 ply:StripWeapons()
                 ply:SetNoDraw(true)
                 ply:SetNotSolid(true)
                 ply:GodEnable()
                 HVM.Teams.OpenPicker(ply)
                 HVM.Teams.BroadcastPickerState()
+                return
             end
+            -- Publish the actual mounted variant once the new body exists.
+            -- Other clients may still have the previous NW2 entity for a tick.
+            local body=HVM.Monsters.GetBody(ply)
+            HVM.Classes.PublishSelection(ply,selected,IsValid(body) and body:GetModel() or nil)
+            ply.HVM_BotTriedClasses=nil
         else
+            ply.HVM_BotTriedClasses=nil
             apply_team_loadout(ply, teamConfig)
         end
 

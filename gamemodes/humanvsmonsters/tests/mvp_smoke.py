@@ -108,7 +108,7 @@ player={GetAll=function() return players end}
 sql={Query=function(s) return py_query(s) end,LastError=function() return py_error() end}
 function sql.SQLStr(s) return "'"..s:gsub("'","''").."'" end
 function NewPlayer(id,bot)
- local p={id=id,side=0,nw='',network={},spawns=0,bot=bot,given={},ammo={}}
+ local p={id=id,side=0,nw='',network={},globalNetwork={},spawns=0,bot=bot,given={},ammo={}}
  function p:IsBot() return self.bot==true end
  function p:IsPlayer() return true end
  function p:IsAdmin() return false end
@@ -118,6 +118,8 @@ function NewPlayer(id,bot)
  function p:SetTeam(t) self.side=t end
  function p:SetNW2String(key,v) self.network=self.network or {}; self.network[key]=v; if key=='HVM.Class' then self.nw=v end end
  function p:GetNW2String(key,default) return self.network and self.network[key] or default or '' end
+ function p:SetNWString(key,v) self.globalNetwork=self.globalNetwork or {};self.globalNetwork[key]=v end
+ function p:GetNWString(key,default) return self.globalNetwork and self.globalNetwork[key] or default or '' end
  function p:GetNW2Entity() return nil end
  function p:Nick() return 'test' end
  function p:Alive() return true end
@@ -133,7 +135,7 @@ lua.execute("""
 sam={permissions={}}
 local permissions={}
 function sam.permissions.add(name,category,rank)
- assert(category=='QMenu' or (name=='hvm_suicide' and category=='Others') or (name=='hvm_chat_announce' and category=='HumanVsMonsters'))
+ assert(category=='QMenu' or (name=='hvm_suicide' and category=='Other') or (name=='hvm_chat_announce' and category=='HumanVsMonsters'))
  permissionDefaults[name]=rank
  permissions[name]=true
 end
@@ -206,6 +208,12 @@ assert(p:Team()==0)
 now=1
 t.Choose(p,1,'fighter')
 assert(p:Team()==1 and p.nw=='fighter' and p.spawns==1)
+local portrait,model,id=HVM.Classes.GetPortrait(p)
+assert(portrait.ID=='fighter' and id=='fighter' and model==portrait.Model)
+HVM.Classes.PublishSelection(p,portrait,'models/actual_variant.mdl')
+local _,actual,identity,authoritative=HVM.Classes.GetPortrait(p)
+assert(actual=='models/actual_variant.mdl' and identity=='fighter' and authoritative)
+HVM.Classes.PublishSelection(p,portrait)
 for _,weapon in ipairs(HVM.Classes.Get('fighter').Weapons) do assert(p.given[weapon]) end
 assert(p.given.weapon_shotgun and p.ammo[7]==32 and p.ammo[1]==48)
 assert(hook.Run('PlayerSpawnProp',p)==false)
@@ -276,6 +284,41 @@ HVM.Storage.AddDelta('76561198000000003',{kills=7},function(ok) assert(not ok) e
 sql.Query=original
 """)
 assert db.execute("SELECT COUNT(*) FROM hvm_player_stats WHERE steam_id='76561198000000003'").fetchone()[0] == 0
+# Bots choose varied eligible classes and keep the result until a spawn fails.
+lua.execute("""
+local oldPlayers=players
+local teams,classes=HVM.Teams,HVM.Classes
+local oldChoose=teams.ChooseBotTeam
+teams.ChooseBotTeam=function() return 2 end
+classes.Register('bot_fixture_2',{Team=2,Backend='player',Model='fixture2.mdl',Weapons={}})
+classes.Register('bot_fixture_3',{Team=2,Backend='player',Model='fixture3.mdl',Weapons={}})
+classes.Register('bot_fixture_locked',{Team=2,Backend='player',Locked=true,Weapons={}})
+players={}
+local selected={}
+for i=1,3 do
+ local bot=NewPlayer('bot'..i,true);players[#players+1]=bot
+ GM:PlayerInitialSpawn(bot)
+ assert(bot:Team()==2 and classes.IsAvailable(classes.Get(bot.HVM_ClassID)))
+ assert(not selected[bot.HVM_ClassID]);selected[bot.HVM_ClassID]=true
+ assert(classes.GetPortrait(bot).ID==bot.HVM_ClassID)
+end
+assert(selected.mock_player and selected.bot_fixture_2 and selected.bot_fixture_3)
+local first=players[1];local id=first.HVM_ClassID
+first:Spawn();assert(first.HVM_ClassID==id and classes.GetPortrait(first).ID==id)
+classes.Get('bot_fixture_2').Enabled=false;classes.Get('bot_fixture_3').Enabled=false
+classes.Get('mock_player').Enabled=false
+classes.Register('retry_fixture',{Team=2,Backend='drgbase',EntityClass='fixture',Weapons={},Model='fixture.mdl'})
+local availability,spawnBody=classes.IsAvailable,HVM.Monsters.SpawnBody
+classes.IsAvailable=function(c) return c.ID=='retry_fixture' or availability(c) end
+HVM.Monsters.SpawnBody=function() return false,'no room' end
+local bot=NewPlayer('bot-no-room',true);players={bot}
+GM:PlayerInitialSpawn(bot)
+assert(bot:Team()==1 and bot.HVM_HasChosenTeam and not bot.HVM_TeamPickerOpen and not bot.HVM_BotTriedClasses)
+assert(classes.GetPortrait(bot).Team==1)
+classes.Get('retry_fixture').Enabled=false;classes.Get('mock_player').Enabled=true
+classes.IsAvailable=availability;HVM.Monsters.SpawnBody=spawnBody
+teams.ChooseBotTeam=oldChoose;players=oldPlayers
+""")
 for path in ROOT.rglob("*.lua"):
     lua.execute("assert(loadstring(...))", path.read_text("utf-8-sig"))
 print("PASS: realm loading, classes, server selection, equipment, slot limits, statistics and SQL rollback")
@@ -531,6 +574,10 @@ local function weapon(class,slot,clip,ammo)
 end
 local pistol=weapon('weapon_pistol',1,12,1)
 local crowbar=weapon('weapon_crowbar',0,-1,-1)
+local physgun=weapon('weapon_physgun',2,-1,-1)
+IN_ATTACK=1
+local holding=false
+p.KeyDown=function(_,key) return key==IN_ATTACK and holding end
 p.side=1
 p:SetNW2String('HVM.Class','fighter')
 p.GetActiveWeapon=function() return pistol end
@@ -546,6 +593,15 @@ assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and selectedWeapon==cr
 assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and selectedWeapon==pistol)
 hooks.HUDPaint['HVM.CombatHUD.WeaponList']()
 assert(hook.Run('HUDShouldDraw','CHudAmmo')==false)
+p.GetActiveWeapon=function() return physgun end
+p.GetWeapons=function() return {crowbar,pistol,physgun} end
+holding=true;selectedWeapon=nil
+assert(hook.Run('PlayerBindPress',p,'invnext',true)==nil and not selectedWeapon)
+assert(hook.Run('PlayerBindPress',p,'invprev',true)==nil and not selectedWeapon)
+lastTexts={};hooks.HUDPaint['HVM.CombatHUD.WeaponList']();assert(next(lastTexts)==nil)
+holding=false
+assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and selectedWeapon==crowbar)
+p.GetActiveWeapon=function() return pistol end;p.GetWeapons=function() return {pistol,crowbar} end
 local body={Health=function() return 9000 end,GetMaxHealth=function() return 12500 end,GetNW2Bool=function() return true end,
  GetCooldown=function() return 1.5 end}
 p.GetNW2Entity=function() return body end

@@ -88,7 +88,12 @@ ents = {Create=function(name)
         PossessorNormal=function() return Vector(1,0,0) end,
         CallOnRemove=function(b,_,fn) b.onremove=fn end,
         Remove=function(b) if b.onremove then b.onremove() end b.removed=true end,
-        IsMarkedForDeletion=function(b) return b.removed end,
+        IsMarkedForDeletion=function(b) return b.removed or b.marked end,
+        IsInFaction=function(b,faction) return b._DrGBaseFactions[string.upper(faction)] or false end,
+        UpdateRelationshipWith=function(b,ent)
+            b.relationshipUpdates=(b.relationshipUpdates or 0)+1
+            if ent.IsDrGNextbot then b.factionResult=ent:IsInFaction("test_faction") end
+        end,
         DrG_DeathNotice=function(b,attacker,inflictor)
             npcNotices=(npcNotices or 0)+1
             if events.OnNPCKilled then events.OnNPCKilled(b,attacker,inflictor) end
@@ -110,7 +115,15 @@ ents = {Create=function(name)
             b.owner:SetPos(Vector(999,999,999))
             b.owner.hidden=false b.owner.body=nil b.owner=nil return 'ok'
         end,
-        Spawn=function(b) b.events={attack1=b.SlashFunction,attack6=b.StompFunction,attack7=b.PunchGroundFunction} end,
+        Spawn=function(b)
+            -- Exact DrG initialization contract: real faction state replaces
+            -- any placeholder created before Spawn.
+            if b.IsDrGNextbot then
+                assert(type(b._DrGBaseFactions)=="table")
+                b._DrGBaseFactions={TEST_FACTION=true}
+            end
+            b.events={attack1=b.SlashFunction,attack6=b.StompFunction,attack7=b.PunchGroundFunction}
+        end,
         GetCooldown=function(b,k) return b[k] or 0 end,
         SetCooldown=function(b,k,v) b[k]=v end,
         PlaySequenceAndMove=function(b,seq) b.sequence=seq b.events[seq](b) end,
@@ -128,10 +141,31 @@ lua.execute("""
 local m=HVM.Monsters
 assert(not m.SpawnBody(ply,{}))
 blocked=true assert(not m.SpawnBody(ply,class) and last.removed)
+-- DrG's deferred callback can still query a pending-removal engine entity
+-- when the placement attempt failed *before* Spawn/Initialize.
+local pending=last
+pending.removed=false;pending.marked=true
+assert(IsValid(pending) and pending:IsMarkedForDeletion() and not pending:IsInFaction("TEST_FACTION"))
+assert(not ply.HVM_BodySession and not m.GetBody(ply))
 blocked=false refuse=true assert(not m.SpawnBody(ply,class) and last.removed)
 refuse=false assert(m.SpawnBody(ply,class))
 local b=m.GetBody(ply)
 assert(b.disabled and #b.PossessionViews==1 and not b:CanPossess(killer))
+assert(b:IsInFaction("test_faction")) -- true DrG membership preserved
+-- A managed source must not call IsInFaction on a foreign unspawned
+-- NextBot, or cache a target already marked for removal.
+local notReady={IsDrGNextbot=true,IsMarkedForDeletion=function() return false end,
+    IsInFaction=function() error("uninitialized faction query") end}
+b:UpdateRelationshipWith(notReady)
+b:UpdateRelationshipWith(pending)
+assert(not b.relationshipUpdates)
+notReady._DrGBaseFactions={TEST_FACTION=true}
+notReady.IsInFaction=function(self,f) return self._DrGBaseFactions[string.upper(f)] or false end
+b:UpdateRelationshipWith(notReady)
+assert(b.relationshipUpdates==1 and b.factionResult==true)
+notReady._DrGBaseFactions={}
+b:UpdateRelationshipWith(notReady)
+assert(b.relationshipUpdates==2 and b.factionResult==false)
 assert(b:Dispossess()=='not allowed' and m.ResolvePlayer(b)==ply)
 b.PossessionBinds[IN_ATTACK][1].onkeydown(b)
 assert(b.sequence=='attack6' and b.attack.angle==360)
@@ -199,4 +233,4 @@ flush()
 assert(ply.deaths==4 and ply.killer==ordinary)
 assert(events.OnNPCKilled(ordinary,killer,killer)==nil) -- don't affect ordinary NPC notices
 """)
-print("DrG adapter mocks passed")
+print("DrG adapter mocks passed, including pending faction state and relationship lifecycle")

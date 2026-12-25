@@ -2,10 +2,16 @@
 return {
     Theme = {
         Background=Color(31,43,58,244), Surface=Color(39,53,70,246), Raised=Color(49,67,86,248),
-        Border=Color(108,132,155,175), Text=Color(235,241,245), Muted=Color(180,195,207), Danger=Color(255,156,127)
+        Border=Color(108,132,155,175), Text=Color(235,241,245), Muted=Color(180,195,207), Danger=Color(255,156,127),
+        ChatWindow=Color(17,24,35,245), ChatHeader=Color(30,43,60,247),
+        ChatLog=Color(13,20,30,175), ChatCard=Color(43,57,73,230), ChatInput=Color(24,36,52,255),
+        ChatLocal=Color(145,224,190), ChatGlobal=Color(133,197,255), ChatAnnouncement=Color(255,177,116),
+        ChatAdmin=Color(255,103,114)
     },
     Fonts = {Title={30,800},Heading={23,700},Body={16,500},Small={13,600},
         CardTitle={18,400,"Russo One"},CardSideTitle={20,400,"Russo One"},
         ClassHeading={23,400,"Russo One"},ClassBody={18,400,"PT Sans"},CardSummary={16,400,"PT Sans"},
-        Brand={16,400,"Russo One"},IntroBrand={38,400,"Russo One"}}
+        Brand={16,400,"Russo One"},IntroBrand={38,400,"Russo One"},
+        ChatTitle={19,400,"Russo One"},ChatBody={17,400,"PT Sans"},ChatName={17,700,"PT Sans"},
+        ChatMeta={13,500,"PT Sans"},ChatTab={16,700,"PT Sans"}}
 }
