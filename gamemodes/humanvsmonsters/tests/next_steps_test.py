@@ -230,16 +230,20 @@ load("chat/sv_chat.lua")
 load("players/sv_admin_state.lua")
 lua.execute(r'''
 local c=HVM.Chat
+local acceptedInput={}
+HVM.AdminActivity={RecordInput=function(...) assert(select('#',...)==1);acceptedInput[#acceptedInput+1]=... end}
 local function sentTo(p,entry)
  for _,recipient in ipairs(entry.recipients) do if recipient==p then return true end end
  return false
 end
 assert(c.Route(builder,'локальное','local'))
+assert(#acceptedInput==1 and acceptedInput[1]==builder)
 local entry=sent[#sent]
 assert(entry.name==c.MessageNet and entry.values[4]=='local')
 assert(entry.values[1]:match(':u1$'))
 assert(sentTo(builder,entry) and sentTo(monster,entry) and sentTo(victim,entry) and not sentTo(far,entry))
 assert(not c.Route(builder,'too fast','local'))
+assert(#acceptedInput==1) -- rejected/spam doesn't record input as accepted chat
 far.pos.x=800;advance(1);assert(c.Route(builder,'boundary','local'));assert(sentTo(far,sent[#sent]))
 far.pos.x=800.1;advance(1);assert(c.Route(builder,'outside','local'));assert(not sentTo(far,sent[#sent]))
 far.pos.x=1600
@@ -248,8 +252,10 @@ entry=sent[#sent];assert(entry.values[4]=='global' and entry.values[5]=='<b>те
 advance(1);assert(not c.Route(builder,'/announce hello','local'))
 builder.admin=true;advance(1);assert(c.Route(builder,'/announce attention','global'))
 entry=sent[#sent];assert(entry.values[4]=='announce' and sentTo(far,entry))
+local beforeInput=#acceptedInput
 assert(not c.Route(builder,'/announce spam','local'))
 advance(1);builder.mutedUntil=now+2;assert(not c.Route(builder,'/g blocked','local'))
+assert(#acceptedInput==beforeInput)
 hook.Run('SAM.RanCommand',builder,'mute',nil,nil,{{builder}})
 assert(builder:GetNW2Bool('HVM.TextMuted',false))
 advance(3);timers['HVM.Admin.MuteExpiration']();assert(not builder:GetNW2Bool('HVM.TextMuted',true))

@@ -9,6 +9,7 @@ local function read(path, shared)
 end
 for key,path in pairs({General="general.lua",Teams="gameplay/teams.lua",
     MonsterSlots="gameplay/monster_slots.lua",Progression="gameplay/progression.lua",Rounds="gameplay/rounds.lua",
+    Administration="gameplay/administration.lua",
     QMenu="gameplay/qmenu.lua",Building="gameplay/building.lua",Chat="gameplay/chat.lua",
     FallDamage="gameplay/fall_damage.lua",Fear="gameplay/fear.lua",
     Movement="gameplay/movement.lua"}) do

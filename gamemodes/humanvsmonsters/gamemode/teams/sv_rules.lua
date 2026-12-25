@@ -11,11 +11,22 @@ function HVM.Teams.GetMonsterCount(excludePlayer)
     return count
 end
 
+-- Administrative duty neither consumes nor opens gameplay slots. Players
+-- still choosing a regular side count, as before; an exiting staff member
+-- is counted prospectively when revalidating their desired monster slot.
+function HVM.Teams.GetGameplayPopulation()
+    local count=0
+    for _,ply in ipairs(player.GetAll()) do
+        if IsValid(ply) and not HVM.Teams.IsAdministrativeTeam(ply:Team()) then count=count+1 end
+    end
+    return count
+end
+
 function HVM.Teams.GetMonsterSlotLimit(playerCount)
     local settings = HVM.Config.MonsterSlots or {}
     local initial = math.max(1, tonumber(settings.Initial) or 1)
     local playersPerMonster = math.max(1, tonumber(settings.PlayersPerMonster) or 3)
-    local connected = math.max(0, tonumber(playerCount) or #player.GetAll())
+    local connected = math.max(0, tonumber(playerCount) or HVM.Teams.GetGameplayPopulation())
 
     -- The first slot stays available through (1 + PlayersPerMonster) players.
     -- With PlayersPerMonster = 3:
@@ -31,7 +42,9 @@ function HVM.Teams.GetMonsterSlotLimit(playerCount)
 end
 
 function HVM.Teams.GetPickerState(forPlayer)
-    local limit = HVM.Teams.GetMonsterSlotLimit(#player.GetAll())
+    local population=HVM.Teams.GetGameplayPopulation()
+    if IsValid(forPlayer) and HVM.Teams.IsAdministrativeTeam(forPlayer:Team()) then population=population+1 end
+    local limit = HVM.Teams.GetMonsterSlotLimit(population)
     local occupied = HVM.Teams.GetMonsterCount()
     local available = math.max(0, limit - occupied)
 
@@ -48,7 +61,7 @@ function HVM.Teams.ChooseBotTeam()
     local policy = string.lower(tostring(HVM.Config.Teams.BotDefaultTeam or "auto"))
     if policy == "humans" then return TEAM_HUMANS end
 
-    local limit = HVM.Teams.GetMonsterSlotLimit(#player.GetAll())
+    local limit = HVM.Teams.GetMonsterSlotLimit()
     local monsters = HVM.Teams.GetMonsterCount()
 
     -- Team capacity is unlocked by the total connected population, not by
@@ -63,7 +76,7 @@ end
 
 function HVM.Teams.CanJoin(ply, teamID)
     local config = HVM.Teams.GetConfig(teamID)
-    if not config or config.Joinable == false then
+    if not config or config.Joinable == false or config.IsAdministrative==true then
         return false, "Неизвестная команда."
     end
 

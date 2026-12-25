@@ -35,14 +35,23 @@ hook.Add("HUDDrawTargetID",HOOK_ID..".HideDefaultTargetID",function() return fal
 -- Remove the old player-only path during AutoRefresh; hidden NPC owners aren't drawn.
 hook.Remove("PostPlayerDraw",HOOK_ID..".DrawFriendlyNames")
 
-local function draw_target(viewer, viewerEntity, target, maxDistance, testMode)
-    if not IsValid(target) or target==viewer or not target:Alive() or target:Team()~=viewer:Team() then return end
+local function draw_target(viewer, viewerEntity, target, maxDistance, testMode, viewerDuty)
+    if not IsValid(target) or target==viewer or not target:Alive() then return end
+    local side=HVM.Teams.GetConfig(target:Team())
+    if not side then return end
+    local targetDuty=side.IsAdministrative==true
+    -- Only authorized staff currently in the administrative team see both
+    -- gameplay sides. Rank alone never changes a participant's visibility;
+    -- the unchanged distance, target cloak and LOS checks still apply.
+    if target:Team()~=viewer:Team() and not targetDuty and not viewerDuty then return end
     -- SAM cloak applies to the actual Player. A possessed NPC can still be
     -- a separate visible entity, so reject its cloaked owner before resolving
     -- the body. Never reveal a crown, profession, typing or voice icon.
     if type(target.sam_get_nwvar)=="function" and target:sam_get_nwvar("cloaked",false)==true then return end
-    local entity=ui.PlayerEntity(target)
-    local className,npcRole=HVM.Classes.GetNameplateRole(target)
+    local entity=targetDuty and target or ui.PlayerEntity(target)
+    local className,npcRole
+    if targetDuty then className=side.Name or "Администрация"
+    else className,npcRole=HVM.Classes.GetNameplateRole(target) end
     if not IsValid(entity) or entity:IsDormant() or entity:GetNoDraw() then return end
     if npcRole and entity==target then return end
     local distance=viewerEntity:GetPos():DistToSqr(entity:GetPos())
@@ -61,7 +70,8 @@ local function draw_target(viewer, viewerEntity, target, maxDistance, testMode)
     local typing=config.ShowTyping~=false and (target:IsTyping() or (target.GetNW2Bool and target:GetNW2Bool("HVM.ChatTyping",false)))
     local speaking=config.ShowVoice~=false and target:IsSpeaking()
     if testMode~=nil then typing,speaking=testMode==0,testMode==0 end
-    local admin=config.ShowAdminCrown~=false and target:IsAdmin()
+    local admin=config.ShowAdminCrown~=false and (target:IsAdmin()
+        or (targetDuty and HVM.AdminDuty and HVM.AdminDuty.HasPermission(target,HVM.AdminDuty.ModePermission)))
     if config.ShowClass==false then className="" end
     cam.Start3D2D(position,Angle(0,angles.y-90,90),config.Scale)
         ui.DrawNameplate(name,className,ui.Accent(target:Team()),config,opacity,typing,speaking,admin)
@@ -77,5 +87,7 @@ hook.Add("PostDrawTranslucentRenderables",HOOK_ID..".DrawFriendlyNames",function
     if not IsValid(entity) then return end
     local maxDistance=math.max(1,config.MaxDistance)
     if communicationTest~=nil and not viewer:IsSuperAdmin() then communicationTest=nil end
-    for _, target in player.Iterator() do draw_target(viewer,entity,target,maxDistance,communicationTest) end
+    local duty=HVM.AdminDuty
+    local viewerDuty=duty and duty.IsAdministrative(viewer) and duty.CanEnter(viewer)
+    for _, target in player.Iterator() do draw_target(viewer,entity,target,maxDistance,communicationTest,viewerDuty) end
 end)

@@ -86,7 +86,8 @@ hook.Add("PlayerDeath", "HVM.Stats.Death", function(victim, _, attacker)
     -- Total PvP kills, including bot victims. DrG's synthetic PlayerDeath
     -- can identify the controlled NPC rather than its player.
     if HVM.KillCredit then attacker = HVM.KillCredit.Resolve(attacker) end
-    if IsValid(attacker) and attacker:IsPlayer() and attacker ~= victim then stats.Add(attacker, "kills") end
+    if IsValid(attacker) and attacker:IsPlayer() and attacker ~= victim
+        and HVM.Teams.IsPlayableTeam(attacker:Team()) then stats.Add(attacker, "kills") end
 end)
 HVM.Events.Add("PlayerJoinedTeam", "HVM.Stats.Side", function(ply, teamID, previousTeam)
     if previousTeam == teamID then return end

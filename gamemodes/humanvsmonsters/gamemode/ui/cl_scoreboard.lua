@@ -278,7 +278,13 @@ local function roster_snapshot()
             return an<bn
         end)
     end
-    return teams,grouped,signatures,#players,admins
+    -- A rank count is not a duty roster. Hide an empty administrative
+    -- section so the approved two-team layout remains unchanged.
+    local visible={}
+    for _,side in ipairs(teams) do
+        if side.IsAdministrative~=true or #grouped[side.ID]>0 then visible[#visible+1]=side end
+    end
+    return visible,grouped,signatures,#players,admins
 end
 local function header_height()
     return math.max(32,tonumber(HVM.Config.UI.Scoreboard.TeamHeaderHeight) or 40)
@@ -493,7 +499,11 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     local class=HVM.Classes.GetPortrait(targetPlayer)
     local roleIcon=vgui.Create("DPanel",row)
     roleIcon:SetPos(nameLeft,30);roleIcon:SetSize(18,18);roleIcon:SetMouseInputEnabled(false)
-    roleIcon.Paint=function(_,w,h) draw_icon(monster and "monster" or "role",0,0,math.min(w,h),row.TextColor) end
+    roleIcon.Paint=function(_,w,h)
+        local size=math.min(w,h)
+        if teamConfig.IsAdministrative and ui.DrawAdminCrown then ui.DrawAdminCrown(0,0,size,row.TextColor)
+        else draw_icon(monster and "monster" or "role",0,0,size,row.TextColor) end
+    end
     row.RoleIcon=roleIcon
     local role = vgui.Create("DLabel",row)
     role:SetPos(nameLeft+23,30)
@@ -590,7 +600,8 @@ local function create_team_section(parent, key, teamConfig, players)
         draw.RoundedBox(8, 0, 0, 3, h, color)
         local tint=teamConfig.TextColor or color
         ui.AngularPanel(8,(h-32)/2,32,32,opacity(color,65))
-        draw_icon(teamConfig.ID==HVM.Constants.Team.MONSTERS and "monster" or "human",11.5,(h-25)/2,25,tint)
+        if teamConfig.IsAdministrative and ui.DrawAdminCrown then ui.DrawAdminCrown(11.5,(h-25)/2,25,tint)
+        else draw_icon(teamConfig.ID==HVM.Constants.Team.MONSTERS and "monster" or "human",11.5,(h-25)/2,25,tint) end
         draw.SimpleText(ui.FitText(teamConfig.Name:upper(),"HVM.Scoreboard.TeamTitle",math.max(10,w-128)),
             "HVM.Scoreboard.TeamTitle",44,h*.5,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         draw.RoundedBox(6,w-82,(h-24)/2,47,24,opacity(color,50))
@@ -644,15 +655,17 @@ local function update_profile_values()
     if IsValid(profile.PingValue) then
         profile.PingValue:SetText(tostring(ply:Ping()) .. " ms")
     end
+    local side=HVM.Teams.GetConfig(ply:Team())
+    local duty=side and side.IsAdministrative
     if IsValid(profile.KillsValue) then
-        profile.KillsValue:SetText(tostring(ply:Frags()))
+        profile.KillsValue:SetText(duty and "—" or tostring(ply:Frags()))
     end
     if IsValid(profile.DeathsValue) then
-        profile.DeathsValue:SetText(tostring(ply:Deaths()))
+        profile.DeathsValue:SetText(duty and "—" or tostring(ply:Deaths()))
     end
     if IsValid(profile.ScoreValue) then
         local score = ply.GetScore and ply:GetScore() or ply:Frags()
-        profile.ScoreValue:SetText(tostring(score))
+        profile.ScoreValue:SetText(duty and "—" or tostring(score))
     end
 end
 
@@ -760,7 +773,8 @@ function scoreboard.BuildProfile(ply)
     teamLabel.Paint = function(_, w, h)
         local tc = teamConfig and teamConfig.Color or C.MutedText
         draw.RoundedBox(6,0,0,w,h,opacity(tc,32))
-        draw_icon(ply:Team()==HVM.Constants.Team.MONSTERS and "monster" or "role",7,(h-20)/2,20,tc)
+        if teamConfig and teamConfig.IsAdministrative and ui.DrawAdminCrown then ui.DrawAdminCrown(7,(h-20)/2,20,tc)
+        else draw_icon(ply:Team()==HVM.Constants.Team.MONSTERS and "monster" or "role",7,(h-20)/2,20,tc) end
         local caption = class and class.Name or (teamConfig and teamConfig.Name or "Неизвестно")
         draw.SimpleText(ui.FitText(caption,"HVM.UI.ScoreboardRole",math.max(10,w-38)),
             "HVM.UI.ScoreboardRole",31,h*.5,
@@ -819,7 +833,7 @@ function scoreboard.BuildProfile(ply)
     statsTitle:SetSize(profile:GetWide() - 32, 20)
     statsTitle:SetFont("HVM.Scoreboard.Section")
     statsTitle:SetTextColor(C.MutedText)
-    statsTitle:SetText("СТАТИСТИКА")
+    statsTitle:SetText(teamConfig and teamConfig.IsAdministrative and "ВНЕ ИГРОВОГО ЗАЧЁТА" or "СТАТИСТИКА")
     statsTitle:SetMouseInputEnabled(false)
     y = y + 25
 
@@ -902,14 +916,18 @@ function scoreboard.BuildProfile(ply)
 end
 
 local function layout_sections()
-    -- Preserve the two-side layout. Additional registered teams get their own
-    -- independently scrollable section, with the local side placed first.
+    -- Preserve the two-side layout. Administrative teams always come
+    -- after gameplay teams (even for staff viewers); keep local gameplay
+    -- side preference and independently scrollable sections.
     local sections = scoreboard.Sections or {}
     if #sections ~= 2 or not IsValid(scoreboard.HumansSection) or not IsValid(scoreboard.MonstersSection) then
         if not IsValid(scoreboard.Roster) or #sections == 0 then return end
         local w, h = scoreboard.Roster:GetSize()
+        local localID = IsValid(LocalPlayer()) and LocalPlayer():Team() or -1
+        if HVM.Teams.IsAdministrativeTeam(localID) then localID=-1 end
         table.sort(sections, function(a, b)
-            local localID = IsValid(LocalPlayer()) and LocalPlayer():Team() or -1
+            local aAdmin,bAdmin=a.TeamConfig.IsAdministrative==true,b.TeamConfig.IsAdministrative==true
+            if aAdmin~=bAdmin then return not aAdmin end
             if (a.TeamConfig.ID == localID) ~= (b.TeamConfig.ID == localID) then
                 return a.TeamConfig.ID == localID
             end
@@ -917,14 +935,39 @@ local function layout_sections()
         end)
         local header = header_height()
         local content = math.max(0, h - #sections * header - (#sections - 1) * 8)
-        local expanded = 0
-        for _, section in ipairs(sections) do
-            if section.Expanded and section.PlayerCount > 0 then expanded = expanded + 1 end
+        -- Allocate only useful row height: one staff member should not take
+        -- a third of a busy game roster. Retain preference for local team.
+        local rowH=(tonumber(HVM.Config.UI.Scoreboard.RowHeight) or 56)+4
+        local demand,allocated={},{}
+        local remaining=content
+        local share=math.Clamp(tonumber(HVM.Config.UI.Scoreboard.ActiveTeamSpaceShare) or .7,.55,.85)
+        for _,section in ipairs(sections) do
+            demand[section]=section.Expanded and section.PlayerCount*rowH+4 or 0
+            if section.PlayerCount==0 then demand[section]=0 end
+            allocated[section]=0
+        end
+        for _=1,#sections do
+            local weightSum=0
+            local weights={}
+            for _,section in ipairs(sections) do
+                if allocated[section]<demand[section] then
+                    weights[section]=section.TeamConfig.ID==localID and share or (1-share)/math.max(1,#sections-1)
+                    weightSum=weightSum+weights[section]
+                end
+            end
+            if weightSum<=0 or remaining<=0.01 then break end
+            local given=0
+            for _,section in ipairs(sections) do
+                if weights[section] then
+                    local part=math.min(demand[section]-allocated[section],remaining*weights[section]/weightSum)
+                    allocated[section]=allocated[section]+part;given=given+part
+                end
+            end
+            remaining=math.max(0,remaining-given)
         end
         local y = 0
         for _, section in ipairs(sections) do
-            local height = header
-            if section.Expanded and section.PlayerCount > 0 then height = height + content / math.max(1, expanded) end
+            local height = header+allocated[section]
             section:SetPos(0, y)
             section:SetSize(w, height)
             section.Scroll:SetPos(0, header)

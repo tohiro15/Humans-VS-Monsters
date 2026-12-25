@@ -9,6 +9,9 @@ return {
     -- HVM: Массив точек появления по ключам сторон. Pos — Vector в единицах Source, Ang — Angle в градусах. Пусто = обычные точки карты.
     Spawns = {
         -- humans = {{Pos=Vector(0,0,64),Ang=Angle(0,0,0)}},
-        -- monsters = {{Pos=Vector(256,0,64),Ang=Angle(0,180,0)}}
+        -- monsters = {{Pos=Vector(256,0,64),Ang=Angle(0,180,0)}},
+        -- HVM: administration — только реальные проверенные координаты базы.
+        -- Без точек !adminbase сообщает, что база ещё не настроена.
+        -- administration = {{Pos=Vector(0,0,64),Ang=Angle(0,0,0)}}
     }
 }

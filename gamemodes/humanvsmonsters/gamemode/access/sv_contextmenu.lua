@@ -5,7 +5,9 @@ local access=HVM.Access
 HVM.ContextProperties=HVM.ContextProperties or {}
 local state=HVM.ContextProperties
 local function receive(length,ply)
-    if not IsValid(ply) then return end
+    local duty=HVM.AdminDuty
+    if not IsValid(ply) or (duty and (duty.IsSuspended(ply)
+        or duty.IsAdministrative(ply) and (duty.IsRestricted(ply) or not duty.IsAuthorizedDuty(ply)))) then return end
     if access.HasContextMenu(ply) and state.Original then
         return state.Original(length,ply) -- original stream, native permissions
     end

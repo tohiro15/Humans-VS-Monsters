@@ -25,8 +25,15 @@ end
 
 hook.Add("EntityTakeDamage", "HVM.Combat.MonsterFriendlyFire", function(victim, damage)
     local target = combatant(victim)
-    if not target then return end
     local attacker = monsters.ResolveDamageOwner(damage:GetAttacker()) or monsters.ResolveDamageOwner(damage:GetInflictor())
+    local duty=HVM.AdminDuty
+    -- Duty cannot damage gameplay players, NPCs or props; protect staff
+    -- even if another addon removes godmode, including projectile owners.
+    if duty and (duty.IsNonCombatant(attacker) or duty.IsNonCombatant(target)) then
+        damage:SetDamage(0);damage:SetDamageForce(Vector(0,0,0))
+        return true
+    end
+    if not target then return end
     -- A selected NPC proxy is not a playable combatant before possession.
     -- Do not grant the unfinished proxy or its attacker a stock kill/frag;
     -- incoming damage to the real body is not made immune.
@@ -47,6 +54,8 @@ function monsters.ProtectTargetActions(body)
         if isfunction(original) then
             body[name] = function(self, target, ...)
                 if target and target.HVM_PendingSelection then return end
+                local duty=HVM.AdminDuty
+                if duty and (duty.IsNonCombatant(combatant(self)) or duty.IsNonCombatant(combatant(target))) then return end
                 if monsters.IsFriendlyFire(self, target) then return end
                 -- Grab/Jumpscare may remove props directly without DamageInfo.
                 -- Frozen constructions must instead be damaged by real hits.

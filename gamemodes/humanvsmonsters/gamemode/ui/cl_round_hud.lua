@@ -68,9 +68,20 @@ end
 local function ready()
     local player = LocalPlayer()
     return IsValid(player) and player:Alive()
+        and not (HVM.AdminDuty and HVM.AdminDuty.IsSuspended and HVM.AdminDuty.IsSuspended(player))
         and not (HVM.TeamPicker and HVM.TeamPicker.IsOpen)
         and not (HVM.Scoreboard and IsValid(HVM.Scoreboard.Frame))
         and (not gui.IsGameUIVisible or not gui.IsGameUIVisible())
+end
+
+HVM.RoundHUD=HVM.RoundHUD or {}
+-- Other HUD widgets can reserve the exact occupied upper strip only while
+-- this HUD draws. Read-only and identical to paint()'s visibility rule.
+function HVM.RoundHUD.GetBottomY()
+    local state=snapshot()
+    if not istable(state) or not ready() then return end
+    refresh_layout()
+    return height*.032 + 66*scale
 end
 
 local function text(value, kind, x, y, color)
@@ -97,6 +108,8 @@ local function paint()
 
     text(string.format("%02d", nonnegative(state.HumanScore)), "Number", left, numberY, HUMAN)
     text("ЛЮДИ", "Label", left, labelY, HUMAN)
+    local roundNumber=nonnegative(state.Round)
+    if roundNumber>0 then text("РАУНД "..roundNumber,"Label",cx,y, MUTED) end
     text(timer, "Number", cx, numberY, timeTint)
     text(phase, "Phase", cx, labelY, MUTED)
     text(string.format("%02d", nonnegative(state.MonsterScore)), "Number", right, numberY, MONSTER)

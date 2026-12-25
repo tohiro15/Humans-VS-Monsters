@@ -41,7 +41,7 @@ gui={EnableScreenClicker=noop}
 draw={}
 hook={Add=noop,Remove=noop}
 concommand={Add=noop}
-function Material() return {IsError=function() return true end} end
+function Material(path) return {path=path,IsError=function() return path~='vgui/gradient-d' end} end
 net={receivers={},Receive=function(n,f) net.receivers[n]=f end,
  ReadBool=function() return canCloseRead~=false end,ReadVector=function() return Vector(0,0,0) end,
  ReadFloat=function() return 75 end}
@@ -137,6 +137,29 @@ for path in (ROOT / "ui/cl_theme.lua", ROOT / "ui/cl_components.lua", ROOT / "ui
     lua.execute(text)
 lua.execute(r'''
 net.receivers.open()
+-- The side picker must not reproduce decorative vertical grids or stepped
+-- horizontal shading. Assert its actual Paint callbacks emit one base tint
+-- and one native continuous gradient quad (stencil itself tested below).
+do
+ local oldBrand,oldSteps,oldRounded=HVM.UI.DrawBrand,HVM.UI.DrawPickerSteps,HVM.UI.RoundedImage
+ local rects,quads={},{}
+ surface.SetDrawColor=noop
+ surface.DrawRect=function(...) rects[#rects+1]={...} end
+ surface.SetMaterial=function(m) currentMaterial=m end
+ surface.DrawTexturedRect=function(...) quads[#quads+1]={material=currentMaterial,coords={...}} end
+ draw.SimpleText=noop;draw.RoundedBox=noop
+ HVM.UI.DrawBrand=noop;HVM.UI.DrawPickerSteps=noop
+ HVM.UI.RoundedImage=function(_,_,_,_,_,fn)fn()end
+ HVM.TeamPicker.Frame:Paint(2048,864)
+ assert(#rects==1 and rects[1][3]==2048 and rects[1][4]==864 and #quads==0)
+ rects={}
+ local side=find('HVMSideID',1)
+ side:Paint(600,680)
+ assert(#rects==1 and rects[1][3]==598 and rects[1][4]==678)
+ assert(#quads==1 and quads[1].material.path=='vgui/gradient-d')
+ assert(quads[1].coords[2]>300 and quads[1].coords[2]+quads[1].coords[4]==679)
+ HVM.UI.DrawBrand,HVM.UI.DrawPickerSteps,HVM.UI.RoundedImage=oldBrand,oldSteps,oldRounded
+end
 find('HVMSideID',1):DoClick()
 local first,second,third=find('HVMClassID','class1'),find('HVMClassID','class2'),find('HVMClassID','class3')
 local left,right=find('HVMDirection',-1),find('HVMDirection',1)

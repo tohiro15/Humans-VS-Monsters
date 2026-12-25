@@ -14,6 +14,8 @@ return {
         ID = 1,
         -- HVM: Разрешить выбор данной стороны.
         Joinable = true,
+        -- HVM: false — игровая сторона; true исключает из меню выбора/баланса/раунда.
+        IsAdministrative = false,
         -- HVM: Технический ключ стороны и имя папки classes/<Key>/.
         Key = "humans",
         -- HVM: Резервная игроковая модель, относительный путь models/.
@@ -37,6 +39,8 @@ return {
         ID = 2,
         -- HVM: Разрешить выбор данной стороны.
         Joinable = true,
+        -- HVM: false — игровая сторона; true исключает из меню выбора/баланса/раунда.
+        IsAdministrative = false,
         -- HVM: Технический ключ стороны и имя папки classes/<Key>/.
         Key = "monsters",
         -- HVM: Резервная игроковая модель, относительный путь models/.
@@ -49,5 +53,19 @@ return {
         TextColor = Color(255, 175, 155, 255),
         -- HVM: Сторона без лимита мест; для монстров должен действовать расчёт слотов.
         Unlimited = false,
+    },
+    -- HVM: Служебная команда, доступная только через SAM admin/unadmin.
+    Administration = {
+        ID = 3,
+        Key = "administration",
+        Name = "Администрация",
+        Color = Color(222, 169, 79, 255),
+        TextColor = Color(255, 222, 151, 255),
+        IsAdministrative = true,
+        Joinable = false,
+        Unlimited = true,
+        -- HVM: Штатная модель GMod из lua/includes/modules/player_manager.lua.
+        Model = "models/player/skeleton.mdl",
+        Objective = "Дежурство. Не вмешивайтесь в обычную игру.",
     },
 }

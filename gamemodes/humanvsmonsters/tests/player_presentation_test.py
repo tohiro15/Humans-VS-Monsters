@@ -117,7 +117,9 @@ local teams={{ID=1,Key='humans',Name='Люди',Color=Color(70,145,235)},
  {ID=2,Key='monsters',Name='Монстры',Color=Color(225,85,65)}}
 HVM={Config={UI={Sounds={},Fonts={}},Teams={Humans=teams[1],Monsters=teams[2]},General={Name='HVM'}},
  Constants={Team={HUMANS=1,MONSTERS=2}},Teams={List=function() return teams end,
- GetConfig=function(id) return teams[id] end,IsPlayableTeam=function(id) return teams[id]~=nil end},
+ GetConfig=function(id) return teams[id] end,
+ IsAdministrativeTeam=function(id) return teams[id]~=nil and teams[id].IsAdministrative==true end,
+ IsPlayableTeam=function(id) return teams[id]~=nil and not teams[id].IsAdministrative end},
  Classes={ForPlayer=function(p) return p.class end,PreviewModel=function(c) return c.Model end},
  Monsters={},TeamPicker={IsOpen=false}}
 ''')
@@ -556,5 +558,75 @@ for _,width in ipairs({300,HVM.Scoreboard.Roster:GetWide()-15,780}) do
  assert(row.RoleLabel.y>=row.RankBadge.y+row.RankBadge.h)
  row.RankBadge:Paint(row.RankBadge.w,row.RankBadge.h)
 end
+-- The additional administrative section is independent of play teams and
+-- one staff row does not reserve a third of the roster. A stale body link
+-- cannot replace the skeleton or reveal a monster's gameplay identity.
+local teamList=HVM.Teams.List()
+teamList[3]={ID=3,Key='administration',Name='Администрация',Color=Color(222,169,79),
+ TextColor=Color(255,222,151),Model='models/player/skeleton.mdl',IsAdministrative=true,Joinable=false}
+local staff=entity(70,'Staff',3,'models/player/skeleton.mdl',100)
+staff.player=true;staff.admin=true;staff.rank='admin'
+staff.body=entity(71,'StaleNPC',2,'stale_npc.mdl',200,300)
+players[#players+1]=staff
+assert(HVM.UI.PlayerModel(staff)=='models/player/skeleton.mdl')
+callbacks['HVM.Scoreboard.Refresh']()
+assert(#HVM.Scoreboard.Sections==3 and HVM.Scoreboard.TotalPlayers==5 and HVM.Scoreboard.TotalAdmins==1)
+local administration
+for _,section in ipairs(HVM.Scoreboard.Sections) do
+ if section.TeamConfig.IsAdministrative then administration=section end
+end
+assert(administration and administration.PlayerCount==1 and rowFor(staff).ModelIcon.model=='models/player/skeleton.mdl')
+HVM.Scoreboard.Frame:Think()
+assert(administration:GetTall()<=HVM.Config.UI.Scoreboard.TeamHeaderHeight+HVM.Config.UI.Scoreboard.RowHeight+8.1)
+local oldViewerSide=viewer.side;viewer.side=3;HVM.Scoreboard.Frame:Think()
+assert(HVM.Scoreboard.Sections[3]==administration)
+assert(administration.y>HVM.Scoreboard.HumansSection.y and administration.y>HVM.Scoreboard.MonstersSection.y)
+viewer.side=oldViewerSide;HVM.Scoreboard.Frame:Think()
+HVM.Scoreboard.SelectedPlayer=staff;HVM.Scoreboard.BuildProfile(staff)
+assert(HVM.Scoreboard.Profile.KillsValue.text=='—' and HVM.Scoreboard.Profile.DeathsValue.text=='—')
+-- Administrative labels are neutral-visible to either gameplay side, but
+-- cloaked staff remain fully hidden and ordinary enemy labels stay hidden.
+local oldCrown=HVM.UI.DrawAdminCrown;local dutyCrowns=0
+HVM.UI.DrawAdminCrown=function(...) dutyCrowns=dutyCrowns+1;return oldCrown(...) end
+local render=hook.events.PostDrawTranslucentRenderables['HVM.PlayerNames.DrawFriendlyNames']
+target.sam_get_nwvar=nil -- restore the general fixture after its freeze-only mock
+texts={};render(false,false,false)
+assert(#texts==3 and texts[1]=='Staff' and texts[3]=='Администрация' and dutyCrowns==1)
+staff.cloaked=true;texts={};dutyCrowns=0;render(false,false,false);assert(#texts==0 and dutyCrowns==0)
+staff.cloaked=false;viewer.side=1;viewer.body=nil;viewer.pos=Vector(0,0,0);viewer.class=human
+texts={};render(false,false,false)
+local sawStaff,sawMonster=false,false
+for _,text in ipairs(texts) do if text=='Staff' then sawStaff=true elseif text=='Monster' then sawMonster=true end end
+assert(sawStaff and not sawMonster)
+-- Only an actually authorized duty viewer sees both teams, even while
+-- personally cloaked; target cloak, range and LOS remain unchanged.
+local oldDuty=HVM.AdminDuty
+HVM.AdminDuty={IsAdministrative=function(p)return p:Team()==3 end,
+ CanEnter=function(p)return p.authorized==true and not p.frozen end,
+ HasPermission=function(p)return p.authorized==true end}
+viewer.superadmin=true;texts={};render(false,false,false)
+for _,text in ipairs(texts) do assert(text~='Monster') end
+viewer.side=3;viewer.class=nil;viewer.authorized=true;viewer.cloaked=true
+-- Restore the linked-body fixture after the previous pending/proxy tests.
+target.body=entity(99,'actual body',2,'fallback_npc.mdl',50,300)
+friend.admin=true;target.admin=true;dutyCrowns=0
+texts={};render(false,false,false)
+local names={};for _,text in ipairs(texts) do names[text]=true end
+assert(names.Medic and names.Monster and names.Staff and not names.Far and dutyCrowns>=2)
+target.cloaked=true;texts={};render(false,false,false)
+for _,text in ipairs(texts) do assert(text~='Monster') end
+target.cloaked=false;occluded=true;texts={};render(false,false,false);assert(#texts==0)
+occluded=false;viewer.authorized=false;texts={};render(false,false,false)
+for _,text in ipairs(texts) do assert(text~='Monster' and text~='Medic') end
+viewer.side=1;viewer.class=human;viewer.cloaked=false;viewer.superadmin=false
+friend.admin=false;target.admin=false;HVM.AdminDuty=oldDuty
+-- A staff rank playing Humans is still counted globally, but doesn't
+-- reserve an empty Administration section. The ordinary two-side TAB returns.
+staff.side=1;staff.body=nil;callbacks['HVM.Scoreboard.Refresh']()
+assert(#HVM.Scoreboard.Sections==2 and HVM.Scoreboard.TotalAdmins==1)
+for _,section in ipairs(HVM.Scoreboard.Sections) do assert(not section.TeamConfig.IsAdministrative) end
+staff.side=3;callbacks['HVM.Scoreboard.Refresh']()
+assert(#HVM.Scoreboard.Sections==3 and HVM.Scoreboard.TotalAdmins==1)
+HVM.UI.DrawAdminCrown=oldCrown
 ''')
-print("PASS: TAB portraits, total including unassigned, vector icons, quiet sounds, fonts, small resolution, native SAM actions and permission revocation")
+print("PASS: TAB portraits, independent administrative section, neutral duty crown/cloak, total including unassigned, vector icons, local mute, fonts, small resolution, native SAM actions and permission revocation")

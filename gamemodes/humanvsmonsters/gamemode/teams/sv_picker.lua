@@ -17,7 +17,8 @@ function HVM.Teams.BroadcastPickerState()
 end
 
 function HVM.Teams.OpenPicker(ply)
-    if not IsValid(ply) or not ply:IsPlayer() or ply.HVM_PendingSelection then return false end
+    if not IsValid(ply) or not ply:IsPlayer() or ply.HVM_PendingSelection
+        or HVM.Teams.IsAdministrativeTeam(ply:Team()) or ply.HVM_DutyRestrictedReturn then return false end
 
     ply.HVM_TeamPickerOpen = true
     ply.HVM_ChoosingTeam = not ply.HVM_HasChosenTeam
@@ -66,12 +67,13 @@ local function reject_selection(ply, reason)
     net.Send(ply)
 end
 
-local function finish_selection(ply, teamID, previousTeam)
+local function finish_selection(ply, teamID, previousTeam, returning)
     ply.HVM_PendingSelection = nil
     ply.HVM_HasChosenTeam = true
     ply.HVM_ChoosingTeam = false
     ply.HVM_TeamPickerOpen = false
-    net.Start(messages.CHOSEN)
+    -- Duty return isn't a new class selection/first-visit onboarding.
+    net.Start(returning and messages.CLOSED or messages.CHOSEN)
     net.Send(ply)
     HVM.Events.Emit("PlayerJoinedTeam", ply, teamID, previousTeam)
     HVM.Teams.BroadcastPickerState()
@@ -85,13 +87,14 @@ end
 function HVM.Teams.CompletePendingSelection(ply, pending)
     if not pending or ply.HVM_PendingSelection ~= pending or ply:Team() ~= pending.teamID
         or ply.HVM_ClassID ~= pending.classID then return false end
-    finish_selection(ply, pending.teamID, pending.previousTeam)
+    finish_selection(ply, pending.teamID, pending.dutyReturn and pending.teamID or pending.previousTeam,pending.dutyReturn)
     return true
 end
 
 function HVM.Teams.FailPendingSelection(ply, pending, reason)
     if not pending or ply.HVM_PendingSelection ~= pending then return false end
     ply.HVM_PendingSelection = nil
+    ply.HVM_DutyReturnSnapshot=nil
     local previous = HVM.Classes.Get(pending.previousClass)
     local restore = pending.previousTeam and previous and previous.Team == pending.previousTeam
         and HVM.Classes.IsAvailable(previous)
@@ -111,7 +114,8 @@ end
 
 function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
     if not IsValid(ply) or not ply:IsPlayer() then return end
-    if ply.HVM_TeamPickerOpen ~= true or ply.HVM_PendingSelection then return end
+    if ply.HVM_TeamPickerOpen ~= true or ply.HVM_PendingSelection
+        or HVM.Teams.IsAdministrativeTeam(ply:Team()) or ply.HVM_DutyRestrictedReturn then return end
 
     local now = CurTime()
     if (ply.HVM_NextChoice or 0) > now then return end
@@ -167,6 +171,55 @@ function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
         return
     end
     finish_selection(ply, teamID, previousTeam)
+end
+
+-- Only the server-side SAM duty transaction calls these helpers. A stale
+-- client picker cannot choose an administrative team or leave duty.
+function HVM.Teams.CloseForDuty(ply)
+    ply.HVM_TeamPickerOpen=false
+    ply.HVM_ChoosingTeam=false
+    net.Start(messages.CLOSED)
+    net.Send(ply)
+end
+
+function HVM.Teams.RestoreDutySelection(ply,snapshot)
+    local side=snapshot and snapshot.teamID
+    local class=snapshot and HVM.Classes.Get(snapshot.classID)
+    local allowed=class and class.Team==side and HVM.Teams.IsPlayableTeam(side)
+        and HVM.Classes.IsAvailable(class) and HVM.Teams.CanJoin(ply,side)
+    local loadout=allowed and HVM.Classes.ValidateLoadout(class,snapshot.loadout)
+    if not loadout then
+        ply.HVM_DutyReturnSnapshot=nil
+        ply.HVM_HasChosenTeam=false
+        ply.HVM_ChoosingTeam=true
+        ply.HVM_ClassID=nil
+        ply.HVM_AbilityLoadout=nil
+        ply:SetTeam(TEAM_UNASSIGNED)
+        ply:Spawn()
+        HVM.Teams.OpenPicker(ply)
+        HVM.Teams.BroadcastPickerState()
+        return false
+    end
+    ply.HVM_DutyReturnSnapshot=snapshot
+    ply.HVM_ClassID=class.ID
+    ply.HVM_AbilityLoadout=loadout
+    local deferred=(class.Backend or "player")~="player"
+    ply.HVM_HasChosenTeam=not deferred
+    ply.HVM_ChoosingTeam=deferred
+    if deferred then
+        -- Reuse the normal deferred provider transaction, but failed return
+        -- has no former playable body to resurrect: open a fresh picker.
+        ply.HVM_PendingSelection={teamID=side,classID=class.ID,dutyReturn=true}
+    end
+    HVM.Classes.PublishSelection(ply,class)
+    ply:SetTeam(side)
+    ply:Spawn()
+    if deferred then
+        if ply.HVM_PendingSelection then HVM.Teams.BroadcastPickerState() end
+    else
+        finish_selection(ply,side,side,true)
+    end
+    return true
 end
 
 net.Receive(messages.CHOOSE, function(_, ply)

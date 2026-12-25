@@ -1,6 +1,6 @@
 function GM:GetFallDamage(ply,speed)
     local cfg=HVM.Config.FallDamage or {}
-    if cfg.Enabled==false or not IsValid(ply) then return 0 end
+    if cfg.Enabled==false or not IsValid(ply) or (HVM.AdminDuty and HVM.AdminDuty.IsAdministrative(ply)) then return 0 end
     -- The hidden player is only a controller while an NPC is possessed.
     -- Do not duplicate its addon's fall damage on the proxy.
     local session=ply.HVM_BodySession

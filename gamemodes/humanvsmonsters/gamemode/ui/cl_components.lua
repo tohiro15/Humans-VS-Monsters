@@ -368,6 +368,12 @@ function ui.PlayerEntity(ply)
 end
 
 function ui.PlayerModel(ply)
+    local side=IsValid(ply) and HVM.Teams.GetConfig(ply:Team())
+    if side and side.IsAdministrative==true then
+        -- Ignore an old replicated monster body during the duty transition.
+        if isstring(side.Model) and util.IsValidModel(side.Model) then return side.Model end
+        if util.IsValidModel("models/player/skeleton.mdl") then return "models/player/skeleton.mdl" end
+    end
     local source=ui.PlayerEntity(ply)
     if not IsValid(source) then return end
     local class,publishedModel,_,authoritative=HVM.Classes.GetPortrait(ply)

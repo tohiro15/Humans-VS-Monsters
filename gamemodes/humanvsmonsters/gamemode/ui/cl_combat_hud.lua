@@ -21,9 +21,20 @@ end
 -- Persistent HVM indicators follow the same visibility rule as HP/armor.
 -- A stock/addon cl_drawhud toggle or a temporarily unlinked body must not
 -- make only our control hints vanish.
-local function ready(ply)
-    return IsValid(ply) and ply:Alive() and not (HVM.TeamPicker and HVM.TeamPicker.IsOpen)
+local function hud_ready(ply)
+    return IsValid(ply) and ply:Alive()
+        and not (HVM.TeamPicker and HVM.TeamPicker.IsOpen)
         and (not gui.IsGameUIVisible or not gui.IsGameUIVisible())
+end
+local function ready(ply)
+    return hud_ready(ply) and not (HVM.AdminDuty and HVM.AdminDuty.IsAdministrative(ply))
+end
+local function selector_ready(ply)
+    if not hud_ready(ply) then return false end
+    local duty=HVM.AdminDuty
+    if duty and duty.IsSuspended and duty.IsSuspended(ply) then return false end
+    if duty and duty.IsAdministrative(ply) then return duty.CanEnter(ply)==true end
+    return true
 end
 local knownPlayer,knownTeam,knownClass
 local function active_class(ply)
@@ -155,7 +166,9 @@ local switch = {Until=0,Started=0}
 local function weapon_list(ply)
     local list = {}
     for _, weapon in ipairs(ply:GetWeapons()) do
-        if IsValid(weapon) and weapon:GetClass()~="drgbase_possession" then list[#list+1]=weapon end
+        if IsValid(weapon) and weapon:GetClass()~="drgbase_possession"
+            and (not (HVM.AdminDuty and HVM.AdminDuty.IsAdministrative(ply))
+                or HVM.AdminDuty.CanSelectWeapon(ply,weapon)) then list[#list+1]=weapon end
     end
     table.sort(list,function(a,b)
         if a:GetSlot()~=b:GetSlot() then return a:GetSlot()<b:GetSlot() end
@@ -173,10 +186,10 @@ local function manipulating_physgun(ply)
 end
 hook.Add("Think","HVM.CombatHUD.ResetSelection",function()
     local ply=LocalPlayer()
-    if not ready(ply) or IsValid(HVM.Monsters.GetBody(ply)) or manipulating_physgun(ply) then reset() end
+    if not selector_ready(ply) or IsValid(HVM.Monsters.GetBody(ply)) or manipulating_physgun(ply) then reset() end
 end)
 hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,pressed)
-    if not pressed or not ready(ply) or vgui.CursorVisible() or (HVM.Chat and HVM.Chat.IsOpen)
+    if not pressed or not selector_ready(ply) or vgui.CursorVisible() or (HVM.Chat and HVM.Chat.IsOpen)
         or IsValid(HVM.Monsters.GetBody(ply)) then return end
     if input.TranslateAlias then bind=input.TranslateAlias(bind) or bind end
     bind=string.lower(string.Trim(bind))
@@ -229,7 +242,7 @@ end)
 
 hook.Add("HUDPaint","HVM.CombatHUD.WeaponList",function()
     local ply=LocalPlayer()
-    if not ready(ply) or RealTime()>=switch.Until or IsValid(HVM.Monsters.GetBody(ply)) then return end
+    if not selector_ready(ply) or RealTime()>=switch.Until or IsValid(HVM.Monsters.GetBody(ply)) then return end
     if manipulating_physgun(ply) then reset() return end
     local list=weapon_list(ply)
     local groups,bySlot={},{}
@@ -249,10 +262,15 @@ hook.Add("HUDPaint","HVM.CombatHUD.WeaponList",function()
     local w=math.min(192*scale,(ScrW()-48-gap*(count-1))/count)
     local total=count*w+(count-1)*gap
     local alpha=math.Clamp(math.min((RealTime()-switch.Started)/0.12,(switch.Until-RealTime())/0.25),0,1)
-    local y=22*scale-(1-alpha)*8
+    local top=22*scale
+    local roundBottom=HVM.RoundHUD and HVM.RoundHUD.GetBottomY and HVM.RoundHUD.GetBottomY()
+    -- The selector keeps its approved geometry and animation; shift it
+    -- below the actually visible round HUD only, including the first frame.
+    if roundBottom then top=math.max(top,roundBottom+10*scale+8) end
+    local y=top-(1-alpha)*8
     local accent=ui.Accent(ply:Team())
     local rowHeight = 100*scale
-    local rows=math.max(1,math.min(5,math.floor((ScrH()-160)/rowHeight)))
+    local rows=math.max(1,math.min(5,math.floor((ScrH()-160-math.max(0,top-22*scale))/rowHeight)))
     for column=first,first+count-1 do
         local group=groups[column]
         local x=(ScrW()-total)/2+(column-first)*(w+gap)

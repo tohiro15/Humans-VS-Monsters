@@ -58,6 +58,7 @@ def keyvalues_spawnlist(text):
 g.py_keyvalues = keyvalues_spawnlist
 lua.execute("""
 SERVER=true CLIENT=false TEAM_UNASSIGNED=0 TEAM_SPECTATOR=1002
+MOVETYPE_WALK=2 MOVETYPE_NOCLIP=8 COLLISION_GROUP_PLAYER=5 COLLISION_GROUP_IN_VEHICLE=10
 utf8={len=function(s) return py_utf8_len(s) end,sub=function(s,a,b) return py_utf8_sub(s,a,b) end}
 now=0
 function noop() end
@@ -72,6 +73,7 @@ local vec={};vec.__index=vec
 function Vector(x,y,z) return setmetatable({x=x,y=y,z=z},vec) end
 function vec.__add(a,b) return Vector(a.x+b.x,a.y+b.y,a.z+b.z) end
 function vec.__sub(a,b) return Vector(a.x-b.x,a.y-b.y,a.z-b.z) end
+function vec.__unm(a) return Vector(-a.x,-a.y,-a.z) end
 function CurTime() return now end
 globalStrings={}
 function SetGlobalString(k,v) globalStrings[k]=v end
@@ -107,7 +109,8 @@ resource={AddFile=noop}
 scripted_ents={GetStored=function() return nil end}
 commands={};concommand={Add=function(name,fn) commands[name]=fn end}
 function CloseDermaMenus() end
-timer={Create=noop,Remove=noop,Simple=function(_,f) f() end}
+timers={}
+timer={Create=function(id,_,_,f) timers[id]=f end,Remove=function(id) timers[id]=nil end,Simple=function(_,f) f() end}
 game={GetMap=function() return 'test' end,GetAmmoID=function(name)
  return ({Pistol=1,Buckshot=7})[name] or -1
 end}
@@ -146,11 +149,16 @@ lua.execute("""
 sam={permissions={}}
 local permissions={}
 function sam.permissions.add(name,category,rank)
- assert(category=='QMenu' or ((name=='hvm_suicide' or name=='hvm_contextmenu') and category=='Other') or (name=='hvm_chat_announce' and category=='HumanVsMonsters'))
+ assert(category=='QMenu' or ((name=='hvm_suicide' or name=='hvm_contextmenu' or name=='admin_mode'
+    or name=='can_noclip' or name=='hvm_noclip_outside_duty' or name=='hvm_admin_activity'
+    or name=='hvm_admin_base' or name=='hvm_admin_spectate') and category=='Other')
+    or (name=='hvm_chat_announce' and category=='HumanVsMonsters'))
  permissionDefaults[name]=rank
  permissions[name]=true
 end
 function sam.permissions.exists(name) return permissions[name]==true end
+sam.permissions.add('admin_mode','Other','admin')
+sam.permissions.add('can_noclip','Other','admin')
 """)
 lua.execute((ROOT.parents[2] / "addons/[admin-system] sam/lua/sam/modules/hvm_spawnmenu.lua").read_text("utf-8-sig"))
 include("init.lua")
@@ -160,7 +168,8 @@ lua.execute("""
 assert(sam.permissions.exists('hvm_qmenu_spawnlists') and sam.permissions.exists('hvm_suicide') and sam.permissions.exists('hvm_chat_announce') and sam.permissions.exists('hvm_contextmenu'))
 for _,side in ipairs(HVM.Teams.List()) do
  local category=HVM.Classes.Categories[side.Key]
- assert(category and category.Team==side.ID and category.Name==side.Name)
+ if side.IsAdministrative then assert(not category and not HVM.Teams.IsPlayableTeam(side.ID))
+ else assert(category and category.Team==side.ID and category.Name==side.Name) end
 end
 local write=net.WriteString
 net.WriteString=function(value) manifest=value end
@@ -265,9 +274,9 @@ GM:PlayerInitialSpawn(q)
 now=5
 t.Choose(q,2,'mock_player')
 assert(q:Team()==0) -- last monster slot is occupied
-t.Register({ID=3,Key='test',Name='Test',Color=Color(1,2,3)})
-HVM.Classes.Register('test',{Team=3,Name='Test',Weapons={}})
-assert(HVM.Classes.Default(3).ID=='test')
+t.Register({ID=4,Key='test',Name='Test',Color=Color(1,2,3)})
+HVM.Classes.Register('test',{Team=4,Name='Test',Weapons={}})
+assert(HVM.Classes.Default(4).ID=='test')
 hook.Run('PlayerDeath',p,nil,q)
 now=65
 HVM.Stats.FlushAll()
@@ -336,6 +345,26 @@ assert(bot:Team()==1 and bot.HVM_HasChosenTeam and not bot.HVM_TeamPickerOpen an
 assert(classes.GetPortrait(bot).Team==1)
 classes.Get('retry_fixture').Enabled=false;classes.Get('mock_player').Enabled=true
 classes.IsAvailable=availability;HVM.Monsters.SpawnBody=spawnBody
+-- Human bots choose all eligible professions before repeating; a disabled
+-- profession must never be picked, and a valid respawn retains the role.
+teams.ChooseBotTeam=function() return 1 end
+players={};local humanRoles={}
+for i=1,3 do
+ local b=NewPlayer('human-bot-'..i,true);players[#players+1]=b;GM:PlayerInitialSpawn(b)
+ assert(b:Team()==1 and classes.IsAvailable(classes.Get(b.HVM_ClassID)) and not humanRoles[b.HVM_ClassID])
+ humanRoles[b.HVM_ClassID]=true
+end
+assert(humanRoles.builder and humanRoles.fighter and humanRoles.medic)
+local humanBot=players[1];local humanRole=humanBot.HVM_ClassID
+humanBot:Spawn();assert(humanBot.HVM_ClassID==humanRole)
+classes.Get('medic').Enabled=false
+players={}
+for i=1,4 do
+ local b=NewPlayer('eligible-bot-'..i,true);players[#players+1]=b;GM:PlayerInitialSpawn(b)
+ assert(b.HVM_ClassID=='builder' or b.HVM_ClassID=='fighter')
+ if i%2==0 then assert(players[i-1].HVM_ClassID~=b.HVM_ClassID) end
+end
+classes.Get('medic').Enabled=true
 teams.ChooseBotTeam=oldChoose;players=oldPlayers
 """)
 # Real selection callbacks with asynchronous spawn fixture: reserve, reject,
@@ -450,6 +479,240 @@ c.Get('transaction_npc').Enabled=false;c.Get('transaction_npc_other').Enabled=fa
 players=oldPlayers;timer.Simple=oldSimple
 """)
 print("PASS: deferred possession transaction, first/previous-class rollback, exact success/stat count, shared request cooldown and cached PVS")
+
+# Exercise actual shared loader, SAM descriptors, duty lifecycle, team capacity,
+# combat guards and NPC return transaction. No running GMod or real database.
+lua.execute(r'''
+local duty,t,c=HVM.AdminDuty,HVM.Teams,HVM.Classes
+local oldPlayers,oldBase=players,GM.BaseClass.PlayerSpawn
+local oldAvailability,oldSpawn,oldBody,oldCleanup=c.IsAvailable,HVM.Monsters.SpawnBody,HVM.Monsters.GetBody,HVM.Monsters.Cleanup
+local function member(id,grants,isAdmin)
+ local p=NewPlayer(id)
+ p.grants=grants or {};p.staff=isAdmin==true;p.h=100;p.a=0;p.move=MOVETYPE_WALK;p.alive=true
+ function p:IsAdmin() return self.staff end
+ function p:HasPermission(key) return self.grants[key]==true end
+ function p:InVehicle() return self.vehicle==true end
+ function p:Alive() return self.alive==true end
+ function p:Spawn() self.alive=true;self.spawns=self.spawns+1;GM:PlayerSpawn(self) end
+ function p:SetMoveType(v) self.move=v end
+ function p:GetMoveType() return self.move end
+ function p:Lock() self.locked=true;self.move=0 end
+ function p:UnLock() self.locked=false;self.move=MOVETYPE_WALK end
+ function p:SetPos(v) self.pos=v end
+ function p:GetVelocity() return Vector(0,0,0) end
+ function p:SetVelocity(v) self.velocity=v end
+ function p:GetHull() return Vector(-16,-16,0),Vector(16,16,72) end
+ function p:SetEyeAngles(v) self.eyes=v end
+ function p:GetActiveWeapon() return self.activeWeapon end
+ function p:SetNW2Bool(k,v) self.network[k]=v end
+ function p:GetNW2Bool(k,d) if self.network[k]==nil then return d end return self.network[k] end
+ function p:SetNoDraw(v) self.nodraw=v end
+ function p:DrawShadow(v) self.shadow=v end
+ function p:SetNotSolid(v) self.notSolid=v end
+ function p:SetNoTarget(v) self.notTarget=v end
+ function p:SetCollisionGroup(v) self.collision=v end
+ function p:SetModel(v) self.model=v end
+ function p:GodEnable() self.god=true end
+ function p:GodDisable() self.god=false end
+ function p:HasGodMode() return self.god==true end
+ function p:Health() return self.h end
+ function p:SetHealth(v) self.h=v end
+ function p:Armor() return self.a end
+ function p:SetArmor(v) self.a=v end
+ function p:GetAmmoCount(id) return self.ammo[id] or 0 end
+ function p:SetAmmo(v,id) self.ammo[id]=v end
+ function p:GetWeapons() return {} end
+ function p:sam_get_nwvar(key,default) return self[key] or default end
+ function p:sam_uncloak() self.cloaked=false;self.uncloaks=(rawget(self,'uncloaks') or 0)+1 end
+ function p:ChatPrint(text) self.lastMessage=text end
+ return p
+end
+GM.BaseClass.PlayerSpawn=function(_,ply) if ply.h then ply.h=100;ply.a=50 end end
+assert(t.GetAdministrativeTeam().Key=='administration' and t.GetAdministrativeTeam().ID==3)
+assert(not t.IsPlayableTeam(3) and not t.CanJoin(nil,3) and #c.List(3)==0)
+assert(permissionDefaults.hvm_noclip_outside_duty=='superadmin' and permissionDefaults.hvm_admin_activity=='superadmin')
+local staff=member('76561198000000020',{admin_mode=true,can_noclip=true},true)
+local user=member('76561198000000021',{},false)
+local super=member('76561198000000022',{admin_mode=true,can_noclip=true,hvm_noclip_outside_duty=true},true)
+players={staff,user,super}
+now=200;for _,p in ipairs(players) do GM:PlayerInitialSpawn(p);t.Choose(p,1,'fighter') end
+assert(not duty.CanNoClip(staff) and not duty.CanNoClip(user) and duty.CanNoClip(super))
+assert(hooks.PlayerNoClip['SAM.CanNoClip'](staff,true)==false)
+assert(hooks.PlayerNoClip['SAM.CanNoClip'](super,true)==true)
+-- Extra explicit checkbox alone must not grant the base SAM noclip permission.
+user.grants.hvm_noclip_outside_duty=true
+assert(not duty.CanNoClip(user))
+user.grants.can_noclip=true;assert(duty.CanNoClip(user))
+user:SetMoveType(MOVETYPE_NOCLIP);user.grants.hvm_noclip_outside_duty=false
+timers['HVM.AdminDuty.Policy']();assert(user:GetMoveType()==MOVETYPE_WALK)
+local called={}
+local cmds={admin={on_execute=function() error('native auto-cloak must not execute') end},
+ unadmin={on_execute=function() error('native unadmin must not execute') end},
+ noclip={on_execute=function(_,targets) for _,v in ipairs(targets) do
+    called[#called+1]=v;v:SetMoveType(v:GetMoveType()==MOVETYPE_WALK and MOVETYPE_NOCLIP or MOVETYPE_WALK)
+ end end}}
+for name,descriptor in pairs(cmds) do hook.Run('SAM.CommandAdded',name,descriptor) end
+cmds.admin.on_execute(user);assert(user:Team()==1 and not user.HVM_AdminDuty)
+cmds.noclip.on_execute(super,{staff,user,super})
+assert(#called==1 and called[1]==super and super:GetMoveType()==MOVETYPE_NOCLIP)
+cmds.noclip.on_execute(super,{super});assert(#called==2 and super:GetMoveType()==MOVETYPE_WALK)
+staff.h=37;staff.a=13;staff.ammo[1]=7;staff.ammo[7]=2;staff.cloaked=true
+local d=HVM.Stats.Track(staff);local humanSelections=d.Pending.human_selections
+local pop=t.GetGameplayPopulation()
+cmds.admin.on_execute(staff)
+assert(staff:Team()==3 and duty.IsAuthorizedDuty(staff) and staff.model=='models/player/skeleton.mdl')
+assert(staff.god and staff.notSolid and staff.notTarget and not staff.nodraw and staff.cloaked==false)
+assert(staff:GetMoveType()==MOVETYPE_NOCLIP and not staff.HVM_ClassID and not staff.HVM_TeamPickerOpen)
+assert(staff.given.weapon_physgun and staff.given.weapon_fists and staff.given.gmod_tool and not next(staff.ammo))
+assert(t.GetGameplayPopulation()==pop-1 and duty.CanNoClip(staff))
+assert(not t.OpenPicker(staff))
+staff.HVM_TeamPickerOpen=true;t.Choose(staff,1,'fighter');assert(staff:Team()==3);staff.HVM_TeamPickerOpen=false
+assert(HVM.Access.CheckSandboxSpawn('PlayerSpawnProp',staff,'models/props_c17/oildrum001.mdl')==false)
+assert(hooks.PlayerUse['HVM.AdminDuty.NonCombatant'](staff)==false)
+local function owned_weapon(owner,class) return {GetOwner=function()return owner end,GetClass=function()return class end} end
+local selectDuty=hooks.PlayerSwitchWeapon['HVM.AdminDuty.SelectWeapon']
+local service=owned_weapon(staff,'gmod_tool')
+local gun=owned_weapon(staff,'weapon_shotgun')
+assert(duty.CanSelectWeapon(staff,service) and selectDuty(staff,nil,service)==nil)
+assert(not duty.CanSelectWeapon(staff,gun) and selectDuty(staff,nil,gun)==true)
+assert(selectDuty(staff,nil,owned_weapon(user,'gmod_tool'))==true)
+assert(selectDuty(user,nil,service)==nil) -- preserve ordinary player path
+-- A duty-only custom rank gets the three service tools but no new Q/C
+-- grant. An explicitly authorized admin retains the same operations.
+local access=HVM.Access
+assert(not access.CanOpenMenu(staff))
+staff.grants.hvm_spawnmenu=true;staff.grants.hvm_qmenu_weapons=true
+staff.grants.hvm_qmenu_tools=true;staff.grants.hvm_qmenu_spawnlists=true;staff.grants.hvm_qmenu_all_spawnlists=true
+staff.grants.hvm_contextmenu=true
+assert(access.CanOpenMenu(staff))
+assert(access.CheckSandboxSpawn('PlayerGiveSWEP',staff,'weapon_shotgun')==nil)
+assert(duty.CanSelectWeapon(staff,gun) and selectDuty(staff,service,gun)==nil)
+staff.frozen=true;assert(selectDuty(staff,nil,service)==true);staff.frozen=false
+staff.grants.admin_mode=false;assert(selectDuty(staff,nil,service)==true);staff.grants.admin_mode=true
+assert(access.CheckSandboxSpawn('PlayerSpawnProp',staff,'models/props_c17/oildrum001.mdl')==nil)
+assert(hooks.CanTool['HVM.Classes.Tools'](staff,{Entity=nil},'weld')==nil)
+assert(access.CanContextProperty(staff,'remover',nil))
+local removed={}
+local cmd={RemoveKey=function(_,key) removed[#removed+1]=key or 'button' end}
+IN_ATTACK=1;IN_ATTACK2=2;IN_RELOAD=4;IN_USE=8
+staff.activeWeapon={GetClass=function() return 'gmod_tool' end}
+hooks.StartCommand['HVM.AdminDuty.NonCombatant'](staff,cmd);assert(#removed==0)
+staff.activeWeapon={GetClass=function() return 'weapon_shotgun' end}
+hooks.StartCommand['HVM.AdminDuty.NonCombatant'](staff,cmd);assert(#removed>0)
+staff.grants.hvm_spawnmenu=false
+assert(selectDuty(staff,nil,gun)==true and selectDuty(staff,nil,service)==nil)
+assert(not access.CanOpenMenu(staff) and access.CheckSandboxSpawn('PlayerGiveSWEP',staff,'weapon_shotgun')==false)
+staff.grants.hvm_contextmenu=false
+assert(not access.CanContextProperty(staff,'remover',nil))
+staff.activeWeapon=nil
+-- Adminbase is duty+permission only, requires a known configured safe pad.
+staff.grants.hvm_admin_base=true
+assert(not duty.HasConfiguredBase() and not duty.TeleportBase(staff))
+local oldPoints=HVM.Spawns.GetConfiguredPoints
+local oldLine,oldHull,oldWorld=util.TraceLine,util.TraceHull,util.IsInWorld
+local point={Pos=Vector(100,50,24),Ang={p=0,y=90,r=0}}
+HVM.Spawns.GetConfiguredPoints=function(key) assert(key=='administration');return {point} end
+local blocked=true
+util.IsInWorld=function()return true end
+util.TraceLine=function()return {Hit=true,HitNormal=Vector(0,0,1),HitPos=Vector(100,50,24)} end
+util.TraceHull=function()return {Hit=blocked,StartSolid=blocked} end
+local oldIsAngle=isangle;isangle=function(x)return x==point.Ang end
+assert(duty.HasConfiguredBase() and not duty.TeleportBase(staff))
+blocked=false;assert(duty.TeleportBase(staff) and staff.pos.z==26 and staff.eyes==point.Ang)
+assert(not duty.TeleportBase(user))
+HVM.Spawns.GetConfiguredPoints=oldPoints
+util.TraceLine,util.TraceHull,util.IsInWorld=oldLine,oldHull,oldWorld;isangle=oldIsAngle
+-- Direct SAM target noclip can toggle the duty player, but a normal user
+-- cannot acquire it indirectly. Revoking can_noclip forces WALK in duty.
+cmds.noclip.on_execute(super,{staff,user});assert(staff:GetMoveType()==MOVETYPE_WALK and called[#called]==staff)
+cmds.noclip.on_execute(super,{staff});assert(staff:GetMoveType()==MOVETYPE_NOCLIP)
+staff.grants.can_noclip=false;timers['HVM.AdminDuty.Policy']();assert(staff:GetMoveType()==MOVETYPE_WALK)
+staff.grants.can_noclip=true
+local function damage(attacker)
+ return {amount=80,GetAttacker=function() return attacker end,GetInflictor=function() return attacker end,
+    SetDamage=function(self,n) self.amount=n end,SetDamageForce=function() end}
+end
+local take=hooks.EntityTakeDamage['HVM.Combat.MonsterFriendlyFire']
+local hit=damage(user);assert(take(staff,hit)==true and hit.amount==0)
+hit=damage(staff);assert(take(user,hit)==true and hit.amount==0)
+local oldDeath=GM.BaseClass.DoPlayerDeath
+GM.BaseClass.DoPlayerDeath=function() error('staff is outside gameplay death accounting') end
+GM:DoPlayerDeath(staff,user,{})
+GM.BaseClass.DoPlayerDeath=oldDeath
+staff.god=false;timers['HVM.AdminDuty.Policy']();assert(staff.god)
+staff.cloaked=true;staff:Spawn();assert(staff.nodraw and staff.cloaked)
+cmds.unadmin.on_execute(staff)
+assert(staff:Team()==1 and staff.HVM_ClassID=='fighter' and not staff.HVM_AdminDuty and not staff.god)
+assert(not staff.notSolid and not staff.notTarget and not staff.cloaked and staff:GetMoveType()==MOVETYPE_WALK)
+assert(staff.h==37 and staff.a==13 and staff.ammo[1]==7 and staff.ammo[7]==2)
+assert(d.Pending.human_selections==humanSelections and not staff.HVM_DutyReturnSnapshot)
+-- Duty entry, manual exit and noclip cannot bypass SAM freeze/jail.
+staff.frozen=true;cmds.admin.on_execute(staff);assert(staff:Team()==1 and not duty.CanNoClip(staff))
+staff.frozen=false;cmds.admin.on_execute(staff);assert(staff:Team()==3)
+staff.frozen=true;timers['HVM.AdminDuty.Policy']();assert(staff.locked and not staff.notSolid and not duty.CanNoClip(staff))
+cmds.unadmin.on_execute(staff);assert(staff:Team()==3)
+staff.grants.admin_mode=false;staff.staff=false
+timers['HVM.AdminDuty.Policy']()
+assert(staff:Team()==TEAM_UNASSIGNED and staff.HVM_DutyRestrictedReturn and not staff.HVM_AdminDuty)
+assert(staff.locked and not staff.god and staff:GetMoveType()~=MOVETYPE_NOCLIP and staff:GetNW2Bool('HVM.DutySuspended',false))
+assert(duty.IsNonCombatant(staff) and not t.OpenPicker(staff))
+staff.frozen=false;staff:UnLock();timers['HVM.AdminDuty.Policy']()
+assert(staff:Team()==1 and staff.HVM_ClassID=='fighter' and not staff.HVM_DutyRestrictedReturn and not staff:GetNW2Bool('HVM.DutySuspended',true))
+staff.grants.admin_mode=true;staff.staff=true;cmds.admin.on_execute(staff)
+staff.jailed=true;staff.sam_jail_pos=Vector(100,200,300);timers['HVM.AdminDuty.Policy']()
+assert(not staff.notSolid and not duty.CanNoClip(staff))
+cmds.unadmin.on_execute(staff);assert(staff:Team()==3)
+HVM.Config.Administration.Enabled=false;timers['HVM.AdminDuty.Policy']()
+assert(staff:Team()==TEAM_UNASSIGNED and staff.HVM_DutyRestrictedReturn and staff.pos==staff.sam_jail_pos and not staff.god)
+staff.jailed=false;HVM.Config.Administration.Enabled=true;timers['HVM.AdminDuty.Policy']()
+assert(staff:Team()==1 and not staff.HVM_DutyRestrictedReturn)
+-- Rank revoke and subsequent rejoin cannot retain duty, godmode or noclip.
+cmds.admin.on_execute(staff);assert(staff:Team()==3)
+staff.grants.admin_mode=false;staff.staff=false
+timers['HVM.AdminDuty.Policy']()
+assert(staff:Team()==1 and not staff.HVM_AdminDuty and not staff.god and staff:GetMoveType()==MOVETYPE_WALK)
+staff.grants.admin_mode=true;staff.staff=true
+-- Return to a former monster must recheck the now-occupied slot.
+now=201;t.OpenPicker(staff);t.Choose(staff,2,'mock_player')
+assert(staff:Team()==2)
+cmds.admin.on_execute(staff)
+now=202;t.OpenPicker(user);t.Choose(user,2,'mock_player')
+assert(user:Team()==2)
+cmds.unadmin.on_execute(staff)
+assert(staff:Team()==TEAM_UNASSIGNED and staff.HVM_TeamPickerOpen and not staff.HVM_AdminDuty)
+-- Actual deferred NPC provider return uses success only after link; a failed
+-- provider leaves the safe unassigned picker without awarding a selection.
+c.Register('duty_npc_fixture',{Team=2,Backend='drgbase',EntityClass='fixture',Weapons={},Model='fixture.mdl'})
+c.IsAvailable=function(class) return class and (class.ID=='duty_npc_fixture' or oldAvailability(class)) end
+local npcBody,fail
+HVM.Monsters.GetBody=function(p) if p==staff then return npcBody end return oldBody(p) end
+HVM.Monsters.Cleanup=function(p) if p==staff then npcBody=nil else oldCleanup(p) end end
+HVM.Monsters.SpawnBody=function(p,class)
+ if fail then return false,'no room' end
+ npcBody={h=300,GetModel=function() return 'actual_fixture.mdl' end,
+    Health=function(self) return self.h end,SetHealth=function(self,v) self.h=v end}
+ return true
+end
+players={staff,super}
+now=203;t.Choose(staff,2,'duty_npc_fixture');assert(staff:Team()==2 and npcBody)
+npcBody.h=127;local before=d.Pending.monster_selections
+cmds.admin.on_execute(staff);assert(staff:Team()==3 and not npcBody)
+cmds.unadmin.on_execute(staff);assert(staff:Team()==2 and npcBody and npcBody.h==127)
+assert(not staff.HVM_PendingSelection and not staff.HVM_DutyReturnSnapshot and d.Pending.monster_selections==before)
+cmds.admin.on_execute(staff);fail=true
+cmds.unadmin.on_execute(staff);assert(staff:Team()==TEAM_UNASSIGNED and not npcBody and staff.HVM_TeamPickerOpen)
+assert(not staff.HVM_PendingSelection and not staff.HVM_DutyReturnSnapshot and d.Pending.monster_selections==before)
+-- No previous role: staff from initial picker may enter; on leave it is reopened.
+local newcomer=member('76561198000000023',{admin_mode=true,can_noclip=true},true)
+players={newcomer};GM:PlayerInitialSpawn(newcomer)
+cmds.admin.on_execute(newcomer);assert(newcomer:Team()==3 and not newcomer.HVM_TeamPickerOpen)
+cmds.unadmin.on_execute(newcomer);assert(newcomer:Team()==TEAM_UNASSIGNED and newcomer.HVM_TeamPickerOpen)
+GM.BaseClass.PlayerSpawn=oldBase
+c.IsAvailable=oldAvailability;c.Get('duty_npc_fixture').Enabled=false
+HVM.Monsters.SpawnBody=oldSpawn;HVM.Monsters.GetBody=oldBody;HVM.Monsters.Cleanup=oldCleanup
+players=oldPlayers
+''')
+print("PASS: administrative team, SAM descriptor/permissions, noclip bypass and revoke, noncombatant protection, saved role/vitals, balance and deferred body rollback")
 for path in ROOT.rglob("*.lua"):
     lua.execute("assert(loadstring(...))", path.read_text("utf-8-sig"))
 print("PASS: realm loading, classes, server selection, equipment, slot limits, statistics and SQL rollback")
@@ -742,6 +1005,52 @@ assert(#weaponSounds==quietCount)
 lastTexts={};hooks.HUDPaint['HVM.CombatHUD.WeaponList']();assert(next(lastTexts)==nil)
 holding=false
 assert(hook.Run('PlayerBindPress',p,'invnext',true)==true and selectedWeapon==crowbar)
+-- Duty gets the same selector, but combat HUD remains hidden.
+local fists=weapon('weapon_fists',0,-1,-1)
+local tool=weapon('gmod_tool',3,-1,-1)
+local oldGrant,oldExists=p.HasPermission,sam.permissions.exists
+sam.permissions.exists=function()return true end
+local qgrant,allowSpectate=false,false
+p.HasPermission=function(_,perm) return perm=='admin_mode' or allowSpectate and perm=='hvm_admin_spectate'
+  or qgrant and (perm=='hvm_spawnmenu' or perm=='hvm_qmenu_weapons') end
+p.side=3;p.GetWeapons=function() return {fists,pistol,physgun,tool} end
+p.GetActiveWeapon=function() return physgun end
+assert(hook.Run('PlayerBindPress',p,'slot2',true)==true and weaponSounds[#weaponSounds]=='WeaponSelectorDeny')
+assert(hook.Run('PlayerBindPress',p,'slot1',true)==true and selectedWeapon==fists)
+assert(hook.Run('PlayerBindPress',p,'slot4',true)==true and selectedWeapon==tool)
+qgrant=true
+assert(hook.Run('PlayerBindPress',p,'slot2',true)==true and selectedWeapon==pistol)
+lastTexts={};hooks.HUDPaint['HVM.CombatHUD.Paint']();assert(next(lastTexts)==nil)
+local oldSpectate=HVM.AdminSpectate.IsActive
+HVM.AdminSpectate.IsActive=function()return true end
+hooks.HUDPaint['HVM.AdminDuty.Indicator']()
+local found=false;for key in pairs(lastTexts) do if key:find('!unspectate',1,true) then found=true end end
+assert(found)
+assert(lastTexts["ВЫ ВИДИМЫ · КЛОК ВЫКЛ."])
+local oldNW=p.sam_get_nwvar
+p.sam_get_nwvar=function(_,key) return key=='cloaked' end
+lastTexts={};hooks.HUDPaint['HVM.AdminDuty.Indicator']()
+assert(lastTexts["СКРЫТЫ · КЛОК ВКЛ."] and not lastTexts["ВЫ ВИДИМЫ · КЛОК ВЫКЛ."])
+p.sam_get_nwvar=oldNW
+HVM.AdminSpectate.IsActive=function()return false end
+allowSpectate=true;lastTexts={}
+hooks.HUDPaint['HVM.AdminDuty.Indicator']()
+found=false;for key in pairs(lastTexts) do if key:find('!spectate',1,true) then found=true end end
+assert(found)
+allowSpectate=false;lastTexts={}
+hooks.HUDPaint['HVM.AdminDuty.Indicator']()
+for key in pairs(lastTexts) do assert(not key:find('!spectate',1,true)) end
+HVM.AdminSpectate.IsActive=oldSpectate
+-- Round-aware selector placement: no text may overlap the reserved strip.
+local oldBottom=HVM.RoundHUD.GetBottomY
+local oldText=draw.SimpleTextOutlined
+local minY=math.huge
+HVM.RoundHUD.GetBottomY=function()return 100 end
+draw.SimpleTextOutlined=function(value,font,x,y,...) minY=math.min(minY,y);return oldText(value,font,x,y,...) end
+hooks.HUDPaint['HVM.CombatHUD.WeaponList']();assert(minY<math.huge and minY>100)
+HVM.RoundHUD.GetBottomY=oldBottom;draw.SimpleTextOutlined=oldText
+p.HasPermission=oldGrant;sam.permissions.exists=oldExists
+p.side=1
 p.GetActiveWeapon=function() return pistol end;p.GetWeapons=function() return {pistol,crowbar} end
 local body={Health=function() return 9000 end,GetMaxHealth=function() return 12500 end,GetNW2Bool=function() return true end,
  GetCooldown=function() return 1.5 end}

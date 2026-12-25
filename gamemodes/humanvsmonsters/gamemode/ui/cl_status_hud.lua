@@ -78,6 +78,7 @@ hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
     local config = get_config()
     local ply = LocalPlayer()
     if not config or config.Enabled == false or not IsValid(ply) or not ply:Alive()
+        or (HVM.AdminDuty and HVM.AdminDuty.IsAdministrative(ply))
         or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then
         healthBar.maximum, armorBar.maximum = nil, nil
         return

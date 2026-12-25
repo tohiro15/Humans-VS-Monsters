@@ -7,6 +7,21 @@ if IsValid(picker.Frame) then picker.Frame:Remove() end
 picker.Frame, picker.IsOpen, picker.StatusText = nil, false, ""
 
 local label = HVM.UI.Label
+-- Stock VGUI downward alpha gradient (also used by DColorCube). One
+-- bilinearly filtered quad replaces the visibly stepped rows of rectangles.
+local cardShade = Material("vgui/gradient-d","smooth noclamp")
+local function shade_side_card(w,h)
+    if cardShade and not cardShade:IsError() then
+        local y=1+(h-2)*0.46
+        surface.SetMaterial(cardShade)
+        surface.SetDrawColor(19,32,45,220)
+        surface.DrawTexturedRect(1,y,w-2,h-1-y)
+    else
+        -- Missing stock resource: a single uniform tint, never striped.
+        surface.SetDrawColor(13,23,33,125)
+        surface.DrawRect(1,1,w-2,h-2)
+    end
+end
 local function play_sound(key)
     -- Avoid holding a stale shared helper across client AutoRefresh.
     if HVM.UI.PlaySound then HVM.UI.PlaySound(key) end
@@ -239,8 +254,6 @@ local function create_frame()
     frame.Paint = function(_, w, h)
         surface.SetDrawColor(11, 18, 27, 218)
         surface.DrawRect(0, 0, w, h)
-        surface.SetDrawColor(89, 128, 160, 12)
-        for x = 0, w, 64 do surface.DrawRect(x, 0, 1, h) end
         HVM.UI.DrawBrand(w/2,Lerp(headingProgress,h/2-34,23),"HVM.UI.IntroBrand",HVM.UI.BrandScale(headingProgress))
         local title = picker.Stage == "sides" and "НА ЧЬЕЙ ТЫ СТОРОНЕ?" or (picker.Stage == "classes" and "НАЙДИ СВОЮ РОЛЬ" or "ТВОЯ РОЛЬ В КОМАНДЕ")
         draw.SimpleText(title,"HVM.UI.Title",w/2,Lerp(headingProgress,h/2+12,64),theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
@@ -737,7 +750,9 @@ local function create_frame()
         content:Clear()
         navigation()
         local sides = {}
-        for _,side in ipairs(HVM.Teams.List()) do if side.Joinable ~= false then sides[#sides+1]=side end end
+        for _,side in ipairs(HVM.Teams.List()) do
+        if side.Joinable ~= false and side.IsAdministrative~=true then sides[#sides+1]=side end
+    end
         local w,h = area()
         local columns = math.min(2,math.max(1,#sides))
         local rows = math.ceil(#sides/columns)
@@ -780,11 +795,7 @@ local function create_frame()
                     image(material,1,1,aw-2,ah-2,175+self.HoverAmount*65,1+self.HoverAmount*0.055)
                     surface.SetDrawColor(13,23,33,42-self.HoverAmount*24)
                     surface.DrawRect(1,1,aw-2,ah-2)
-                    -- A stepped translucent veil keeps text readable over the art.
-                    for n=0,15 do
-                        surface.SetDrawColor(19,32,45,math.floor(220*n/15))
-                        surface.DrawRect(1,ah*(0.48+n*0.0325),aw-2,ah*0.033+1)
-                    end
+                    shade_side_card(aw,ah)
                 end)
             end
             button.PaintOver = function(self,aw,ah)

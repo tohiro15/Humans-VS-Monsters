@@ -63,6 +63,9 @@ function chat.Route(ply,text,channel)
         end
     end
     broadcast(recipients,ply,channel,text)
+    -- Activity history observes only the fact of an accepted staff input,
+    -- never message contents, recipients, or rejected/spam submissions.
+    if HVM.AdminActivity and HVM.AdminActivity.RecordInput then HVM.AdminActivity.RecordInput(ply) end
     return true
 end
 

@@ -1,4 +1,8 @@
 local access = HVM.Access
+local function suspended(ply)
+    local duty=HVM.AdminDuty
+    return duty and (duty.IsSuspended(ply) or duty.IsAdministrative(ply) and duty.IsRestricted(ply)) or false
+end
 
 local function can_build(ply)
     if not IsValid(ply) or not ply:Alive() then return false end
@@ -7,13 +11,14 @@ local function can_build(ply)
 end
 
 function access.CanOpenMenu(ply)
-    return access.HasSpawnMenuOverride(ply) or can_build(ply)
+    return not suspended(ply) and (access.HasSpawnMenuOverride(ply) or can_build(ply))
 end
 
 -- For ordinary players the only entity property is removing their own
 -- registered, pristine construction. Client ownership is display-only:
 -- server always consults its live building registry, not client/NW data.
 function access.CanContextProperty(ply,property,ent)
+    if suspended(ply) then return false end
     if access.HasContextMenu(ply) then return true end
     if HVM.Config.QMenu.ContextOwnPropRemove==false
         or (property~="remover" and property~="remove")
@@ -34,7 +39,7 @@ end)
 -- The entity property editor has a separate native editvariable network
 -- path. Enforce C permission on it too; let base/SAM decide allowed edits.
 hook.Add("CanEditVariable","HVM.ContextMenu.EditVariable",function(_,ply)
-    if not access.HasContextMenu(ply) then return false end
+    if suspended(ply) or not access.HasContextMenu(ply) then return false end
 end)
 
 if CLIENT then
@@ -75,7 +80,7 @@ for event in pairs(access.ManagedSpawnEvents) do
 end
 
 local function can_tool(ply, tool)
-    if access.IsToolBlocked(ply,tool) then return false end
+    if suspended(ply) or access.IsToolBlocked(ply,tool) then return false end
     if not access.HasSection(ply, "tools") then return false end
     if tool == "duplicator" and not access.HasSection(ply, "dupes") then return false end
     if access.HasSpawnMenuOverride(ply) then return true end
@@ -96,6 +101,7 @@ hook.Add("CanTool", "HVM.Classes.Tools", function(ply, trace, tool)
 end)
 
 hook.Add("PhysgunPickup", "HVM.Classes.Physgun", function(ply, ent)
+    if suspended(ply) then return false end
     if access.HasSpawnMenuOverride(ply) then return end
     if not can_build(ply) or ent:GetCreator() ~= ply then return false end
 end)

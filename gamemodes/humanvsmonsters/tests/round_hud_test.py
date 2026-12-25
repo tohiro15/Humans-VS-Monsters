@@ -45,6 +45,7 @@ end
 lua.execute((ROOT / "ui" / "cl_round_hud.lua").read_text("utf-8-sig"))
 lua.execute("""
 assert(fontCount==3)
+assert(HVM.RoundHUD.GetBottomY()>90)
 paint_expected(6)
 assert(labels[1].value=="02" and labels[3].value=="04:38" and labels[5].value=="01")
 assert(labels[4].value=="Охота · ТЕСТ")
@@ -95,5 +96,19 @@ HVM.Round.GetRemaining=function() return math.huge end
 paint_expected(6)
 assert(labels[1].value=="00" and labels[3].value=="00:00" and labels[5].value=="00")
 assert(labels[4].value=="Результат")
+-- Duty is a viewer of the same authoritative round, not a participant.
+HVM.AdminDuty={IsAdministrative=function()return true end,IsSuspended=function()return false end}
+HVM.Round.GetState=function() return {Phase="active",Round=3,HumanScore=7,MonsterScore=5} end
+HVM.Round.GetRemaining=function() return 75 end
+paint_expected(7)
+assert(labels[3].value=="РАУНД 3" and labels[4].value=="01:15" and labels[5].value=="Охота")
+HVM.Config.Rounds.Enabled=false;HVM.Config.Rounds.Preview=false
+assert(HVM.RoundHUD.GetBottomY()==nil)
+paint_expected(0)
+HVM.Config.Rounds.Preview=true;HVM.Config.Rounds.PreviewState.Round=1
+paint_expected(7)
+assert(labels[3].value=="РАУНД 1" and labels[5].value=="Охота · ТЕСТ")
+HVM.AdminDuty.IsSuspended=function()return true end
+paint_expected(0)
 """)
 print("Round HUD mock: preview, authoritative state, disabled, layouts, visibility and single paint passed.")

@@ -13,7 +13,17 @@ end
 function HVM.Teams.GetConfig(id) return byID[id] end
 function HVM.Teams.GetByKey(key) return byKey[key] end
 function HVM.Teams.List() return ordered end
-function HVM.Teams.IsPlayableTeam(id) return byID[id] ~= nil end
+function HVM.Teams.IsAdministrativeTeam(id)
+    return byID[id]~=nil and byID[id].IsAdministrative==true
+end
+function HVM.Teams.IsPlayableTeam(id)
+    return byID[id]~=nil and not HVM.Teams.IsAdministrativeTeam(id)
+end
+function HVM.Teams.GetAdministrativeTeam()
+    local config=HVM.Config.Administration or {}
+    local side=byKey[config.TeamKey or "administration"]
+    if side and side.IsAdministrative==true then return side end
+end
 
 local definitions = {}
 for _, config in pairs(HVM.Config.Teams) do

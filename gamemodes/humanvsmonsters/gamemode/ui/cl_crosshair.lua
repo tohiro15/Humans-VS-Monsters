@@ -15,7 +15,8 @@ end)
 hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
     if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
     local ply = LocalPlayer()
-    if not IsValid(ply) or not ply:Alive() or not GetConVar("cl_drawhud"):GetBool() then return end
+    if not IsValid(ply) or not ply:Alive() or not GetConVar("cl_drawhud"):GetBool()
+        or (HVM.AdminDuty and HVM.AdminDuty.IsAdministrative(ply)) then return end
 
     local config = HVM.Config
         and HVM.Config.UI

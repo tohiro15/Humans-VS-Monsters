@@ -51,10 +51,10 @@ local function apply_team_loadout(ply, teamConfig)
     return true
 end
 
--- Randomly choose among the least represented *available* monster classes.
--- This gives actual variety in the TAB even with only two or three bots.
+-- Randomly choose among the least represented available classes in
+-- either gameplay team. A small bot roster will cover different roles.
 local function choose_bot_class(side,requester,excluded)
-    if side~=HVM.Constants.Team.MONSTERS then return HVM.Classes.Default(side) end
+    if not HVM.Teams.IsPlayableTeam(side) then return end
     local counts={}
     for _,other in ipairs(player.GetAll()) do
         if other~=requester and IsValid(other) and other:IsBot() and other:Team()==side and other.HVM_ClassID then
@@ -82,7 +82,7 @@ local function retry_bot(ply,selected,teamID)
     local side=teamID
     if not alternative then
         side=HVM.Constants.Team.HUMANS
-        alternative=HVM.Classes.Default(side)
+        alternative=choose_bot_class(side,ply)
     end
     if not alternative then ply.HVM_BotTriedClasses=nil return false end
     ply.HVM_ClassID=alternative.ID
@@ -117,7 +117,7 @@ function GM:PlayerInitialSpawn(ply, transition)
             local class = choose_bot_class(botTeam,ply)
             if not class then
                 botTeam = HVM.Constants.Team.HUMANS
-                class = HVM.Classes.Default(botTeam)
+                class = choose_bot_class(botTeam,ply)
             end
             if not class then
                 HVM.Log.Warn("No available class for bot " .. ply:Nick())
@@ -150,6 +150,7 @@ local function failed_spawn(ply, pending, err)
     local reason="Не удалось создать монстра: "..tostring(err)
     ply:ChatPrint(reason)
     if pending and HVM.Teams.FailPendingSelection(ply,pending,reason) then return end
+    ply.HVM_DutyReturnSnapshot=nil
     ply.HVM_HasChosenTeam=false
     ply.HVM_ChoosingTeam=true
     ply.HVM_ClassID=nil
@@ -166,6 +167,38 @@ function GM:PlayerSpawn(ply, transition)
     local spawnSerial = ply.HVM_SpawnSerial
     local pending = ply.HVM_PendingSelection
     if HVM.Monsters then HVM.Monsters.Cleanup(ply) end
+    if ply.HVM_DutyRestrictedReturn then
+        HVM.AdminDuty.ApplySuspended(ply)
+        return
+    end
+    if HVM.Teams.IsAdministrativeTeam(ply:Team()) then
+        HVM.Classes.PublishSelection(ply,nil)
+        ply.HVM_ActiveAbilities=nil
+        for index=1,3 do ply:SetNW2String("HVM.Ability."..index,"") end
+        if HVM.AdminDuty.IsAuthorizedDuty(ply) and HVM.AdminDuty.GetModel() then
+            self.BaseClass.PlayerSpawn(self,ply,transition)
+            HVM.AdminDuty.ApplySpawn(ply,spawnSerial)
+            timer.Simple(0,function()
+                if IsValid(ply) and ply.HVM_SpawnSerial==spawnSerial then
+                    if not HVM.AdminDuty.ApplySpawn(ply,spawnSerial) and HVM.Teams.IsAdministrativeTeam(ply:Team()) then
+                        HVM.AdminDuty.Exit(ply,true)
+                    end
+                end
+            end)
+        else
+            -- An external SetTeam or rank change must not leave a privileged
+            -- body active. Hide/strip until the safe return runs.
+            ply:StripWeapons()
+            ply:SetNoDraw(true);ply:DrawShadow(false);ply:SetNotSolid(true)
+            ply:GodEnable()
+            timer.Simple(0,function()
+                if IsValid(ply) and ply.HVM_SpawnSerial==spawnSerial and HVM.Teams.IsAdministrativeTeam(ply:Team()) then
+                    HVM.AdminDuty.Exit(ply,true)
+                end
+            end)
+        end
+        return
+    end
     if not HVM.Teams.IsPlayableTeam(ply:Team()) then
         HVM.Classes.PublishSelection(ply,nil)
         ply.HVM_ActiveAbilities=nil
@@ -181,7 +214,7 @@ function GM:PlayerSpawn(ply, transition)
 
     local selected = HVM.Classes.Get(ply.HVM_ClassID)
     if not selected or selected.Team ~= ply:Team() or selected.Enabled == false then
-        selected = HVM.Classes.Default(ply:Team())
+        selected = ply:IsBot() and choose_bot_class(ply:Team(),ply) or HVM.Classes.Default(ply:Team())
     end
     if not selected or (pending and selected.ID~=pending.classID) then
         failed_spawn(ply,pending,"Класс недоступен.")
@@ -250,6 +283,7 @@ function GM:PlayerSpawn(ply, transition)
             apply_team_loadout(ply, teamConfig)
         end
 
+        if HVM.AdminDuty then HVM.AdminDuty.RestoreVitals(ply,selected) end
         if pending then HVM.Teams.CompletePendingSelection(ply,pending) end
         HVM.Events.Emit("PlayerSpawned", ply, teamID)
         HVM.Log.Info("Applied " .. tostring(teamConfig.Key) .. " model/loadout to " .. ply:Nick() .. ".")

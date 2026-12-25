@@ -20,7 +20,8 @@ end
 function HVM.Classes.Register(id, definition)
     assert(isstring(id) and #id > 0 and #id <= 32 and id:match("^[%w_]+$"), "Invalid class ID")
     assert(not classes[id], "Duplicate class ID: " .. id)
-    assert(HVM.Teams.GetConfig(definition.Team), "Unknown class team")
+    local side=HVM.Teams.GetConfig(definition.Team)
+    assert(side and side.IsAdministrative~=true, "Unknown or administrative class team")
     assert(not definition.EntityClass or definition.Backend ~= "player", "NPC class needs an explicit backend")
     assert(not definition.Abilities or #definition.Abilities <= 3, "At most three ability slots are supported")
     -- Precache before any player spawns: client PrecacheModel is a no-op.

@@ -76,6 +76,11 @@ p.override=true;packet('bone_manipulate_end',damaged);assert(originalCalls==0)
 p.context=true;assert(hook.Run('CanEditVariable',own,p)==nil)
 packet('bone_manipulate_end',damaged)
 assert(originalCalls==1 and lastNative=='bone_manipulate_end' and lastEnt==damaged and reads==2)
+HVM.AdminDuty={IsSuspended=function()return false end,IsAdministrative=function()return true end,
+ IsRestricted=function()return jail end,IsAuthorizedDuty=function()return not revoke end}
+jail=true;packet('bone_manipulate_end',damaged);assert(originalCalls==1 and reads==0)
+jail=false;revoke=true;packet('bone_manipulate_end',damaged);assert(originalCalls==1 and reads==0)
+revoke=false;HVM.AdminDuty=nil
 ''')
 load("access/sv_contextmenu.lua") # AutoRefresh keeps original native receiver, not stale wrapper.
 lua.execute(r'''
