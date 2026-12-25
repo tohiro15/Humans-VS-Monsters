@@ -84,8 +84,33 @@ end
 -- TAB is visible regardless of PVS. The gameplay NW2 class is unchanged;
 -- one atomic, bounded NW string carries the selected portrait for all clients.
 if SERVER then
+    -- Authoritative overhead role, independent of the client's class
+    -- manifest. Store side, ID, NPC flag and configured title atomically;
+    -- labels must not guess a default class after a partial Lua refresh.
+    function HVM.Classes.PublishNameplateRole(ply,class)
+        local value=""
+        if class and isstring(class.Name) and class.Name~="" then
+            local prefix=tostring(class.Team).."|"..class.ID.."|"..(class.EntityClass and "1" or "0").."|"
+            -- Match only ASCII control bytes; locale-specific %c may split UTF-8.
+            local label=class.Name:gsub("[%z\1-\31\127]"," ")
+            if #prefix+#label>199 then
+                local count=utf8 and utf8.len(label)
+                if count then
+                    local original=label
+                    while #prefix+#label>199 and count>0 do
+                        count=count-1
+                        label=utf8.sub(original,1,count)
+                    end
+                else label="" end
+            end
+            if label~="" then value=prefix..label end
+        end
+        if ply:GetNWString("HVM.NameplateRole","")~=value then ply:SetNWString("HVM.NameplateRole",value) end
+    end
+
     function HVM.Classes.PublishSelection(ply,class,bodyModel)
         ply:SetNW2String("HVM.Class",class and class.ID or "")
+        HVM.Classes.PublishNameplateRole(ply,class)
         local value=""
         if class then
             local prefix=tostring(class.Team).."|"..class.ID.."|"
@@ -98,6 +123,22 @@ if SERVER then
         end
         if ply:GetNWString("HVM.Portrait","")~=value then ply:SetNWString("HVM.Portrait",value) end
     end
+
+    -- Seed the new role for existing players after a gamemode refresh, rather
+    -- than forcing a respawn or overwriting their actual portrait/body model.
+    local function refresh_nameplate_roles()
+        for _,ply in ipairs(player.GetAll()) do
+            if IsValid(ply) then
+                local class=HVM.Classes.Get(ply.HVM_ClassID or ply:GetNW2String("HVM.Class",""))
+                if class and class.Team==ply:Team() then HVM.Classes.PublishNameplateRole(ply,class)
+                elseif not HVM.Teams.GetConfig(ply:Team()) then HVM.Classes.PublishNameplateRole(ply,nil) end
+                -- An empty class registry during partial refresh is temporary;
+                -- don't erase a previously authoritative selected label.
+            end
+        end
+    end
+    HVM.Events.Add("CoreInitialized","HVM.Classes.NameplateRoles",refresh_nameplate_roles)
+    hook.Add("OnReloaded","HVM.Classes.NameplateRoles",refresh_nameplate_roles)
 end
 
 function HVM.Classes.GetPortrait(ply)
@@ -118,6 +159,24 @@ function HVM.Classes.GetPortrait(ply)
         return definition,HVM.Classes.PreviewModel(definition),id
     end
     return nil,nil,""
+end
+
+function HVM.Classes.GetNameplateRole(ply)
+    local role=ply:GetNWString("HVM.NameplateRole","")
+    if isstring(role) and role~="" then
+        local side,id,npc,label=role:match("^(%d+)|([%w_]+)|([01])|(.*)$")
+        if tonumber(side)~=ply:Team() or not label or label=="" then return "",nil end
+        -- During a same-side transition, two replicated snapshots can arrive
+        -- in different frames. Hide a mismatched title, never show old role.
+        local _,_,portraitID,authoritative=HVM.Classes.GetPortrait(ply)
+        if authoritative and portraitID~=id then return "",npc=="1" end
+        return label,npc=="1",id
+    end
+    -- Compatibility with old server snapshots: exact matching selected role
+    -- only; ForPlayer's team-default fallback isn't a presentation fact.
+    local class=HVM.Classes.GetPortrait(ply)
+    if class and class.Team==ply:Team() then return class.Name or "",class.EntityClass~=nil,class.ID end
+    return "",nil
 end
 
 function HVM.Classes.ForPlayer(ply)

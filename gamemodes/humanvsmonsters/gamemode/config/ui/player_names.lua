@@ -7,10 +7,20 @@ return {
     Enabled = true,
     -- HVM: Размер шрифта ника в координатах 3D2D.
     FontSize = 48,
+    -- HVM: Гарнитура с кириллицей, согласована с остальной игровой UI.
+    FontFamily = "PT Sans",
     -- HVM: Насыщенность шрифта (обычно 400 — обычный, 700 — жирный).
-    FontWeight = 600,
-    -- HVM: Размер подзаголовка класса в 3D2D.
-    ClassFontSize = 28,
+    FontWeight = 700,
+    -- HVM: Размер и насыщенность читаемого подзаголовка класса в 3D2D.
+    ClassFontSize = 34,
+    ClassFontWeight = 600,
+    ClassFontFamily = "PT Sans",
+    -- HVM: Название фактически выбранной профессии/класса союзника.
+    ShowClass = true,
+    -- HVM: Маленькая жёлтая корона слева от ника администратора SAM.
+    ShowAdminCrown = true,
+    AdminCrownSize = 33,
+    AdminCrownGap = 9,
     -- HVM: Смещение над телом в игровых единицах.
     HeightOffset = 8,
     -- HVM: Предельная дальность отображения в единицах Source.

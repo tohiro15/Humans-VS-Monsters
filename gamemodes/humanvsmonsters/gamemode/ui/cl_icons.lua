@@ -22,6 +22,24 @@ function HVM.UI.DrawCommunicationIcon(kind,x,y,size,tint)
         surface.DrawRect(x+size*.32,y+size*.88,size*.36,size*.06)
     end
 end
+-- Three pointed solid crown with a separate flat base; readable at a
+-- small 3D2D scale, without an emoji/font fallback or fuzzy texture.
+function HVM.UI.DrawAdminCrown(x,y,size,tint)
+    draw.NoTexture()
+    surface.SetDrawColor(tint)
+    -- Draw convex pieces: surface.DrawPoly does not support a concave crown.
+    local function poly(points)
+        local vertices={}
+        for i,p in ipairs(points) do vertices[i]={x=x+p[1]*size,y=y+p[2]*size} end
+        surface.DrawPoly(vertices)
+    end
+    poly({{.06,.25},{.37,.50},{.13,.50}})
+    poly({{.50,.07},{.69,.50},{.31,.50}})
+    poly({{.94,.25},{.87,.50},{.63,.50}})
+    poly({{.13,.50},{.87,.50},{.79,.76},{.21,.76}})
+    surface.DrawRect(x+size*.21,y+size*.82,size*.58,size*.11)
+end
+
 function HVM.UI.DrawClaw(x, y, size, tint)
     draw.NoTexture()
     surface.SetDrawColor(tint)
@@ -150,7 +168,9 @@ function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
     elseif kind=="ban" then
         circle(.5,.5,.4);line(.23,.23,.77,.77)
     elseif kind=="mute" or kind=="unmute" then
-        polygon({{.08,.38},{.28,.38},{.52,.17},{.52,.83},{.28,.62},{.08,.62}})
+        -- Two convex pieces form a crisp speaker, avoiding a concave DrawPoly.
+        rect(.08,.38,.20,.24)
+        polygon({{.28,.38},{.52,.17},{.52,.83},{.28,.62}})
         if kind=="mute" then line(.63,.35,.92,.66);line(.92,.35,.63,.66)
         else line(.65,.35,.74,.5);line(.74,.5,.65,.65);line(.78,.2,.92,.5);line(.92,.5,.78,.8) end
     elseif kind=="kills" then

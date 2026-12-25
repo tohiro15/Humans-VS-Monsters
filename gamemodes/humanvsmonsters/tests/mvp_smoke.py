@@ -221,6 +221,9 @@ t.Choose(p,1,'fighter')
 assert(p:Team()==1 and p.nw=='fighter' and p.spawns==1)
 local portrait,model,id=HVM.Classes.GetPortrait(p)
 assert(portrait.ID=='fighter' and id=='fighter' and model==portrait.Model)
+local profession,npcClass,roleID=HVM.Classes.GetNameplateRole(p)
+assert(profession==portrait.Name and not npcClass and roleID=='fighter')
+assert(p:GetNWString('HVM.NameplateRole','')=='1|fighter|0|'..portrait.Name)
 HVM.Classes.PublishSelection(p,portrait,'models/actual_variant.mdl')
 local _,actual,identity,authoritative=HVM.Classes.GetPortrait(p)
 assert(actual=='models/actual_variant.mdl' and identity=='fighter' and authoritative)
@@ -241,6 +244,11 @@ now=2
 t.Choose(p,1,'medic')
 assert(p.spawns==2 and p.nw=='medic' and p.HVM_ClassID=='medic')
 assert(p.nw=='medic')
+assert(HVM.Classes.GetNameplateRole(p)==HVM.Classes.Get('medic').Name)
+local storedRole=p:GetNWString('HVM.NameplateRole','')
+p:SetNWString('HVM.NameplateRole','')
+hook.Run('OnReloaded')
+assert(p:GetNWString('HVM.NameplateRole','')==storedRole)
 for _,weapon in ipairs(HVM.Classes.Get('medic').Weapons) do assert(p.given[weapon]) end
 -- Reapplying exactly the active class/loadout must not offer a free refill.
 p.HVM_TeamPickerOpen=true

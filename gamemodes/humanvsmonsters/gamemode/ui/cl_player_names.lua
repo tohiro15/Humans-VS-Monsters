@@ -22,9 +22,12 @@ concommand.Add("hvm_test_communication_icons",function(_,_,args)
         or "[HVM] Обычные индикаторы восстановлены.")
 end)
 
-for _, font in ipairs({{"Name",config.FontSize,config.FontWeight},{"Class",config.ClassFontSize,500}}) do
+for _, font in ipairs({
+    {"Name",config.FontSize,config.FontWeight,config.FontFamily or "PT Sans"},
+    {"Class",config.ClassFontSize,config.ClassFontWeight or 600,config.ClassFontFamily or "PT Sans"},
+}) do
     surface.CreateFont("HVM.PlayerNames."..font[1],{
-        font="Roboto",size=math.max(12,math.min(128,font[2])),weight=font[3],antialias=true,extended=true
+        font=font[4],size=math.max(12,math.min(128,font[2])),weight=font[3],antialias=true,extended=true
     })
 end
 
@@ -34,10 +37,14 @@ hook.Remove("PostPlayerDraw",HOOK_ID..".DrawFriendlyNames")
 
 local function draw_target(viewer, viewerEntity, target, maxDistance, testMode)
     if not IsValid(target) or target==viewer or not target:Alive() or target:Team()~=viewer:Team() then return end
+    -- SAM cloak applies to the actual Player. A possessed NPC can still be
+    -- a separate visible entity, so reject its cloaked owner before resolving
+    -- the body. Never reveal a crown, profession, typing or voice icon.
+    if type(target.sam_get_nwvar)=="function" and target:sam_get_nwvar("cloaked",false)==true then return end
     local entity=ui.PlayerEntity(target)
-    local class=HVM.Classes.ForPlayer(target)
+    local className,npcRole=HVM.Classes.GetNameplateRole(target)
     if not IsValid(entity) or entity:IsDormant() or entity:GetNoDraw() then return end
-    if class and class.EntityClass and entity==target then return end
+    if npcRole and entity==target then return end
     local distance=viewerEntity:GetPos():DistToSqr(entity:GetPos())
     if distance>=maxDistance*maxDistance then return end
     local name=target:Nick()
@@ -54,8 +61,10 @@ local function draw_target(viewer, viewerEntity, target, maxDistance, testMode)
     local typing=config.ShowTyping~=false and (target:IsTyping() or (target.GetNW2Bool and target:GetNW2Bool("HVM.ChatTyping",false)))
     local speaking=config.ShowVoice~=false and target:IsSpeaking()
     if testMode~=nil then typing,speaking=testMode==0,testMode==0 end
+    local admin=config.ShowAdminCrown~=false and target:IsAdmin()
+    if config.ShowClass==false then className="" end
     cam.Start3D2D(position,Angle(0,angles.y-90,90),config.Scale)
-        ui.DrawNameplate(name,class and class.Name or "",ui.Accent(target:Team()),config,opacity,typing,speaking)
+        ui.DrawNameplate(name,className,ui.Accent(target:Team()),config,opacity,typing,speaking,admin)
     cam.End3D2D()
 end
 

@@ -11,6 +11,13 @@ scoreboard.Rows = {}
 scoreboard.Signature = nil
 scoreboard.SelectedPlayer = nil
 scoreboard.ExpandedByTeam = scoreboard.ExpandedByTeam or {}
+-- Native voice blocking aliases bots' shared SteamID ("BOT"). Bots have no
+-- human microphone; keep their test/visual mute state local per connection,
+-- never call the native voice mute API for them.
+scoreboard.BotVoiceMuted = scoreboard.BotVoiceMuted or {}
+hook.Add("EntityRemoved","HVM.Scoreboard.BotVoiceMuted",function(entity)
+    scoreboard.BotVoiceMuted[entity]=nil
+end)
 
 local C = {
     Background = HVM.UI.Theme.Background,
@@ -44,6 +51,39 @@ local function ping_tint(ping)
     return theme.PingPoor or Color(255,103,114)
 end
 local function opacity(color,alpha) return Color(color.r,color.g,color.b,alpha) end
+local rankColors={
+    staff=Color(251,204,82), vip=Color(143,216,185),
+    user=Color(161,177,194), custom=Color(174,199,230)
+}
+local function player_rank(ply)
+    -- SAM stores its actual rank separately from engine GetUserGroup.
+    -- IsAdmin follows SAM inheritance; a rank's display name is not a permission.
+    local raw=type(ply.sam_getrank)=="function" and ply:sam_getrank()
+        or (type(ply.GetUserGroup)=="function" and ply:GetUserGroup()) or "user"
+    if not isstring(raw) or raw=="" then raw="user" end
+    -- ASCII control bytes only: locale-sensitive %c can split Cyrillic UTF-8.
+    raw=raw:gsub("[%z\1-\31\127]"," "):gsub("^ +",""):gsub(" +$","")
+    if raw=="" then raw="user" end
+    local key=string.lower(raw)
+    local labels=HVM.Config.UI.Scoreboard.RankLabels or {}
+    local label=labels[key] or raw
+    if not isstring(label) or label=="" then label=raw end
+    label=label:gsub("[%z\1-\31\127]"," ")
+    local staff=ply:IsAdmin()==true
+    local vip=key=="vip" or (type(ply.CheckGroup)=="function" and ply:CheckGroup("vip"))
+    local kind=staff and "staff" or (vip and "vip" or (key=="user" and "user" or "custom"))
+    return label,kind,raw
+end
+local function rank_badge(x,y,w,h,label,kind)
+    if w<1 then return end
+    local tint=rankColors[kind] or rankColors.user
+    ui.AngularPanel(x,y,w,h,opacity(tint,48))
+    local crown=kind=="staff" and w>=36 and ui.DrawAdminCrown
+    if crown then ui.DrawAdminCrown(x+5,y+(h-14)/2,14,tint) end
+    local left=crown and 23 or 6
+    draw.SimpleText(ui.FitText(label,"HVM.Scoreboard.Meta",math.max(1,w-left-5)),
+        "HVM.Scoreboard.Meta",x+left,y+h/2,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+end
 
 local function icon_button(button, label, icon, tint, filled)
     button.Paint=function(self,w,h)
@@ -195,11 +235,13 @@ end
 
 local function player_signature(ply)
     local class,_,portraitID=HVM.Classes.GetPortrait(ply)
+    local label,kind,rank=player_rank(ply)
     -- UserID distinguishes a newly joined bot/player reusing an entity index;
     -- length-safe nickname quoting avoids separator collisions.
     return table.concat({tostring(ply:Team()),tostring(ply:EntIndex()),tostring(ply:UserID()),
         ply:SteamID64() or "",string.format("%q",ply:Nick()),tostring(get_model_path(ply)),
-        portraitID or "",class and class.ID or "",class and class.Name or ""},"\31")
+        portraitID or "",class and class.ID or "",class and class.Name or "",
+        string.format("%q",rank),string.format("%q",label),kind},"\31")
 end
 
 local function profile_signature(ply, rowSignature)
@@ -212,11 +254,20 @@ local function profile_signature(ply, rowSignature)
 end
 
 local function roster_snapshot()
+    -- EntityRemoved is the normal cleanup; this also handles stale/reused
+    -- entities after Lua refresh, bot rejoin or UserID changes.
+    for bot,uid in pairs(scoreboard.BotVoiceMuted) do
+        if not IsValid(bot) or not bot:IsBot() or bot:UserID()~=uid then
+            scoreboard.BotVoiceMuted[bot]=nil
+        end
+    end
     local grouped,signatures={},{}
     local teams=HVM.Teams.List()
     for _,config in ipairs(teams) do grouped[config.ID]={} end
     local players=player.GetAll()
+    local admins=0
     for _,ply in ipairs(players) do
+        if IsValid(ply) and ply:IsAdmin() then admins=admins+1 end
         local group=IsValid(ply) and grouped[ply:Team()]
         if group then group[#group+1]=ply;signatures[ply]=player_signature(ply) end
     end
@@ -227,7 +278,7 @@ local function roster_snapshot()
             return an<bn
         end)
     end
-    return teams,grouped,signatures,#players
+    return teams,grouped,signatures,#players,admins
 end
 local function header_height()
     return math.max(32,tonumber(HVM.Config.UI.Scoreboard.TeamHeaderHeight) or 40)
@@ -356,17 +407,18 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
         nameLeft=size+12
     end
 
+    -- Leave an aligned local-voice slot to the right of the ping column.
+    -- The own row reserves the same space but has no self-mute control.
+    local voiceReserve=36
     local ping = vgui.Create("DLabel", row)
-    ping:Dock(RIGHT)
-    ping:DockMargin(5, 0, 5, 0)
-    ping:SetWide(52)
+    ping:SetSize(52,row:GetTall())
     ping:SetFont("HVM.Scoreboard.Meta")
     ping:SetTextColor(C.Text)
     ping:SetContentAlignment(5)
     ping:SetMouseInputEnabled(false)
     row.PingLabel = ping
     local pingIcon=vgui.Create("DPanel",row)
-    pingIcon:SetPos(math.max(0,row:GetWide()-75),19)
+    pingIcon:SetPos(math.max(0,row:GetWide()-75-voiceReserve),19)
     pingIcon:SetSize(18,18)
     pingIcon:SetMouseInputEnabled(false)
     pingIcon.Paint=function(_,w,h)
@@ -375,9 +427,61 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     end
     row.PingIcon=pingIcon
 
+    -- Native GMod local voice mute (same API as the stock scoreboard).
+    -- No command, admin permission, HVM.TextMuted update or server packet.
+    if targetPlayer~=LocalPlayer() then
+        local targetUserID=targetPlayer:UserID()
+        local targetBot=targetPlayer:IsBot()
+        local mute=vgui.Create("DButton",row)
+        mute:SetText("");mute:SetCursor("hand");mute:SetSize(28,28);mute:SetZPos(5)
+        local function valid_target()
+            return IsValid(targetPlayer) and targetPlayer~=LocalPlayer()
+                and targetPlayer:UserID()==targetUserID and targetPlayer:IsBot()==targetBot
+                and (targetBot or (type(targetPlayer.IsMuted)=="function" and type(targetPlayer.SetMuted)=="function"))
+        end
+        local function get_muted()
+            if targetBot then return scoreboard.BotVoiceMuted[targetPlayer]==targetUserID end
+            return targetPlayer:IsMuted()==true
+        end
+        local function refresh_mute(button)
+            local valid=valid_target()
+            local muted=valid and get_muted() or false
+            if button.LocalMuteState~=muted or button.LocalMuteValid~=valid then
+                button.LocalMuteState,button.LocalMuteValid=muted,valid
+                button:SetEnabled(valid)
+                button:SetTooltip(muted and "Включить голос игрока у себя"
+                    or "Отключить голос игрока только у себя")
+            end
+            return muted,valid
+        end
+        mute.Think=function(self) refresh_mute(self) end
+        mute.Paint=function(self,w,h)
+            local muted,valid=refresh_mute(self)
+            local tint=muted and Color(255,132,126) or C.BlueText
+            if not valid then tint=C.MutedText end
+            ui.AngularPanel(0,0,w,h,opacity(tint,self:IsHovered() and 105 or 54))
+            local glyph=math.min(w,h)-8
+            draw_icon(muted and "mute" or "unmute",(w-glyph)/2,(h-glyph)/2,glyph,tint)
+        end
+        mute.DoClick=function(self)
+            if not valid_target() then return end
+            local muted=not get_muted()
+            if targetBot then
+                scoreboard.BotVoiceMuted[targetPlayer]=muted and targetUserID or nil
+            else
+                targetPlayer:SetMuted(muted)
+            end
+            refresh_mute(self)
+            play_ui_sound("ScoreboardPlayerSelect")
+        end
+        mute.OnCursorEntered=function() if valid_target() then play_ui_sound("ScoreboardPlayerHover") end end
+        row.LocalMuteButton=mute
+        refresh_mute(mute)
+    end
+
     local name = vgui.Create("DLabel", row)
     name:SetPos(nameLeft,7)
-    name:SetSize(math.max(20,row:GetWide()-nameLeft-85),22)
+    name:SetSize(math.max(1,row:GetWide()-nameLeft-85-voiceReserve),22)
     name:SetFont("HVM.Scoreboard.PlayerName")
     name:SetTextColor(row.TextColor)
     name:SetText(targetPlayer:Nick())
@@ -393,20 +497,40 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     row.RoleIcon=roleIcon
     local role = vgui.Create("DLabel",row)
     role:SetPos(nameLeft+23,30)
-    role:SetSize(math.max(20,row:GetWide()-nameLeft-108),18)
+    role:SetSize(math.max(1,row:GetWide()-nameLeft-108-voiceReserve),18)
     role:SetFont("HVM.UI.ScoreboardRole")
     role:SetTextColor(C.MutedText)
     role:SetText(class and class.Name or teamConfig.Name)
     role:SetMouseInputEnabled(false)
     row.RoleLabel = role
+
+    -- The rank occupies its own measured slot, not the class or ping column.
+    local rankText,rankKind=player_rank(targetPlayer)
+    local rank=vgui.Create("DPanel",row)
+    rank:SetMouseInputEnabled(false)
+    rank.RankText,rank.RankKind=rankText,rankKind
+    rank.Paint=function(_,w,h) rank_badge(0,0,w,h,rankText,rankKind) end
+    row.RankBadge=rank
     local layout = row.PerformLayout
     row.PerformLayout = function(self,w,h)
         layout(self,w,h)
-        name:SetSize(math.max(20,w-nameLeft-85),22)
-        name:SetText(ui.FitText(targetPlayer:Nick(),"HVM.Scoreboard.PlayerName",math.max(20,w-nameLeft-85)))
-        role:SetSize(math.max(20,w-nameLeft-108),18)
-        role:SetText(ui.FitText(class and class.Name or teamConfig.Name,"HVM.UI.ScoreboardRole",math.max(20,w-nameLeft-108)))
-        pingIcon:SetPos(math.max(0,w-75),(h-18)/2)
+        local room=math.max(0,w-nameLeft-85-voiceReserve)
+        surface.SetFont("HVM.Scoreboard.Meta")
+        local natural=surface.GetTextSize(rankText)+(rankKind=="staff" and 28 or 12)
+        local rankWidth=math.max(0,math.min(146,natural,math.floor(room*.53)))
+        if rankWidth<20 then rankWidth=0 end
+        local nameWidth=math.max(1,room-rankWidth-(rankWidth>0 and 5 or 0))
+        rank:SetVisible(rankWidth>=20)
+        rank:SetPos(nameLeft+room-rankWidth,8);rank:SetSize(rankWidth,20)
+        name:SetSize(nameWidth,22)
+        name:SetText(ui.FitText(targetPlayer:Nick(),"HVM.Scoreboard.PlayerName",nameWidth))
+        local roleWidth=math.max(1,w-nameLeft-108-voiceReserve)
+        role:SetSize(roleWidth,18)
+        role:SetText(ui.FitText(class and class.Name or teamConfig.Name,"HVM.UI.ScoreboardRole",roleWidth))
+        ping:SetPos(math.max(0,w-57-voiceReserve),0)
+        ping:SetSize(52,h)
+        pingIcon:SetPos(math.max(0,w-75-voiceReserve),(h-18)/2)
+        if IsValid(row.LocalMuteButton) then row.LocalMuteButton:SetPos(math.max(0,w-34),(h-28)/2) end
     end
 
     update_row_state(row)
@@ -644,6 +768,17 @@ function scoreboard.BuildProfile(ply)
     end
     y = y + 34
 
+    local rankText,rankKind=player_rank(ply)
+    local rankPanel=vgui.Create("DPanel",canvas)
+    rankPanel:SetPos(16,y);rankPanel:SetSize(profile:GetWide()-32,27)
+    rankPanel.RankText,rankPanel.RankKind=rankText,rankKind
+    rankPanel.Paint=function(_,w,h)
+        local caption="РАНГ: "..rankText
+        rank_badge(0,0,w,h,caption,rankKind)
+    end
+    profile.RankBadge=rankPanel
+    y=y+34
+
     local steamID = ply:IsBot() and "BOT" or ply:SteamID()
     local steamPanel = vgui.Create("DPanel", canvas)
     steamPanel:SetPos(16, y)
@@ -869,8 +1004,9 @@ end
 
 local function refresh_roster()
     if not IsValid(scoreboard.Frame) or not IsValid(scoreboard.Roster) then return end
-    local teams,grouped,signatures,total=roster_snapshot()
+    local teams,grouped,signatures,total,admins=roster_snapshot()
     scoreboard.TotalPlayers=total
+    scoreboard.TotalAdmins=admins
     local existing={}
     for _,section in ipairs(scoreboard.Sections or {}) do
         if IsValid(section) then existing[section.TeamConfig.ID]=section end
@@ -937,10 +1073,17 @@ function scoreboard.Open()
         -- Thin, inset blue/red accents: no oversized stripe outside the frame.
         draw.RoundedBoxEx(2, 14, 8, (w - 28) * 0.5, 2, C.Blue, true, false, false, false)
         draw.RoundedBoxEx(2, 14 + (w - 28) * 0.5, 8, (w - 28) * 0.5, 2, C.Red, false, true, false, false)
-        local badgeW=math.min(156,math.max(76,w*.27))
+        local badgeW=math.min(156,math.max(76,w*.23))
         local badgeX=w-badgeW-15
-        draw.SimpleText(ui.FitText(HVM.Config.General.Name or "Люди VS Монстры","HVM.Scoreboard.Title",math.max(10,badgeX-29)),
+        local adminW=math.min(150,math.max(65,w*.23))
+        local adminX=badgeX-adminW-7
+        draw.SimpleText(ui.FitText(HVM.Config.General.Name or "Люди VS Монстры","HVM.Scoreboard.Title",math.max(10,adminX-29)),
             "HVM.Scoreboard.Title",18,30,C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        ui.AngularPanel(adminX,17,adminW,27,opacity(rankColors.staff,48))
+        if ui.DrawAdminCrown then ui.DrawAdminCrown(adminX+7,20,21,rankColors.staff) end
+        local admins="АДМИНЫ: "..tostring(scoreboard.TotalAdmins or 0)
+        draw.SimpleText(ui.FitText(admins,"HVM.UI.ScoreboardCount",math.max(10,adminW-34)),
+            "HVM.UI.ScoreboardCount",adminX+30,30,rankColors.staff,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         ui.AngularPanel(badgeX,17,badgeW,27,opacity(C.Blue,60))
         draw_icon("players",badgeX+7,20,21,C.BlueText)
         local total="ИГРОКОВ: "..tostring(scoreboard.TotalPlayers or 0)
@@ -1006,6 +1149,7 @@ function scoreboard.Close()
     scoreboard.Signature = nil
     scoreboard.SelectedPlayer = nil
     scoreboard.TotalPlayers=0
+    scoreboard.TotalAdmins=0
     if IsValid(scoreboard.ActionDialog) then scoreboard.ActionDialog:MakePopup()
     else gui.EnableScreenClicker(false) end
 end

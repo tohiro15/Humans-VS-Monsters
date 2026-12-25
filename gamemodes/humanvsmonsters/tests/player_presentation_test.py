@@ -53,7 +53,17 @@ function entityMethods:GetPos() return self.pos end
 function entityMethods:GetModel() return self.model end
 function entityMethods:GetNW2Entity() return self.body end
 function entityMethods:GetNW2String() return self.class and self.class.ID or "" end
-function entityMethods:GetNWString(key,default) return key=="HVM.Portrait" and self.portrait or default end
+function entityMethods:GetNWString(key,default)
+ if key=="HVM.Portrait" then return self.portrait or default end
+ if key=="HVM.NameplateRole" then return self.nameplateRole or default end
+ return default
+end
+function entityMethods:IsAdmin() return self.admin==true or self.superadmin==true end
+function entityMethods:sam_getrank() return self.rank or "user" end
+function entityMethods:sam_get_nwvar(key,default)
+ if key=="cloaked" then return self.cloaked==true end
+ return default
+end
 function entityMethods:IsPlayer() return self.player==true end
 function entityMethods:IsSuperAdmin() return self.superadmin==true end
 function entityMethods:Alive() return not self.dead end
@@ -70,6 +80,17 @@ function entityMethods:IsBot() return true end
 function entityMethods:Frags() return 2 end
 function entityMethods:Deaths() return 1 end
 function entityMethods:Ping() return 30 end
+-- Simulate the actual observed GMod engine alias: all BOT SteamIDs share
+-- one previously muted native state. Real players retain individual state.
+nativeBotMute=true;nativeBotMuteCalls=0
+function entityMethods:IsMuted()
+ if self:IsBot() then return nativeBotMute end
+ return self.voiceMuted==true
+end
+function entityMethods:SetMuted(value)
+ if self:IsBot() then nativeBotMute=value;nativeBotMuteCalls=nativeBotMuteCalls+1;return end
+ self.voiceMuted=value; self.localMuteCalls=(self.localMuteCalls or 0)+1
+end
 function entityMethods:IsTyping() return self.typing==true end
 function entityMethods:IsSpeaking() return self.speaking==true end
 function entityMethods:WorldSpaceAABB()
@@ -146,6 +167,25 @@ render(false,false,false)
 assert(#texts==3 and texts[1]=='Medic' and texts[3]=='Медик' and not in3d)
 assert(#icons==0)
 assert(lastTrace.start.z==90 and lastPosition.z==72+HVM.Config.UI.PlayerNames.HeightOffset)
+-- Profession survives late client manifest/NW2 delivery, but stale side or class
+-- metadata is not accepted. The crown must reflect the actual SAM admin role.
+local crown,crowns=HVM.UI.DrawAdminCrown,{}
+HVM.UI.DrawAdminCrown=function(x,y,size,color)
+ crowns[#crowns+1]={x=x,y=y,size=size,color=color}
+ crown(x,y,size,color)
+end
+friend.class=nil;friend.portrait="1|builder|human.mdl";friend.nameplateRole="1|builder|0|Строитель"
+texts={};render(false,false,false);assert(#texts==3 and texts[3]=='Строитель')
+friend.nameplateRole="2|builder|0|Wrong";texts={};render(false,false,false);assert(#texts==2)
+friend.nameplateRole="1|medic|0|Медик";texts={};render(false,false,false);assert(#texts==2)
+friend.portrait=nil;friend.nameplateRole=nil;friend.class=human
+friend.admin=true;texts={};render(false,false,false)
+assert(#texts==3 and #crowns==1 and crowns[1].x<0 and crowns[1].color.r>crowns[1].color.b)
+friend.admin=false;friend.superadmin=true;texts={};crowns={};render(false,false,false)
+assert(#crowns==1)
+friend.cloaked=true;friend.typing=true;friend.speaking=true;texts={};crowns={};icons={}
+render(false,false,false);assert(#texts==0 and #crowns==0 and #icons==0)
+friend.cloaked=false;friend.admin=false;friend.superadmin=false;friend.typing=false;friend.speaking=false
 friend.typing=true;texts={};render(false,false,false)
 assert(#icons==1 and icons[1].kind=='typing' and icons[1].y+icons[1].size<0 and #texts==3)
 icons={};friend.typing=false;friend.speaking=true
@@ -188,6 +228,12 @@ render(false,false,false)
 assert(#texts==3 and texts[1]=='Monster' and texts[3]=='Существо')
 assert(#icons==2) -- communication status belongs to the hidden player, drawn over their body
 assert(lastPosition.z==300+HVM.Config.UI.PlayerNames.HeightOffset)
+target.admin=true;target.cloaked=true;texts={};icons={};crowns={}
+render(false,false,false);assert(#texts==0 and #icons==0 and #crowns==0)
+target.cloaked=false;target.class=nil;target.portrait="2|unknown|published_only.mdl"
+target.nameplateRole="2|unknown|1|Монстр из кода"
+render(false,false,false);assert(#texts==3 and texts[3]=='Монстр из кода' and #crowns==1)
+target.class=monster;target.portrait=nil;target.nameplateRole=nil;target.admin=false
 texts={};icons={};target.body.dormant=true;render(false,false,false);assert(#texts==0 and #icons==0)
 target.body.dormant=false;target.body=nil;render(false,false,false);assert(#texts==0)
 target.body=realBody
@@ -217,6 +263,9 @@ function methods:SetScroll(value) self.scroll=value end
 function methods:GetEntity() return nil end -- no actual client model in mocks
 function methods:SetModel(model) self.model=model end
 function methods:SetText(text) self.text=text end
+function methods:SetTooltip(tooltip) self.tooltip=tooltip end
+function methods:SetEnabled(enabled) self.enabled=enabled end
+function methods:IsEnabled() return self.enabled~=false end
 function methods:SetFont(font) self.font=font end
 function methods:SetValue(value) self.value=value end
 function methods:GetValue() return self.value end
@@ -255,6 +304,66 @@ local function rowFor(ply)
 end
 assert(rowFor(target).ModelIcon.model=='actual_drg.mdl')
 assert(HVM.Scoreboard.TotalPlayers==4 and rowFor(target).RoleIcon and rowFor(target).PingIcon)
+assert(HVM.Scoreboard.TotalAdmins==0 and rowFor(friend).RankBadge.RankText=='Игрок')
+-- One bot's visual test mute cannot alias all bots via shared native SteamID.
+-- Old already-muted BOT engine flag is deliberately ignored; it is not reset.
+assert(not rawget(rowFor(viewer),'LocalMuteButton'))
+local voiceButton=rowFor(friend).LocalMuteButton
+assert(voiceButton.enabled and voiceButton.LocalMuteState==false)
+assert(friend:IsMuted() and target:IsMuted() and far:IsMuted())
+assert(not rowFor(target).LocalMuteButton.LocalMuteState and not rowFor(far).LocalMuteButton.LocalMuteState)
+local expectedSelection=HVM.Scoreboard.SelectedPlayer
+local oldRun=RunConsoleCommand
+RunConsoleCommand=function() error("local mute may not run server commands") end
+voiceButton:DoClick()
+rowFor(target).LocalMuteButton:Think();rowFor(far).LocalMuteButton:Think()
+assert(voiceButton.LocalMuteState and not rowFor(target).LocalMuteButton.LocalMuteState and not rowFor(far).LocalMuteButton.LocalMuteState)
+assert(voiceButton.tooltip=='Включить голос игрока у себя' and HVM.Scoreboard.SelectedPlayer==expectedSelection)
+assert(nativeBotMute and nativeBotMuteCalls==0)
+-- Server text mute is independent.
+target.muted=true;target.GetNW2Bool=function(self,key,default) return key=="HVM.TextMuted" and self.muted or default end
+assert(target:GetNW2Bool("HVM.TextMuted",false) and not rowFor(target).LocalMuteButton.LocalMuteState)
+assert(not friend.muted);target.muted=false
+-- UserID changes cannot retain the prior connection's simulated mute.
+friend.uid=102
+voiceButton:DoClick();voiceButton:Think();assert(not voiceButton.enabled)
+callbacks['HVM.Scoreboard.Refresh']()
+local nextButton=rowFor(friend).LocalMuteButton
+assert(nextButton~=voiceButton and nextButton.enabled and not nextButton.LocalMuteState and nativeBotMuteCalls==0)
+nextButton:DoClick();assert(nextButton.LocalMuteState)
+hook.events.EntityRemoved['HVM.Scoreboard.BotVoiceMuted'](friend)
+nextButton:Think();assert(not nextButton.LocalMuteState)
+friend.uid=nil;callbacks['HVM.Scoreboard.Refresh']()
+voiceButton=rowFor(friend).LocalMuteButton;voiceButton:DoClick();assert(voiceButton.LocalMuteState)
+HVM.Scoreboard.Close();HVM.Scoreboard.Open()
+voiceButton=rowFor(friend).LocalMuteButton;assert(voiceButton.LocalMuteState)
+voiceButton:DoClick();assert(not voiceButton.LocalMuteState and nativeBotMuteCalls==0)
+-- A genuine human continues to use the native voice API, never the bot table.
+far.IsBot=function() return false end;far.uid=105;callbacks['HVM.Scoreboard.Refresh']()
+local humanMute=rowFor(far).LocalMuteButton
+assert(humanMute.enabled and not humanMute.LocalMuteState)
+humanMute:DoClick();assert(far:IsMuted() and far.localMuteCalls==1 and nativeBotMuteCalls==0)
+far.voiceMuted=false;humanMute:Think();assert(not humanMute.LocalMuteState)
+humanMute:DoClick();humanMute:DoClick();assert(not far:IsMuted() and far.localMuteCalls==3)
+assert(not HVM.Scoreboard.BotVoiceMuted[far])
+far.IsBot=nil;far.uid=nil;callbacks['HVM.Scoreboard.Refresh']()
+RunConsoleCommand=oldRun
+voiceButton:Paint(28,28)
+-- SAM's current rank overrides the engine's group, including custom and VIP.
+friend.GetUserGroup=function() return 'superadmin' end
+friend.rank='vip';callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(friend).RankBadge.RankText=='VIP' and rowFor(friend).RankBadge.RankKind=='vip' and HVM.Scoreboard.TotalAdmins==0)
+HVM.Scoreboard.SelectedPlayer=friend;HVM.Scoreboard.BuildProfile(friend)
+assert(HVM.Scoreboard.Profile.RankBadge.RankKind=='vip')
+friend.rank='moderator';friend.admin=true;callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(friend).RankBadge.RankText=='moderator' and rowFor(friend).RankBadge.RankKind=='staff')
+assert(HVM.Scoreboard.TotalAdmins==1 and HVM.Scoreboard.Profile.RankBadge.RankText=='moderator')
+friend.rank='superadmin';friend.superadmin=true;callbacks['HVM.Scoreboard.Refresh']()
+assert(rowFor(friend).RankBadge.RankText=='Суперадмин' and HVM.Scoreboard.TotalAdmins==1)
+friend.admin=false;friend.superadmin=false;friend.rank='user';callbacks['HVM.Scoreboard.Refresh']()
+assert(HVM.Scoreboard.TotalAdmins==0 and rowFor(friend).RankBadge.RankKind=='user')
+assert(HVM.Scoreboard.Profile.RankBadge.RankText=='Игрок')
+friend.GetUserGroup=nil
 local drawPoly=surface.DrawPoly;local group={}
 surface.DrawPoly=function(points) group[#group+1]=points end
 HVM.UI.DrawScoreboardIcon('players',0,0,21,Color(174,211,255));surface.DrawPoly=drawPoly
@@ -280,15 +389,23 @@ for _,id in ipairs({'build','repair','fortify','shoot','reload','focus','heal_ot
     'strike','grab','jump','interaction','laugh','swap-mode','deactivate','stomp','locked'}) do
  HVM.UI.DrawCombatAbilityIcon(id,0,0,35,Color(145,224,190))
 end
+HVM.UI.DrawAdminCrown(0,0,33,Color(251,204,82))
 surface.DrawPoly=drawPoly;HVM.UI.DrawAbilityIcon=oldAbility
 assert(rowFor(friend).RoleLabel.font=='HVM.UI.ScoreboardRole' and rowFor(friend).NameLabel.font=='HVM.Scoreboard.PlayerName')
 local joiner=entity(99,'Waiting for picker',0,'human.mdl',50);joiner.player=true
+joiner.rank='admin';joiner.admin=true
 players[#players+1]=joiner;callbacks['HVM.Scoreboard.Refresh']()
-assert(HVM.Scoreboard.TotalPlayers==5 and not rowFor(joiner))
-table.remove(players);callbacks['HVM.Scoreboard.Refresh']();assert(HVM.Scoreboard.TotalPlayers==4)
+assert(HVM.Scoreboard.TotalPlayers==5 and HVM.Scoreboard.TotalAdmins==1 and not rowFor(joiner))
+table.remove(players);callbacks['HVM.Scoreboard.Refresh']()
+assert(HVM.Scoreboard.TotalPlayers==4 and HVM.Scoreboard.TotalAdmins==0)
 surface.GetTextSize=function(text) return py_len(text)*8,18 end
 texts={};local f=HVM.Scoreboard.Frame;f:Paint(f.w,f.h)
-local found=false;for _,text in ipairs(texts) do if text=='ИГРОКОВ: 4' then found=true end end;assert(found)
+local found,foundAdmins=false,false
+for _,text in ipairs(texts) do
+ if text=='ИГРОКОВ: 4' then found=true end
+ if text=='АДМИНЫ: 0' then foundAdmins=true end
+end
+assert(found and foundAdmins)
 assert(rowFor(friend).RoleIcon.w==18 and rowFor(friend).PingIcon.w==18)
 rowFor(friend).RoleIcon:Paint(18,18);rowFor(friend).PingIcon:Paint(18,18)
 local pingQuality=HVM.UI.PingQuality;HVM.UI.PingQuality=nil
@@ -429,5 +546,15 @@ HVM.Scoreboard.Open()
 assert(#played==afterOpen)
 assert(HVM.Scoreboard.Frame:GetWide()<=640 and HVM.Scoreboard.Frame:GetTall()<=480)
 assert(HVM.Scoreboard.Roster:GetWide()>0 and HVM.Scoreboard.Profile:GetWide()>180)
+for _,width in ipairs({300,HVM.Scoreboard.Roster:GetWide()-15,780}) do
+ local row=rowFor(friend);row:PerformLayout(width,56)
+ assert(row.NameLabel.x+row.NameLabel.w<=row.RankBadge.x)
+ assert(row.RankBadge.x+row.RankBadge.w<=row.PingIcon.x-10)
+ assert(row.PingIcon.x+row.PingIcon.w<=row.PingLabel.x)
+ assert(row.PingLabel.x+row.PingLabel.w<row.LocalMuteButton.x)
+ assert(row.LocalMuteButton.x+row.LocalMuteButton.w<=width)
+ assert(row.RoleLabel.y>=row.RankBadge.y+row.RankBadge.h)
+ row.RankBadge:Paint(row.RankBadge.w,row.RankBadge.h)
+end
 ''')
 print("PASS: TAB portraits, total including unassigned, vector icons, quiet sounds, fonts, small resolution, native SAM actions and permission revocation")

@@ -450,11 +450,14 @@ function ui.ModelIcon(parent,model,size,zoom,class,portraitSource)
     return icon
 end
 
-function ui.DrawNameplate(name, className, accent, config, opacity, typing, speaking)
+function ui.DrawNameplate(name, className, accent, config, opacity, typing, speaking, admin)
     local nameFont,classFont="HVM.PlayerNames.Name","HVM.PlayerNames.Class"
     local paddingX,paddingY=config.PaddingX,config.PaddingY
     local maxWidth=math.max(40,config.MaxWidth)
-    name=ui.FitText(name,nameFont,maxWidth)
+    local crown=admin and math.Clamp(config.AdminCrownSize or 33,16,64) or 0
+    local crownGap=crown>0 and math.Clamp(config.AdminCrownGap or 9,4,24) or 0
+    local adornment=crown+crownGap
+    name=ui.FitText(name,nameFont,math.max(20,maxWidth-adornment))
     className=ui.FitText(className,classFont,maxWidth)
     surface.SetFont(nameFont)
     local nw,nh=surface.GetTextSize(name)
@@ -462,7 +465,8 @@ function ui.DrawNameplate(name, className, accent, config, opacity, typing, spea
     local cw,ch=surface.GetTextSize(className)
     local gap=className~="" and config.LineGap or 0
     if className=="" then ch=0 end
-    local w,h=math.max(nw,cw)+paddingX*2,nh+ch+gap+paddingY*2
+    local nameWidth=nw+adornment
+    local w,h=math.max(nameWidth,cw)+paddingX*2,math.max(nh,crown)+ch+gap+paddingY*2
     local count=(typing and 1 or 0)+(speaking and 1 or 0)
     if count>0 then
         local size=math.Clamp(config.CommunicationSize or 48,16,128)
@@ -481,11 +485,20 @@ function ui.DrawNameplate(name, className, accent, config, opacity, typing, spea
         end
     end
     ui.AngularPanel(-w/2,-h,w,h,Color(theme.Background.r,theme.Background.g,theme.Background.b,config.BackgroundAlpha*opacity))
-    draw.SimpleText(name,nameFont,1,-h+paddingY+nh/2+1,Color(0,0,0,150*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-    draw.SimpleText(name,nameFont,0,-h+paddingY+nh/2,Color(theme.Text.r,theme.Text.g,theme.Text.b,255*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    local nameY=-h+paddingY+math.max(nh,crown)/2
+    local nameX=adornment/2
+    if crown>0 then
+        ui.DrawAdminCrown(-nameWidth/2,nameY-crown/2,crown,Color(251,204,82,255*opacity))
+    end
+    draw.SimpleText(name,nameFont,nameX+1,nameY+1,Color(0,0,0,150*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    draw.SimpleText(name,nameFont,nameX,nameY,Color(theme.Text.r,theme.Text.g,theme.Text.b,255*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     if className~="" then
-        draw.SimpleText(className,classFont,0,-h+paddingY+nh+gap+ch/2,
-            Color(accent.r,accent.g,accent.b,230*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        -- Lift the team accent toward the shared high-contrast text color so
+        -- the profession is legible even as the world label becomes small.
+        local color=Color(Lerp(.38,accent.r,theme.Text.r),Lerp(.38,accent.g,theme.Text.g),
+            Lerp(.38,accent.b,theme.Text.b),255*opacity)
+        draw.SimpleText(className,classFont,0,-h+paddingY+math.max(nh,crown)+gap+ch/2,
+            color,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
     surface.SetDrawColor(accent.r,accent.g,accent.b,170*opacity)
     surface.DrawRect(-w/2+paddingX,-2,w-paddingX*2,2)
