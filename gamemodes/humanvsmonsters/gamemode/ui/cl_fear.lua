@@ -108,6 +108,7 @@ local function rounded_fallback(w,h,alpha)
 end
 
 local function paint_vignette()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then lastAlpha=0 return end
     if not eligible() or current<=0 then lastAlpha=0 return end
     local cfg=HVM.Config.Fear
     local maximum=math.Clamp(tonumber(cfg.MaxVignetteAlpha) or 0.62,0,1)

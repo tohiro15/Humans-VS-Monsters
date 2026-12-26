@@ -40,7 +40,7 @@ config.add_menu_setting("Adverts", function(body)
 	local adverts = body:Add("SAM.LabelPanel")
 	adverts:Dock(TOP)
 	adverts:DockMargin(8, 6, 8, 0)
-	adverts:SetLabel("Adverts\n- Random adverts print every 60 seconds\n- Timed adverts can be done like this: {1m} This advert prints every 1 minute")
+	adverts:SetLabel(sam.language.ui("Adverts\n- Random adverts print every 60 seconds\n- Timed adverts can be done like this: {1m} This advert prints every 1 minute"))
 
 	local add_advert = adverts:Add("SAM.Button")
 	add_advert:SetText("+")

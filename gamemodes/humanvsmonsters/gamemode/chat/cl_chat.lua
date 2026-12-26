@@ -1344,6 +1344,7 @@ hook.Add("HUDShouldDraw","HVM.Chat.HideStock",function(name)
     if current() and name=="CHudChat" then return false end
 end)
 hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     if not current() or open or not GetConVar("cl_drawhud"):GetBool() or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then return end
     local sw,sh=ScrW(),ScrH()
     local chatW,chatH=chat_dimensions(sw,sh)

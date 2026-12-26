@@ -75,6 +75,7 @@ hook.Add("HUDShouldDraw", HOOK_ID .. ".HideDefault", function(elementName)
 end)
 
 hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then healthBar.maximum,armorBar.maximum=nil,nil return end
     local config = get_config()
     local ply = LocalPlayer()
     if not config or config.Enabled == false or not IsValid(ply) or not ply:Alive()

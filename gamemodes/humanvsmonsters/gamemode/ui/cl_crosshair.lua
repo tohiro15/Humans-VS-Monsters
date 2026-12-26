@@ -13,6 +13,7 @@ end)
 
 -- Draw our own compact center point during normal gameplay only.
 hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
     local ply = LocalPlayer()
     if not IsValid(ply) or not ply:Alive() or not GetConVar("cl_drawhud"):GetBool()

@@ -72,7 +72,7 @@ function PANEL:SetInfo(info)
 		local pname = info.name
 		if not pname or pname == "" then
 			name:SetTextColor(GetColor("player_list_names_2"))
-			self:SetName("N/A")
+			self:SetName(sam.language.ui("N/A"))
 		else
 			name:SetTextColor(GetColor("player_list_names"))
 			self:SetName(pname)

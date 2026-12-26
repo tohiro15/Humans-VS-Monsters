@@ -20,7 +20,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		title:Dock(TOP)
 		title:DockMargin(10, 10, 0, 0)
 		title:SetFont(SAM_TAB_TITLE_FONT)
-		title:SetText("Commands")
+		title:SetText(sam.language.ui("Commands"))
 		title:SetTextColor(SUI.GetColor("menu_tabs_title"))
 		title:SizeToContents()
 	end
@@ -38,7 +38,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 	local search_entry = left_body:Add("SAM.TextEntry")
 	search_entry:Dock(TOP)
 	search_entry:SetNoBar(true)
-	search_entry:SetPlaceholder("Search...")
+	search_entry:SetPlaceholder(sam.language.ui("Search..."))
 	search_entry:SetRadius(4)
 	search_entry:SetTall(27)
 
@@ -60,7 +60,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 				continue
 			end
 
-			local item = category_list:add_item(v.name, v.category)
+			local item = category_list:add_item(v.name, sam.language.ui(v.category))
 			item:InvalidateParent(true)
 			item.help = v.help
 			item.command = v

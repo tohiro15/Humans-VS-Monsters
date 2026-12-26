@@ -48,7 +48,7 @@ command.new_argument("text")
 			return valid
 		end)
 
-		local hint = argument.hint or "text"
+		local hint = sam.language.ui(argument.hint or "text")
 		if default then
 			hint = hint .. " = " .. tostring(default)
 		end

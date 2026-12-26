@@ -3,6 +3,20 @@ HVM.Onboarding = HVM.Onboarding or {}
 local guide = HVM.Onboarding
 local ui,theme = HVM.UI,HVM.UI.Theme
 local config = HVM.Config.UI.Onboarding
+local function rounds_enabled()
+    return HVM.Config.Rounds and HVM.Config.Rounds.Enabled==true
+end
+local function final_spectator(ply)
+    return rounds_enabled() and IsValid(ply) and TEAM_SPECTATOR~=nil and ply:Team()==TEAM_SPECTATOR
+        and ply:GetNW2Bool("HVM.Round.Participant",false) and ply:GetNW2String("HVM.Round.Status","")=="dead"
+end
+local RULES=table.concat({
+    "Фора: люди ищут укрытие, монстры ждут в логове.",
+    "Охота: люди выигрывают, если кто-то выжил до конца таймера; монстры — если выбили всех.",
+    "Раненого можно поднять удержанием E. Медик быстрее и возвращает больше здоровья. Если не успели — наблюдатель.",
+    "После раунда — итоги; после серии — голосование за карту.",
+    "M — запрос класса/стороны на следующий раунд. Монстры по очереди сервера; место и выход доступны в M. При смене карты очередь сбрасывается."
+},"\n\n")
 
 local function play_open_sound()
     local settings=HVM.Config.UI.Sounds or {}
@@ -16,19 +30,23 @@ end
 
 local function close()
     if IsValid(guide.Frame) then guide.Frame:Remove() end
-    guide.Frame,guide.Pending,guide.Update,guide.Toggle = nil,nil,nil,nil
+    guide.Frame,guide.Pending,guide.Update,guide.Toggle,guide.ManualOpen = nil,nil,nil,nil,false
 end
 close() -- safe client auto-refresh; keep Seen for this connection
 
 local function build(class,manual)
-    local width = math.min(config.Width or 340,ScrW()-32)
+    local showRules=manual and rounds_enabled()
+    local width=math.min(class and (config.Width or 340) or 420,ScrW()-32)
+    local rulesWidth=math.min(390,ScrW()-width-52)
+    local column=showRules and class~=nil and rulesWidth>=270
+    local totalWidth=width+(column and rulesWidth+16 or 0)
     local frame = vgui.Create("DPanel")
-    guide.Frame,guide.Seen = frame,true
+    guide.Frame,guide.Seen,guide.ManualOpen = frame,true,manual==true
     frame:SetAlpha(255)
     frame:SetMouseInputEnabled(false)
     frame:SetKeyboardInputEnabled(false)
     frame:SetZPos(100)
-    local accent = ui.Accent(class.Team)
+    local accent = class and ui.Accent(class.Team) or theme.Text
     local duration=math.Clamp(config.Duration or 10,5,120)
     local slide=math.Clamp(config.SlideDuration or 0.32,0.12,1)
     local remaining=duration
@@ -42,12 +60,13 @@ local function build(class,manual)
             draw.RoundedBox(2,16,h-8,(w-32)*math.Clamp(remaining/duration,0,1),3,accent)
         end
     end
-    local title = ui.Label(frame,ui.FitText(class.Name,"HVM.UI.ClassHeading",width-32),"ClassHeading",theme.Text,30)
+    local title = ui.Label(frame,ui.FitText(class and class.Name or "Раунды","HVM.UI.ClassHeading",width-32),"ClassHeading",theme.Text,30)
     title:Dock(NODOCK)
     title:SetPos(16,14)
     title:SetSize(width-32,30)
-    local side = HVM.Teams.GetConfig(class.Team)
-    local text,height = ui.WrapText(class.StartHint or (side and side.Objective) or "Осмотрись и найди свою команду.","HVM.UI.ClassBody",width-32)
+    local side = class and HVM.Teams.GetConfig(class.Team)
+    local objective=class and (class.StartHint or (side and side.Objective) or "Осмотрись и найди свою команду.") or "Как проходит раунд и когда можно сменить роль."
+    local text,height = ui.WrapText(objective,"HVM.UI.ClassBody",width-32)
     local goal = ui.Label(frame,text,"ClassBody",theme.Muted,height)
     goal:Dock(NODOCK)
     goal:SetWrap(false)
@@ -55,9 +74,11 @@ local function build(class,manual)
     goal:SetSize(width-32,height)
     local y = 60+height
     local count = 0
-    for _,hint in ipairs(HVM.Classes.ActionHints(class)) do
+    local maxActions=math.Clamp(config.MaxActions or 5,1,8)
+    if showRules and not column then maxActions=math.min(maxActions,3) end
+    for _,hint in ipairs(class and HVM.Classes.ActionHints(class) or {}) do
         local ability = hint.Ability
-        if not ability.Locked and count<math.Clamp(config.MaxActions or 5,1,8) then
+        if not ability.Locked and count<maxActions then
             local key = ability.Key or "—"
             surface.SetFont("HVM.UI.Small")
             local keyWidth = math.min(width*0.4,math.max(48,surface.GetTextSize(key)+18))
@@ -74,17 +95,35 @@ local function build(class,manual)
             count,y = count+1,y+36
         end
     end
+    local ruleBottom=0
+    if showRules then
+        local rx,ry,rw=column and width+16 or 16,column and 14 or y+10,column and rulesWidth-16 or width-32
+        if column then
+            local divider=vgui.Create("DPanel",frame)
+            divider:SetPos(width+5,16);divider:SetSize(1,math.min(360,ScrH()-40))
+            divider:SetMouseInputEnabled(false)
+            divider.Paint=function(_,w,h) surface.SetDrawColor(theme.Border);surface.DrawRect(0,0,w,h) end
+        end
+        local ruleTitle=ui.Label(frame,"Правила раунда","ClassHeading",theme.Text,30)
+        ruleTitle:Dock(NODOCK);ruleTitle:SetPos(rx,ry);ruleTitle:SetSize(rw,30)
+        local bodyFont=column and "ClassBody" or "Small"
+        local wrapped,rh=ui.WrapText(RULES,"HVM.UI."..bodyFont,rw)
+        local body=ui.Label(frame,wrapped,bodyFont,theme.Muted,rh)
+        body:Dock(NODOCK);body:SetWrap(false);body:SetContentAlignment(7)
+        body:SetPos(rx,ry+36);body:SetSize(rw,rh)
+        ruleBottom=ry+36+rh+18
+        if not column then y=ruleBottom end
+    end
     local binding = input.LookupBinding("gm_showhelp")
     local helpKey = binding and binding:upper() or "hvm_help"
-    local footer = ui.Label(frame,"WASD — движение · M — сменить роль\nTAB — игроки · "..helpKey.." — памятка\nНажмите "..helpKey..", чтобы скрыть памятку","Small",theme.Muted,60)
-    footer:Dock(NODOCK)
-    footer:SetWrap(false)
-    footer:SetPos(16,y+8)
-    footer:SetSize(width-32,60)
-    local height = y+(manual and 74 or 90)
-    frame:SetSize(width,height)
+    local roleHint=rounds_enabled() and "M — выбор на следующий раунд" or "M — сменить роль"
+    local helpHint=rounds_enabled() and " — памятка и правила" or " — памятка"
+    local footer=ui.Label(frame,"WASD — движение · "..roleHint.."\nTAB — игроки · "..helpKey..helpHint.."\nНажмите "..helpKey..", чтобы скрыть памятку","Small",theme.Muted,60)
+    footer:Dock(NODOCK);footer:SetWrap(false);footer:SetPos(16,y+8);footer:SetSize(width-32,60)
+    local height=math.max(y+(manual and 74 or 90),ruleBottom)
+    frame:SetSize(totalWidth,height)
     local top=math.min(config.Top or 120,math.max(16,ScrH()-height-16))
-    local outsideX=-width-12
+    local outsideX=-totalWidth-12
     frame:SetPos(outsideX,top)
     local lastTime,slideTime=RealTime(),0
     local exiting,playPending,wasVisible=false,true,true
@@ -100,7 +139,13 @@ local function build(class,manual)
         if exiting then
             -- A new deliberate F1 opening is always manual, without a timer,
             -- even when it reverses the automatic first-visit exit.
-            exiting,manual,playPending=false,true,true
+            if rounds_enabled() and not manual then
+                -- A first-visit panel has no rules column. Rebuilding rather
+                -- than only toggling its lifetime makes F1 the full guide.
+                guide.Show(class and class.ID or "",true)
+                return
+            end
+            exiting,manual,playPending=false,true,true;guide.ManualOpen=true
         else
             exiting,playPending=true,false
             if slideTime<=0 or not wasVisible then close() end
@@ -112,11 +157,13 @@ local function build(class,manual)
         local self = frame
         if not IsValid(self) then close() return end
         local ply = LocalPlayer()
-        if config.Enabled==false or not IsValid(ply) or not ply:Alive()
-            or ply:GetNW2String("HVM.Class","")~=class.ID then close() return end
+        if config.Enabled==false or not IsValid(ply) then close() return end
+        if class and (not ply:Alive() or ply:GetNW2String("HVM.Class","")~=class.ID) then close() return end
+        if not class and not (manual and rounds_enabled() and (ply:Alive() or final_spectator(ply))) then close() return end
         local pickerOpen = HVM.TeamPicker and HVM.TeamPicker.IsOpen
         local tabOpen = HVM.Scoreboard and IsValid(HVM.Scoreboard.Frame)
-        local visible=not pickerOpen and not tabOpen and GetConVar("cl_drawhud"):GetBool()
+        local overlay=HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive()
+        local visible=not pickerOpen and not tabOpen and (manual or not overlay) and GetConVar("cl_drawhud"):GetBool()
         local now=RealTime()
         local dt=math.max(0,now-lastTime);lastTime=now
         self:SetVisible(visible)
@@ -172,8 +219,11 @@ hook.Add("Think","HVM.Onboarding.FirstSpawn",function()
         if state==2 then guide.Pending=nil return end
         if state~=1 then return end
     end
-    if not ply:Alive() or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then return end
+    if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
+    if pending.Manual and final_spectator(ply) then guide.Pending=nil;build(nil,true);return end
+    if not ply:Alive() then return end
     local activeID=ply:GetNW2String("HVM.Class","")
+    if pending.Manual and rounds_enabled() and (activeID=="" or not HVM.Classes.Get(activeID)) then guide.Pending=nil;build(nil,true);return end
     if pending.Manual then pending.ClassID=activeID end
     if activeID=="" or activeID~=pending.ClassID then return end
     local class=HVM.Classes.Get(activeID)

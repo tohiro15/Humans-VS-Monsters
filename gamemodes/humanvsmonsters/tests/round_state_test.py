@@ -13,6 +13,9 @@ wire=nil;writes=0
 function SetGlobalString(k,v) assert(k=='HVM.Round.State');wire=v;writes=writes+1 end
 ''')
 server.globals().HVM.Config.Rounds=server.execute((ROOT/"config/gameplay/rounds.lua").read_text("utf-8-sig"))
+# The new beta defaults enable the driver on a fresh map. This focused test
+# deliberately exercises the independent disabled/passive state contract.
+server.execute("assert(HVM.Config.Rounds.Enabled and HVM.Config.Rounds.Automatic and not HVM.Config.Rounds.Preview);HVM.Config.Rounds.Enabled=false;HVM.Config.Rounds.Preview=true")
 def load(runtime,path):
     runtime.execute((ROOT/path).read_text("utf-8-sig"),name=path)
 load(server,"rounds/sh_round_state.lua")
@@ -66,8 +69,11 @@ wire='broken';assert(r.GetState().Phase=='idle' and r.GetRemaining()==0)
 server.execute(r'''
 local r=HVM.Round
 assert(r.SetPhase('finished',10) and not r.SetScores(3,3))
-assert(r.Reset() and r.GetState().Round==1 and r.GetState().Phase=='idle')
-assert(r.Begin(0) and r.GetState().Round==2 and r.GetRemaining()==0)
+assert(r.SetPhase('mapvote',30) and r.SetDeadline(now+5) and r.GetState().EndsAt==now+5)
+assert(r.Reset(true) and r.GetState().Round==1 and r.GetState().Phase=='idle' and r.GetState().HumanScore==2)
+assert(r.Begin(0,true) and r.GetState().Round==2 and r.GetRemaining()==0 and r.GetState().MonsterScore==3)
+assert(r.SetPhase('preparation',0) and r.CancelStart() and r.GetState().Round==1)
+assert(r.ResetMapCounters() and r.GetState().Round==0 and r.GetState().HumanScore==0)
 HVM.Config.Rounds.Enabled=false
 ''')
 load(server,"rounds/sv_round_state.lua")

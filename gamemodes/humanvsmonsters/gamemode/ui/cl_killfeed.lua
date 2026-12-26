@@ -60,6 +60,7 @@ local function clipped_name(value, maxWidth)
 end
 
 function GM:DrawDeathNotice()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     if not GetConVar("cl_drawhud"):GetBool() or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then return end
     local now = RealTime()
     for i = #feed, 1, -1 do

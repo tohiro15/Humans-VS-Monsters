@@ -5,7 +5,7 @@ return {
     -- HVM: Ключ стороны, должен совпадать с Key в teams.lua и папкой класса.
     Category = "monsters",
     -- HVM: false исключает класс из доступного выбора.
-    Enabled = true,
+    Enabled = false,
     -- HVM: Порядок карточек, меньше = раньше.
     Order = 3,
     -- HVM: Отображаемое название класса.

@@ -56,7 +56,7 @@ command.new_argument("number")
 			return number or false
 		end)
 
-		local hint = argument.hint or "number"
+		local hint = sam.language.ui(argument.hint or "number")
 		if argument.default then
 			hint = hint .. " = " .. tostring(argument.default)
 		end

@@ -84,5 +84,23 @@ spawnFails=false;noPhysics=true;fresh();fix(bot);bot:CustomThink()
 assert(created.spawned and created.invalid and not door.removed and not door.sounded)
 ''')
 spawn=(ROOT/"monsters/sv_drg.lua").read_text("utf-8-sig")
-assert 'class.EntityClass=="npc_drg_huggy_wuggy" then drg.FixHuggyDoors(body)' in spawn
+assert 'class.EntityClass=="npc_drg_huggy_wuggy" then' in spawn
+assert 'drg.FixHuggyDoors(body);drg.FixHuggyMelee(body)' in spawn
+lua.execute(r'''
+local body={hits=0,sounds=0,cooldown=0}
+function body:GetCooldown(key)assert(key=="Wat");return self.cooldown end
+function body:SetCooldown(key,v)assert(key=="Wat" and v==1);self.cooldown=v end
+function body:AttackFunction() self.hits=self.hits+1;self.sounds=self.sounds+1 end
+-- Native Workshop animation registers this same callback as SequenceEvent.
+function body:PlaySequence(sequence,rate,face)
+ assert(sequence=="attack1" or sequence=="attack2")
+ assert(rate==1 and face==self.FaceEnemy);self:AttackFunction()
+end
+body.OnMeleeAnims=function(self) self:AttackFunction();self:PlaySequence("attack1",1,self.FaceEnemy) end
+HVM.Monsters.DrG.FixHuggyMelee(body)
+body:OnMeleeAnims();assert(body.hits==1 and body.sounds==1)
+body:OnMeleeAnims();assert(body.hits==1 and body.sounds==1)
+body.cooldown=0;body:OnMeleeAnims();assert(body.hits==2 and body.sounds==2)
+''')
+print("PASS: Huggy single animation-event impact per swing, cooldown unchanged")
 print("PASS: Huggy copies active door submodels/skin and physical replacement, brush doors open, failed creation preserves original, no duplicate")

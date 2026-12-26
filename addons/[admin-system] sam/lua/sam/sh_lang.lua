@@ -88,7 +88,7 @@ do
 			insert(result, Color(236, 240, 241))
 			insert(result, "*")
 			insert(result, Color(13, 130, 223))
-			insert(result, "Console")
+			insert(result, sam.language.ui("Console"))
 		else
 			if sam.type(admin) == "Player" then
 				if CLIENT and LocalPlayer() == admin then
@@ -167,6 +167,30 @@ end
 
 function sam.language.get(key)
 	return Language[key]
+end
+
+-- Only for display labels. Unknown terms fall back to their original string.
+function sam.language.ui(key)
+	local ui = Language.ui
+	if not ui or not isstring(key) then return key end
+	if ui[key] then return ui[key] end
+	local group = key:match("^Commands %- (.+)$")
+	if group then return ui["Commands"] .. " — " .. (ui[group] or group) end
+	group = key:match("^Tools %- (.+)$")
+	if group then return ui["Tools"] .. " — " .. (ui[group] or group) end
+	return key
+end
+
+-- Lua string.lower is ASCII-only; fold Cyrillic for the menu search.
+local ru_upper = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+local ru_lower = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+local ru_case = {}
+for i = 1, #ru_upper, 2 do
+	ru_case[ru_upper:sub(i, i + 1)] = ru_lower:sub(i, i + 1)
+end
+function sam.language.lower(text)
+	local ascii = text:gsub("[A-Z]", function(char) return string.char(string.byte(char) + 32) end)
+	return (ascii:gsub("[\208\209][\128-\191]", ru_case))
 end
 
 function sam.language.Add(key, value)

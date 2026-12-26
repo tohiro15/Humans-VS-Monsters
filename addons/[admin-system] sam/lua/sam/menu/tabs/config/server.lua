@@ -19,7 +19,7 @@ config.add_tab("Server", function(parent)
 		if ispanel(panel) then
 			local setting = server_body:Add("SAM.LabelPanel")
 			setting:DockMargin(8, 6, 8, 0)
-			setting:SetLabel(v.title)
+			setting:SetLabel(sam.language.ui(v.title))
 			setting:SetPanel(panel)
 		end
 

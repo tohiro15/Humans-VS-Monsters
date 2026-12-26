@@ -1,0 +1,603 @@
+"""End-to-end round driver with native-shaped lifecycle mocks.
+Actual shared/server round state, driver, results and MapVote modules.
+No live map change, DB, player or game server effects.
+"""
+from pathlib import Path
+from lupa.lua51 import LuaRuntime
+
+ROOT=Path(__file__).resolve().parents[1]/"gamemode"/"rounds"
+FILES=("sh_round_state.lua","sv_round_state.lua","sv_map_vote.lua","sv_round_results.lua","sv_round_driver.lua")
+COMMON=r'''
+SERVER=true CLIENT=false
+TEAM_UNASSIGNED=0;TEAM_SPECTATOR=1002;MOVETYPE_NONE=0;OBS_MODE_FIXED=3;OBS_MODE_CHASE=5
+IN_ATTACK=1;IN_ATTACK2=2048
+now=100;wire='';map='current';maps={current=true,nextmap=true};maplist={'current.lua','nextmap.lua'}
+function CurTime()return now end
+function math.Clamp(n,a,b)return math.max(a,math.min(b,n))end
+function Color(r,g,b)return {r=r,g=g,b=b}end
+function IsValid(p)return type(p)=='table' and p.valid~=false end
+function SetGlobalString(k,value)assert(k=='HVM.Round.State');wire=value end
+function GetGlobalString(k)return wire end
+local world={IsPlayer=function()return false end}
+game={GetMap=function()return map end,GetWorld=function()return world end}
+file={Exists=function(path,realm)assert(realm=='GAME');return maps[path:match('maps/(.+)%.bsp')]==true end,
+ Find=function(path,realm)assert(realm=='LUA');return maplist end}
+function include(path)return {Round={Title='Next Map',Population={Min=1,Max=128,Recommended=4}}}end
+local classes={human={ID='human',Team=1},monster={ID='monster',Team=2}}
+warnings,changes,pickerBroadcasts,propClears,teamSetups=0,0,0,0,0
+HVM={LuaRoot='hvm/',Constants={Team={HUMANS=1,MONSTERS=2}},Config={
+ Rounds={Enabled=true,Automatic=true,MinPlayers=2,CountBots=true,RoundsPerMap=1,
+ PhaseSeconds={warmup=2,preparation=3,active=60,finished=3},SpawnTimeout=2,MonsterRespawnSeconds=3,
+ Vote={Seconds=30,AllVotedSeconds=5,SubmitCooldown=.2,MaxChoices=3}},
+ Maps={ByName={current={Round={Duration=20,Grace=3,RoundsPerMap=1}}}}},
+ Teams={IsAdministrativeTeam=function(t)return t==3 end,IsPlayableTeam=function(t)return t==1 or t==2 end,
+ CanJoin=function(p,t)return p.canJoin~=false end,CloseForDuty=function(p)p.picker=false end,
+ OpenPicker=function(p)p.picker=true end,BroadcastPickerState=function()pickerBroadcasts=pickerBroadcasts+1 end,
+ AssignBot=function(p)p.assignedBot=true end},
+ Classes={Get=function(id)return classes[id]end,IsAvailable=function(c)return c~=nil end,
+ PublishSelection=function(p,c)p.published=c end,ValidateLoadout=function(c,l)return l or {}end},
+ AdminDuty={IsNonCombatant=function(p)return p.duty==true end},
+ Monsters={Cleanup=function(p)p.cleanup=(p.cleanup or 0)+1 end,AdminPhysical=function(p)return p end},
+ Building={ClearRoundProps=function()propClears=propClears+1 end},
+ Log={Warn=function()warnings=warnings+1 end},Events={}}
+hook={events={}}
+function hook.Add(n,k,f)hook.events[n]=hook.events[n] or {};hook.events[n][k]=f end
+function hook.Remove(n,k)if hook.events[n] then hook.events[n][k]=nil end end
+function hook.Run(n,...)for _,f in pairs(hook.events[n] or {}) do f(...) end end
+function HVM.Events.Add(n,k,f)hook.Add('HVM.'..n,k,f)end
+function HVM.Events.Emit(n,...)hook.Run('HVM.'..n,...)end
+timer={later={}}
+function timer.Simple(t,f)timer.later[#timer.later+1]=f end
+function timers()local list=timer.later;timer.later={};for _,f in ipairs(list)do f()end end
+team={SetUp=function(id,name,color,join)assert(id==TEAM_SPECTATOR and join==false);teamSetups=teamSetups+1 end}
+function RunConsoleCommand(cmd,arg)assert(cmd=='changelevel' and maps[arg]);changes=changes+1;changedMap=arg end
+players={}
+player={GetAll=function()return players end}
+function make(uid,side,bot)
+ local p={uid=uid,team=side,bot=bot,alive=true,valid=true,health=100,HVM_SpawnSerial=1,nw={},
+ HVM_HasChosenTeam=(side==1 or side==2),HVM_ClassID=side==1 and 'human' or side==2 and 'monster' or nil,
+ HVM_AbilityLoadout={}}
+ function p:IsPlayer()return true end
+ function p:IsBot()return self.bot==true end
+ function p:UserID()return self.uid end
+ function p:SteamID64()return string.format('765611979%08d',self.uid)end
+ function p:Nick()return 'Player '..self.uid end
+ function p:Team()return self.team end
+ function p:SetTeam(t)local old=self.team;self.team=t;hook.Run('OnPlayerChangedTeam',self,old,t)end
+ function p:Alive()return self.alive end
+ function p:Health()return self.health end
+ function p:EyeAngles()return self.eye or {p=0,y=0,r=0} end
+ function p:SetNW2Bool(k,v)self.nw[k]=v end
+ function p:SetNW2String(k,v)self.nw[k]=v end
+ function p:StripWeapons()self.stripped=true end
+ function p:RemoveAllAmmo()self.ammoCleared=true end
+ function p:SetNoDraw(v)self.nodraw=v end
+ function p:DrawShadow(v)self.shadow=v end
+ function p:SetNotSolid(v)self.notsolid=v end
+ function p:SetMoveType(v)self.movetype=v end
+ function p:GodEnable()self.god=true end
+ function p:ChatPrint(s)self.notice=s end
+ function p:Spectate(mode)self.obs=mode end
+ function p:SpectateEntity(target)self.target=target end
+ function p:GetObserverMode()return self.obs end
+ function p:GetObserverTarget()return self.target end
+ function p:UnSpectate()self.obs=nil;self.target=nil end
+ function p:KillSilent()self.alive=false;hook.Run('PlayerSilentDeath',self)end
+ function p:Kill()self.alive=false;HVM.Round.HandleDeath(self,world)end
+ function p:Spawn()
+   if self.spawnFail then error('scripted spawn failure') end
+   self.alive=true;self.health=100
+   -- Actual GM:PlayerSpawn invokes this guard before incrementing serial.
+   if HVM.Round.BeforePlayerSpawn(self) then return end
+   self.HVM_SpawnSerial=self.HVM_SpawnSerial+1
+   self.pendingSerial=self.HVM_SpawnSerial
+   self.nodraw=false;self.notsolid=false;self.god=false
+ end
+ function p:Commit()
+   if not self.pendingSerial then return end
+   self.pendingSerial=nil
+   self.HVM_ActiveAbilities=HVM.Classes.ValidateLoadout(HVM.Classes.Get(self.HVM_ClassID),self.HVM_AbilityLoadout)
+   HVM.Events.Emit('PlayerSpawned',self,self.team)
+ end
+ players[#players+1]=p
+ return p
+end
+HVM.KillCredit={Resolve=function(p)return p end,ForceSilent=function(v,credit)
+ v:KillSilent();HVM.Round.HandleDeath(v,credit)
+end}
+util={AddNetworkString=function()end}
+net={receivers={},sent={},read={},writes={}}
+function net.Start(k)net.writes={k}end
+function net.WriteUInt(v,b)assert(type(v)=='number' and v>=0 and v<2^b and v==math.floor(v));net.writes[#net.writes+1]=v end
+function net.WriteBool(v)assert(type(v)=='boolean');net.writes[#net.writes+1]=v end
+function net.WriteFloat(v)net.writes[#net.writes+1]=v end
+function net.WriteString(v)net.writes[#net.writes+1]=v end
+function net.Send(p)net.sent[#net.sent+1]={p=p,values=net.writes}end
+function net.Broadcast()error('must target recipients')end
+function net.Receive(k,f)net.receivers[k]=f end
+function net.ReadUInt(b)return table.remove(net.read,1)end
+function choose(p,id,index)
+ net.read={id,index,128,128};net.receivers['HVM.Round.VoteChoose'](50,p)
+end
+function last(p,key)
+ for i=#net.sent,1,-1 do local e=net.sent[i]
+  if e.p==p and (e.values[1]==key or key=="HVM.Round.ResultsV2" and e.values[1]=="HVM.Round.MatchResultsV3") then return e.values end
+ end
+end
+function tick(t)now=t;HVM.Round.Driver.Tick(now)end
+function snapshot(phase,n,endAt,h,m)
+ local s=HVM.Round.GetState()
+ assert(s.Phase==phase and s.Round==n and s.EndsAt==endAt and s.HumanScore==h and s.MonsterScore==m,
+   ('snapshot %s/%d/%s/%d/%d; wanted %s/%d/%s/%d/%d'):format(s.Phase,s.Round,s.EndsAt,s.HumanScore,s.MonsterScore,phase,n,endAt,h,m))
+ local decoded=HVM.Round.Decode(wire)
+ assert(decoded and decoded.Phase==s.Phase and decoded.Round==s.Round and decoded.EndsAt==s.EndsAt and (not HVM.Config.Rounds.Enabled or decoded.Revision==s.Revision))
+ return s
+end
+function die(p,attacker)assert(p:Alive());p.alive=false;HVM.Round.HandleDeath(p,attacker)end
+function command(p)
+ local cmd={ClearButtons=function(self)self.buttons=true end,ClearMovement=function(self)self.move=true end,
+ SetImpulse=function(self,n)self.impulse=n end,SetViewAngles=function(self,a)self.angles=a end}
+ hook.Run('StartCommand',p,cmd);return cmd
+end
+'''
+DEPENDENCIES=r'''
+local round=HVM.Round
+local holds={}
+round.Space={Unlock=function(p)holds[p]=nil end,Prepare=function(p,rec,mapcfg)
+  if p.failPrepare then return false end;holds[p]={Black=true,Angles={}};return true end,
+ Release=function(p,rec,mapcfg)if p.failRelease then return false end;holds[p]=nil;return true end,
+ SpawnOutside=function(p)return not p.failOutside end,EnsureHuman=function(p)return not p.failHuman end,
+ Clear=function()holds={}end,WarnReset=function()end,Tick=function()end,
+ Lock=function(p,value,hard)holds[p]={Black=value,HardLook=hard,Angles=p:EyeAngles(),Serial=p.HVM_SpawnSerial};return true end,GetHold=function(p)return holds[p]end}
+local down={}
+round.Downed={IsDowned=function(p)return down[p]==true end,IsReviving=function(p)return p.reviving==true end,
+ Clear=function(p)down[p]=nil end,ClearAll=function()down={}end,Tick=function(at)lastDownTick=at end,
+ Begin=function(p,a)if round.SetDowned(p,a) then down[p]=true;p.health=1;return true end return false end}
+'''
+def runtime(config=""):
+    r=LuaRuntime(unpack_returned_tuples=True)
+    r.execute(COMMON)
+    if config:r.execute(config)
+    for name in FILES:
+        r.execute((ROOT/name).read_text("utf-8-sig"))
+    r.execute(DEPENDENCIES)
+    return r
+
+for setting in ("Enabled=false","Automatic=false"):
+    field,value=setting.split("=")
+    r=runtime("HVM.Config.Rounds."+setting)
+    r.execute(r'''
+local round=HVM.Round
+h=make(1,1);m=make(2,2)
+assert(not round.IsDriving() and not round.IsActive() and round.CanChoose(h) and round.CanCombat(h))
+hook.Run('InitPostEntity');tick(100);tick(200)
+snapshot('idle',0,0,0,0)
+assert(teamSetups==0 and propClears==0 and not round.BlockDamage(h,m) and not round.QueueJoin(h))
+''')
+print("PASS: disabled/automatic-off passive contract and no gameplay changes")
+
+r=runtime("HVM.Config.Rounds.MinPlayers=3;HVM.Config.Rounds.CountBots=false")
+r.execute(r'''
+local round=HVM.Round
+local driver=round.Driver
+h1=make(1,1);h2=make(2,1);bot=make(3,2,true)
+assert(not round.IsDriving());hook.Run('InitPostEntity');assert(teamSetups==1 and round.IsDriving())
+tick(100);snapshot('idle',0,0,0,0) -- bots excluded from min population
+HVM.Config.Rounds.CountBots=true
+tick(101);snapshot('warmup',1,103,0,0)
+bot.valid=false;tick(102);snapshot('idle',0,0,0,0) -- no monster -> cancel
+bot.valid=true
+m=make(4,2);h3=make(5,1)
+tick(103);snapshot('warmup',1,105,0,0)
+assert(round.CanChoose(h1) and round.BlockDamage(h1,m) and not round.CanCombat(m))
+tick(105);snapshot('preparation',1,0,0,0)
+assert(propClears==1 and not round.CanChoose(h1))
+for _,p in ipairs({h1,h2,h3,m,bot})do assert(round.GetParticipant(p).Status=='spawning')end
+-- Wrong team or spawn serial cannot commit a real body.
+HVM.Events.Emit('PlayerSpawned',m,1);assert(round.GetParticipant(m).Status=='spawning')
+local serial=m.HVM_SpawnSerial;m.HVM_SpawnSerial=serial-1
+HVM.Events.Emit('PlayerSpawned',m,2);assert(round.GetParticipant(m).Status=='spawning')
+m.HVM_SpawnSerial=serial
+for _,p in ipairs({h1,h2,h3,m,bot})do p:Commit() end
+tick(105);snapshot('preparation',1,108,0,0)
+assert(round.CanInteract(h1) and not round.CanInteract(m) and not round.CanCombat(h1))
+assert(command(m).buttons and not command(h1).buttons and round.BlockDamage(h1,m))
+tick(108);snapshot('active',1,128,0,0)
+assert(round.IsHuntOpen() and round.CanCombat(m) and round.CanInteract(h1) and not round.BlockDamage(h1,m))
+assert(not command(m).buttons and not round.CanChoose(m))
+-- Human survival excludes time downed; helper credited exactly once.
+now=111;assert(round.DirectAction(m,h1));assert(round.GetParticipant(h1).Status=='downed')
+assert(round.GetParticipant(h1).Stats.Survival==3 and not round.CanCombat(h1))
+assert(round.DirectAction(m,h1) and round.GetParticipant(m).Stats.Damage==99)
+now=115;assert(round.SetRevived(h1,h2,35));assert(not round.SetRevived(h1,h2,35))
+assert(round.GetParticipant(h2).Stats.Revives==1 and round.GetParticipant(h2).Stats.Healing==35)
+-- Monster native death and duplicate synthetic death cannot add two kills.
+now=116;die(m,h2);round.HandleDeath(m,h2)
+assert(round.GetParticipant(m).Status=='respawning' and round.GetParticipant(m).Stats.Deaths==1
+  and round.GetParticipant(h2).Stats.Kills==1 and round.HandleDeathThink(m))
+local serial=m.HVM_SpawnSerial;m:Spawn()
+assert(not m:Alive() and m.HVM_SpawnSerial==serial and round.GetParticipant(m).Status=='respawning')
+tick(118);assert(not m:Alive())
+tick(119);assert(round.GetParticipant(m).Status=='spawning' and m.HVM_SpawnSerial==serial+1)
+m:Commit();assert(round.GetParticipant(m).Status=='alive')
+-- Real bleedout emits silent and explicit death; duplicate callbacks idempotent.
+now=120;assert(round.Downed.Begin(h2,m));assert(round.Bleedout(h2,m));timers()
+assert(round.GetParticipant(h2).Status=='dead' and h2.team==TEAM_SPECTATOR and h2.target==h1)
+assert(round.GetParticipant(h2).Stats.Deaths==1 and round.GetParticipant(m).Stats.Kills==1)
+local serial=h2.HVM_SpawnSerial;h2:Spawn()
+assert(h2.team==TEAM_SPECTATOR and not h2:Alive() and h2.HVM_SpawnSerial==serial)
+-- Duty transition withdraws the participant, leaves no votes/results.
+now=121;h3.duty=true;h3:SetTeam(3)
+assert(driver.Records[h3].Status=='withdrawn' and round.GetParticipant(h3)==nil)
+h3.duty=false;assert(round.QueueDutyReturn(h3,{teamID=1,classID='human',loadout={}}))
+assert(h3.team==TEAM_UNASSIGNED and h3.HVM_RoundQueuedJoin and not round.IsVoteEligible(h3))
+late=make(6,1);assert(round.QueueJoin(late) and late.HVM_RoundQueuedJoin and late.team==TEAM_UNASSIGNED)
+-- Downed but not finally dead at round deadline still gives team survival;
+-- personal survival freezes at 3 + (123-115) = 11 s.
+now=123;assert(round.Downed.Begin(h1,m));assert(round.GetParticipant(h1).Stats.Survival==11)
+tick(127);snapshot('active',1,128,0,0)
+tick(128);snapshot('finished',1,131,1,0)
+assert(lastDownTick==128 and driver.Completed==1 and propClears==2 and not round.CanCombat(m))
+assert(command(m).buttons and command(h2).buttons) -- observer native controls consumed
+assert(round.Space.GetHold(h1).HardLook and round.Space.GetHold(m).HardLook)
+assert(command(h1).angles and command(m).angles and command(h2).angles) -- spectators also hard-lock during results
+assert(command(h3).angles and h3.HVM_RoundQueuedJoin)
+local packet=last(h1,'HVM.Round.ResultsV2')
+assert(packet[2]==1 and packet[3]==1 and packet[4]==131 and packet[5]==1 and packet[6]==0 and packet[13]==11)
+assert(last(h2,'HVM.Round.ResultsV2')[8]==1 and last(m,'HVM.Round.ResultsV2')[7]==1)
+assert(last(bot,'HVM.Round.ResultsV2') and not last(h3,'HVM.Round.ResultsV2') and not last(late,'HVM.Round.ResultsV2'))
+tick(131);snapshot('mapvote',1,161,1,0)
+local voteID=driver.VoteID
+assert(last(h2,'HVM.Round.VoteState') and not last(bot,'HVM.Round.VoteState')
+  and not last(h3,'HVM.Round.VoteState') and not last(late,'HVM.Round.VoteState'))
+choose(h1,voteID,1);choose(h2,voteID,1);choose(m,voteID,1)
+tick(131);snapshot('mapvote',1,136,1,0)
+tick(135);assert(changes==0)
+tick(136);assert(changes==1 and changedMap=='nextmap')
+tick(137);assert(changes==1)
+-- Mock changelevel doesn't change map; 15s fail-safe keeps current map and resets.
+tick(151);snapshot('idle',0,0,0,0)
+assert(changes==1 and driver.Completed==0 and not next(driver.Records))
+assert(h2.team==1 and h2.HVM_ClassID=='human' and h3.team==1 and h3.HVM_ClassID=='human')
+assert(late.picker==true and late.team==TEAM_UNASSIGNED and not late.HVM_RoundQueuedJoin)
+''')
+print("PASS: actual warmup/grace/hunt/results/map vote, bot count, spawn permits, direct action/down/revive, death/respawn, spectator, late and duty, scores, exact timer, ranked results, one changelevel and timeout recovery")
+
+for failure in ("throw","timeout","prepare","release"):
+    r=runtime()
+    r.globals().failure=failure
+    r.execute(r'''
+local round=HVM.Round
+h=make(1,1);m=make(2,2)
+hook.Run('InitPostEntity');tick(100)
+if failure=='throw' then m.spawnFail=true end
+if failure=='prepare' then m.failPrepare=true end
+if failure=='release' then m.failRelease=true end
+tick(102);snapshot('preparation',1,0,0,0)
+h:Commit()
+if failure~='timeout' and failure~='throw' then m:Commit() end
+tick(102)
+if failure=='timeout' then tick(104)
+elseif failure=='release' then tick(105) end
+snapshot('idle',0,0,0,0)
+assert(not next(round.Driver.Records) and not next(round.Driver.Permits))
+assert(warnings>0 and propClears>=2 and not last(h,'HVM.Round.ResultsV2') and changes==0)
+m.spawnFail=false;m:Commit();assert(not round.GetParticipant(m))
+''')
+print("PASS: transactional spawn exception/timeout/failure, unsafe den and exit cancel without extra life or results")
+
+r=runtime()
+r.execute(r'''
+local round=HVM.Round
+h=make(1,1);h2=make(2,1);m=make(3,2)
+hook.Run('InitPostEntity');tick(100);tick(102);h:Commit();h2:Commit();m:Commit()
+tick(102);tick(105);snapshot('active',1,125,0,0)
+-- Unauthorized direct Spawn on living participant withdraws and queues instead
+-- of resetting a combat life or entering results.
+local serial=h.HVM_SpawnSerial;h:Spawn()
+assert(h.HVM_SpawnSerial==serial and h.HVM_RoundQueuedJoin and round.Driver.Records[h].Status=='withdrawn')
+assert(round.GetParticipant(h)==nil and not round.CanCombat(h))
+now=106;die(h2,m);tick(106);snapshot('finished',1,109,0,1)
+assert(not last(h,'HVM.Round.ResultsV2') and last(h2,'HVM.Round.ResultsV2')[3]==2)
+maplist={'current.lua'};tick(109);snapshot('idle',0,0,0,0)
+assert(round.Driver.Completed==0 and changes==0 and h.team==1 and h2.team==1)
+-- Driver disable while active clears published state, props, participants.
+tick(110);tick(112);h:Commit();h2:Commit();m:Commit();tick(112);tick(115)
+snapshot('active',1,135,0,0)
+local oldClears=propClears;HVM.Config.Rounds.Enabled=false;tick(116)
+snapshot('idle',0,0,0,0)
+assert(not round.IsDriving() and not next(round.Driver.Records) and propClears==oldClears+1)
+''')
+print("PASS: living direct spawn, monster victory, no-map reset, disable clears state/props")
+
+
+# The driver may tick just after expiry (scheduler delay). Withdrawal must not
+# accrue survival after the published hunt deadline.
+r=runtime()
+r.execute(r'''
+local round=HVM.Round
+h=make(1,1);h2=make(2,1);m=make(3,2)
+hook.Run('InitPostEntity');tick(100);tick(102);h:Commit();h2:Commit();m:Commit()
+tick(102);tick(105);snapshot('active',1,125,0,0)
+now=127;h.duty=true;h:SetTeam(3)
+assert(round.Driver.Records[h].Stats.Survival==20)
+tick(127);snapshot('finished',1,130,1,0)
+assert(last(h2,'HVM.Round.ResultsV2')[13]==20 and not last(h,'HVM.Round.ResultsV2'))
+''')
+print("PASS: delayed driver tick caps survival at the published hunt deadline")
+
+# Team outcome is evaluated at the hunt cutoff, not at a delayed Think tick.
+# Current authority still excludes a withdrawn/disconnected player from result
+# recipients; a post-cutoff death must not increase personal or killer stats.
+for event in ("duty","disconnect","death"):
+    r=runtime()
+    r.globals().event=event
+    r.execute(r'''
+local round=HVM.Round
+h=make(1,1);m=make(2,2)
+hook.Run('InitPostEntity');tick(100);tick(102);h:Commit();m:Commit()
+tick(102);tick(105);snapshot('active',1,125,0,0)
+now=127
+local rec=round.GetParticipant(h)
+if event=='duty' then h.duty=true;h:SetTeam(3)
+elseif event=='disconnect' then hook.Run('PlayerDisconnected',h);h.valid=false
+else die(h,m);round.HandleDeath(h,m);timers() end
+assert(rec.Stats.Survival==20 and rec.Stats.Deaths==0 and round.GetParticipant(m).Stats.Kills==0)
+tick(127);snapshot('finished',1,130,1,0)
+local mp=last(m,'HVM.Round.ResultsV2')
+assert(mp and mp[3]==1 and mp[7]==0)
+if event=='death' then
+ local hp=last(h,'HVM.Round.ResultsV2')
+ assert(hp and hp[3]==1 and hp[8]==0 and hp[13]==20)
+else assert(not last(h,'HVM.Round.ResultsV2')) end
+''')
+print("PASS: last-human duty/disconnect/external death after cutoff cannot change team outcome or personal deaths/kills")
+
+r=runtime()
+r.execute(r'''
+local round=HVM.Round
+h=make(1,1);m=make(2,2);admin=make(3,3);admin.duty=true
+hook.Run('InitPostEntity');tick(100);tick(102);h:Commit();m:Commit()
+tick(102);tick(105);snapshot('active',1,125,0,0)
+-- Mock the real attached NPC body and make native Cleanup detach it.
+local nativeCleanup=HVM.Monsters.Cleanup
+HVM.Monsters.Cleanup=function(p)nativeCleanup(p);p.body=nil end
+m.body={valid=true}
+local serial=m.HVM_SpawnSerial;local adminSerial=admin.HVM_SpawnSerial
+local clean=m.cleanup or 0
+now=106;hook.Run('PreCleanupMap')
+snapshot('idle',1,0,0,0)
+assert(round.Driver.Cleaning and not m.body and m.cleanup==clean+1
+ and m.HVM_SpawnSerial==serial+1 and not next(round.Driver.Records) and not next(round.Driver.Permits))
+assert(h.HVM_RoundQueuedJoin and m.HVM_RoundQueuedJoin and m.HVM_RoundQueuedSelection.ClassID=='monster')
+assert(admin.team==3 and admin.HVM_SpawnSerial==adminSerial and not admin.HVM_RoundQueuedJoin and not admin.cleanup)
+-- Old deferred provider event during cleanup cannot re-create a participant.
+HVM.Events.Emit('PlayerSpawned',m,2);assert(not round.GetParticipant(m))
+tick(107);snapshot('idle',1,0,0,0)
+hook.Run('PostCleanupMap');tick(108)
+snapshot('warmup',2,110,0,0)
+assert(not round.Driver.Cleaning and not h.HVM_RoundQueuedJoin and not m.HVM_RoundQueuedJoin
+ and h.HVM_HasChosenTeam and m.HVM_HasChosenTeam and m.HVM_SpawnSerial==serial+2)
+assert(admin.team==3 and admin.HVM_SpawnSerial==adminSerial and not admin.cleanup)
+''')
+print("PASS: external cleanup detaches body before removal, invalidates provider serial, pauses driver, restores next warmup and never mutates admin")
+
+for completes in (True,False):
+    r=runtime()
+    r.globals().completes=completes
+    r.execute(r'''
+local round=HVM.Round
+h=make(1,1);m=make(2,2)
+hook.Run('InitPostEntity');tick(100);snapshot('warmup',1,102,0,0)
+m.HVM_PendingSelection={}
+tick(102);snapshot('warmup',1,102,0,0)
+assert(round.Driver.WarmupWaitUntil==104 and not next(round.Driver.Records))
+if completes then
+ m.HVM_PendingSelection=nil;tick(103);snapshot('preparation',1,0,0,0)
+ assert(round.GetParticipant(m).Status=='spawning')
+else
+ tick(104);snapshot('idle',0,0,0,0)
+ assert(not next(round.Driver.Records) and not round.Driver.WarmupWaitUntil)
+end
+''')
+print("PASS: warmup waits for pending class transaction only until the configured bounded timeout")
+
+# Real physical NPC death is timestamped before the deferred player proxy.
+# A terminal driver cannot publish once before receiving that native credit.
+for transfer in (True,False):
+    r=runtime()
+    r.globals().transfer=transfer
+    r.execute(r'''
+local round=HVM.Round
+h=make(1,1);m=make(2,2)
+hook.Run('InitPostEntity');tick(100);tick(102);h:Commit();m:Commit()
+tick(102);tick(105);snapshot('active',1,125,0,0)
+now=124.9
+local session={deathCredit={attacker=h}}
+round.NoteBodyFatal(m,session)
+assert(round.GetParticipant(m).PendingBodyFatal.At==124.9 and not round.IsFinalizing(m))
+tick(125);snapshot('active',1,125,0,0)
+assert(round.Driver.FatalWaitUntil==125.5 and not round.IsHuntOpen() and not last(h,'HVM.Round.ResultsV2'))
+if transfer then
+ now=125.25;m.HVM_RoundBodyDeathTransfer=true
+ assert(round.IsFinalizing(m));die(m,nil);round.HandleDeath(m,h)
+ m.HVM_RoundBodyDeathTransfer=nil;tick(125.25);snapshot('finished',1,128.25,1,0)
+else
+ tick(125.25);snapshot('active',1,125,0,0)
+ tick(125.5);snapshot('finished',1,128.5,1,0)
+end
+assert(round.GetParticipant(h).Stats.Kills==1 and round.GetParticipant(m).Stats.Deaths==1
+ and round.GetParticipant(m).DeathAt==124.9 and not m:Alive())
+assert(last(h,'HVM.Round.ResultsV2')[7]==1 and last(m,'HVM.Round.ResultsV2')[8]==1)
+''')
+print("PASS: physical body fatal before cutoff, bounded native transfer wait, actual kill credit once and timeout fallback")
+
+for final_death in (True,False):
+    r=runtime("HVM.Config.Rounds.MonsterRespawnSeconds=0")
+    r.globals().final_death=final_death
+    r.execute(r'''
+local round=HVM.Round
+h=make(1,1);m=make(2,2)
+hook.Run('InitPostEntity');tick(100);tick(102);h:Commit();m:Commit()
+tick(102);tick(105);snapshot('active',1,125,0,0)
+now=107
+if final_death then die(m,h) else hook.Run('PlayerDisconnected',m);m.valid=false end
+tick(107)
+if final_death then
+ snapshot('finished',1,110,1,0);assert(round.Driver.Completed==1 and last(h,'HVM.Round.ResultsV2')[3]==1)
+else
+ snapshot('finished',1,110,0,0);assert(round.Driver.Completed==0 and last(h,'HVM.Round.ResultsV2')[3]==0)
+end
+''')
+print("PASS: elimination of last nonrespawning monster wins early; all-monster withdrawal is draw")
+
+r=runtime()
+r.execute(r'''
+local round=HVM.Round
+dead=make(1,1);ally1=make(2,1);ally2=make(3,1);enemy=make(4,2)
+hook.Run('InitPostEntity');tick(100);tick(102)
+for _,p in ipairs({dead,ally1,ally2,enemy}) do p:Commit() end
+tick(102);tick(105);snapshot('active',1,125,0,0)
+now=106;die(dead,enemy)
+assert(dead.target==ally1 and dead.obs==OBS_MODE_CHASE)
+-- Native camera escape attempts must be overridden and buttons consumed.
+dead.obs=6;dead.target=enemy
+local cmd=command(dead);assert(cmd.buttons and cmd.move and dead.target==ally1 and dead.obs==OBS_MODE_CHASE)
+local function press(key)
+ local cmd={KeyDown=function(_,k)return key==k end,ClearButtons=function(self) self.buttons=true end,
+ ClearMovement=function(self) self.move=true end}
+ hook.Run('StartCommand',dead,cmd);assert(cmd.buttons and cmd.move)
+end
+press(IN_ATTACK);assert(dead.target==ally2)
+press(IN_ATTACK);assert(dead.target==ally2) -- held input, not a new click
+press(0);press(IN_ATTACK2);assert(dead.target==ally1)
+-- A live former ally has switched side before the next Think; camera may not
+-- continue to reveal that enemy, nor target a stale/mismatched body.
+ally1:SetTeam(2)
+ally2.body={valid=true}
+HVM.Monsters.AdminPhysical=function(p)return p.body or p end
+command(dead);assert(dead.target==ally2.body and dead.obs==OBS_MODE_CHASE)
+local newBody={valid=true};ally2.body=newBody
+command(dead);assert(dead.target==newBody)
+ally2.duty=true;ally2:SetTeam(3)
+command(dead);assert(dead.obs==OBS_MODE_FIXED and not IsValid(dead.target))
+dead.obs=6;dead.target=enemy;command(dead)
+assert(dead.obs==OBS_MODE_FIXED and not IsValid(dead.target))
+''')
+print("PASS: spectator bounds to live same-team current participants/body/mode, native controls consumed, no stale target/free roam")
+
+for stale in ("class","ability"):
+    r=runtime()
+    r.globals().stale=stale
+    r.execute(r'''
+local round=HVM.Round
+h=make(1,1);m=make(2,2)
+m.HVM_ClassID='human' -- stale class from wrong team cannot start a roster
+hook.Run('InitPostEntity');tick(100);snapshot('idle',0,0,0,0)
+m.HVM_ClassID='monster';m.HVM_AbilityLoadout={'abilityA'}
+tick(101);snapshot('warmup',1,103,0,0)
+tick(103);snapshot('preparation',1,0,0,0)
+h:Commit()
+if stale=='class' then m.HVM_ClassID='human'
+else m.HVM_AbilityLoadout={'abilityB'} end
+m:Commit()
+assert(not round.GetParticipant(m) and round.Driver.Records[m].Status=='withdrawn'
+ and m.HVM_RoundQueuedJoin and not round.CanCombat(m))
+tick(103);snapshot('idle',0,0,0,0)
+assert(not last(m,'HVM.Round.ResultsV2') and not next(round.Driver.Records))
+''')
+print("PASS: stale cross-team class excluded, mismatched committed class/loadout withdraw and cancel")
+
+r=runtime("HVM.Config.Maps.ByName.current.Round.RoundsPerMap=2")
+r.execute(r'''
+local round=HVM.Round
+local driver=round.Driver
+h=make(1,1);m=make(2,2)
+local busy=true
+local calls={}
+round.Queue={ApplyBoundary=function(token,rotation)
+ local p=round.GetState().Phase
+ assert(p=="idle" or p=="warmup")
+ calls[#calls+1]={token,rotation}
+ return busy
+end}
+hook.Run("InitPostEntity")
+tick(100);snapshot("idle",0,0,0,0)
+assert(calls[#calls][1]==0 and not calls[#calls][2])
+busy=false;tick(101);snapshot("warmup",1,103,0,0)
+busy=true;tick(103);snapshot("warmup",1,103,0,0) -- pending selection prevented roster snapshot
+busy=false;tick(104);snapshot("preparation",1,0,0,0)
+h:Commit();m:Commit();tick(104);snapshot("preparation",1,107,0,0)
+tick(107);snapshot("active",1,127,0,0)
+local before=#calls
+tick(127);snapshot("finished",1,130,1,0)
+assert(#calls==before)
+tick(130);snapshot("idle",1,0,1,0)
+assert(driver.QueueBoundary==1 and driver.QueueRotation)
+busy=true;tick(131);snapshot("idle",1,0,1,0)
+assert(calls[#calls][1]==1 and calls[#calls][2])
+busy=false;tick(132);snapshot("warmup",2,134,1,0)
+assert(calls[#calls][1]==1 and calls[#calls][2])
+''')
+print("PASS: driver serializes queue transactions before roster lock, opens rotation only after a finished hunt")
+
+
+# Actual SAM shared registration, invoked through its native command registry.
+SAM_ROOT=ROOT.parents[2].parent/"addons"/"[admin-system] sam"/"lua"/"sam"
+# ROOT = gamemode/rounds; parents[2] = gamemodes, parent = garrysmod.
+r=runtime("HVM.Config.Maps.ByName.current.Round.RoundsPerMap=3")
+r.execute(r"""
+function isfunction(v)return type(v)=="function"end
+function isbool(v)return type(v)=="boolean"end
+hook.Call=function()end
+permissions={}
+sam={istable=function(v)return type(v)=="table"end,isstring=function(v)return type(v)=="string"end,
+ language={get=function(v)return v end},permissions={add=function(name,category,rank) permissions[name]={category,rank} end},
+ print=function(...)error("SAM registration failed")end}
+""")
+r.execute((SAM_ROOT/"command/sh_command.lua").read_text("utf-8-sig"))
+r.execute((SAM_ROOT/"modules/hvm_rounds.lua").read_text("utf-8-sig"))
+r.execute(r"""
+local round=HVM.Round
+local er,em=sam.command.get_command("endround"),sam.command.get_command("endmatch")
+assert(er.category=="Utility" and em.category=="Utility" and not er.menu_hide and not em.menu_hide)
+assert(er.permission=="hvm_end_round" and em.permission=="hvm_end_match")
+assert(permissions[er.permission][1]=="Commands - Utility" and permissions[em.permission][2]=="admin")
+assert(#er.args==0 and #em.args==0)
+h=make(1,1);m=make(2,2);admin=make(3,3)
+er.on_execute(admin);assert(admin.notice and not round.IsDriving())
+hook.Run("InitPostEntity");tick(100);snapshot("warmup",1,102,0,0)
+em.on_execute(admin);snapshot("warmup",1,102,0,0) -- do not award an unplayed round
+tick(102);h:Commit();m:Commit();tick(102);tick(105);snapshot("active",1,125,0,0)
+now=110;er.on_execute(admin);assert(round.GetState().EndsAt==110)
+er.on_execute(admin);tick(110);snapshot("finished",1,113,1,0)
+assert(round.Driver.Completed==1 and last(h,"HVM.Round.ResultsV2")[1]=="HVM.Round.ResultsV2")
+tick(113);snapshot("idle",1,0,1,0) -- endround is not endmatch
+tick(114);tick(116);h:Commit();m:Commit();tick(116);tick(119)
+snapshot("active",2,139,1,0)
+now=121;em.on_execute(admin);assert(round.GetState().EndsAt==121)
+em.on_execute(admin);tick(121);snapshot("finished",2,124,2,0)
+assert(round.Driver.Completed==2 and last(h,"HVM.Round.MatchResultsV3"))
+assert(not last(admin,"HVM.Round.MatchResultsV3"))
+em.on_execute(admin);snapshot("finished",2,124,2,0)
+tick(124);snapshot("mapvote",2,154,2,0)
+assert(last(h,"HVM.Round.VoteState") and last(m,"HVM.Round.VoteState") and not last(admin,"HVM.Round.VoteState"))
+er.on_execute(admin);em.on_execute(admin);snapshot("mapvote",2,154,2,0)
+""")
+print("PASS: native SAM Utility commands, distinct rank permissions, endround continues series, endmatch publishes final results then map vote")
+
+r=runtime("HVM.Config.Maps.ByName.current.Round.RoundsPerMap=3")
+r.execute(r"""
+local round=HVM.Round
+h=make(1,1);m=make(2,2)
+hook.Run("InitPostEntity");tick(100);tick(102);h:Commit();m:Commit();tick(102);tick(105)
+tick(125);snapshot("finished",1,128,1,0)
+now=126;assert(round.AdminEndMatch());snapshot("finished",1,129,1,0)
+assert(round.Driver.Completed==1 and last(h,"HVM.Round.MatchResultsV3"))
+assert(not round.AdminEndMatch())
+-- If there is no other valid map, the match still resets safely.
+maplist={"current.lua"}
+tick(129);snapshot("idle",0,0,0,0)
+assert(not round.Driver.ForceMatchEnd and not round.Driver.LastFinal)
+""")
+print("PASS: promote displayed results without duplicate score, safe reset when no alternative map")

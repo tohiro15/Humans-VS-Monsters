@@ -279,7 +279,10 @@ local function roster_snapshot()
         end
     end
     local grouped,signatures={},{}
-    local teams=HVM.Teams.List()
+    local teams={}
+    for _,config in ipairs(HVM.Teams.List()) do teams[#teams+1]=config end
+    local spectator=HVM.Round and HVM.Round.GetSpectatorConfig and HVM.Round.GetSpectatorConfig()
+    if spectator then teams[#teams+1]=spectator end
     for _,config in ipairs(teams) do grouped[config.ID]={} end
     local players=player.GetAll()
     local admins=0
@@ -299,7 +302,7 @@ local function roster_snapshot()
     -- section so the approved two-team layout remains unchanged.
     local visible={}
     for _,side in ipairs(teams) do
-        if side.IsAdministrative~=true or #grouped[side.ID]>0 then visible[#visible+1]=side end
+        if (side.IsAdministrative~=true and side.IsSpectator~=true) or #grouped[side.ID]>0 then visible[#visible+1]=side end
     end
     return visible,grouped,signatures,#players,admins
 end
@@ -774,6 +777,9 @@ function scoreboard.BuildProfile(ply)
     end
 
     local y = 34
+    -- Capture presentation data while the entity is valid. The selected
+    -- player can disconnect between roster refresh and the next Paint.
+    local teamID=ply:Team()
     local config=HVM.Config.UI.Scoreboard
     local previewHeight=math.min(tonumber(config.ProfilePreviewHeight) or 150,math.max(100,profile:GetWide()*0.55))
     local model = get_model_path(ply)
@@ -787,7 +793,7 @@ function scoreboard.BuildProfile(ply)
         local class=HVM.Classes.GetPortrait(ply)
         HVM.UI.ModelPose(preview,class,38)
         local drawModel = preview.Paint
-        local art = class and class.Art or (ply:Team()==HVM.Constants.Team.MONSTERS and "faction_monsters" or "faction_humans")
+        local art = class and class.Art or (teamID==HVM.Constants.Team.MONSTERS and "faction_monsters" or "faction_humans")
         preview.Paint = function(self,w,h)
             HVM.UI.RoundedImage(8,0,0,w,h,function() HVM.UI.DrawArtwork(art,0,0,w,h,75) end)
             return drawModel(self,w,h)
@@ -805,18 +811,28 @@ function scoreboard.BuildProfile(ply)
     name:SetMouseInputEnabled(false)
     y = y + 31
 
-    local teamConfig = HVM.Teams.GetConfig(ply:Team())
+    local teamConfig = HVM.Teams.GetConfig(teamID)
+    if not teamConfig and teamID==TEAM_SPECTATOR and HVM.Round and HVM.Round.GetSpectatorConfig then
+        teamConfig=HVM.Round.GetSpectatorConfig()
+    end
     local class = HVM.Classes.GetPortrait(ply)
     local teamLabel = vgui.Create("DPanel", canvas)
     teamLabel:SetPos(16, y)
     teamLabel:SetSize(profile:GetWide() - 32, 25)
-    teamLabel.Paint = function(_, w, h)
+    teamLabel.HVMProfileTeam=true
+    local teamIcon=teamID==HVM.Constants.Team.MONSTERS and "monster" or "role"
+    local classCaption=class and class.Name or (teamConfig and teamConfig.Name or "Неизвестно")
+    teamLabel.Paint = function(self, w, h)
         local tc = teamConfig and teamConfig.Color or C.MutedText
         draw.RoundedBox(6,0,0,w,h,opacity(tc,32))
         if teamConfig and teamConfig.IsAdministrative and ui.DrawAdminCrown then ui.DrawAdminCrown(7,(h-20)/2,20,tc)
-        else draw_icon(ply:Team()==HVM.Constants.Team.MONSTERS and "monster" or "role",7,(h-20)/2,20,tc) end
-        local caption = class and class.Name or (teamConfig and teamConfig.Name or "Неизвестно")
-        draw.SimpleText(ui.FitText(caption,"HVM.UI.ScoreboardRole",math.max(10,w-38)),
+        else draw_icon(teamIcon,7,(h-20)/2,20,tc) end
+        local width,revision=math.max(10,w-38),ui.TextLayoutRevision
+        if self.HVMFitWidth~=width or self.HVMFitRevision~=revision then
+            self.HVMFitWidth,self.HVMFitRevision=width,revision
+            self.HVMFitCaption=ui.FitText(classCaption,"HVM.UI.ScoreboardRole",width)
+        end
+        draw.SimpleText(self.HVMFitCaption,
             "HVM.UI.ScoreboardRole",31,h*.5,
             teamConfig and (teamConfig.TextColor or tc) or C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
@@ -964,10 +980,12 @@ local function layout_sections()
         if not IsValid(scoreboard.Roster) or #sections == 0 then return end
         local w, h = scoreboard.Roster:GetSize()
         local localID = IsValid(LocalPlayer()) and LocalPlayer():Team() or -1
-        if HVM.Teams.IsAdministrativeTeam(localID) then localID=-1 end
+        if HVM.Teams.IsAdministrativeTeam(localID) or localID==TEAM_SPECTATOR then localID=-1 end
         table.sort(sections, function(a, b)
             local aAdmin,bAdmin=a.TeamConfig.IsAdministrative==true,b.TeamConfig.IsAdministrative==true
             if aAdmin~=bAdmin then return not aAdmin end
+            local aSpec,bSpec=a.TeamConfig.IsSpectator==true,b.TeamConfig.IsSpectator==true
+            if aSpec~=bSpec then return not aSpec end
             if (a.TeamConfig.ID == localID) ~= (b.TeamConfig.ID == localID) then
                 return a.TeamConfig.ID == localID
             end

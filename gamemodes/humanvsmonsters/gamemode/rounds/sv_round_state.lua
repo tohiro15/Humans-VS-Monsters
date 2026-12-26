@@ -1,4 +1,4 @@
--- HumanVsMonsters | Server-only round state foundation, not a match driver.
+-- HumanVsMonsters | Server-only atomic state; sv_round_driver owns transitions.
 local round=HVM.Round
 local phase=round.Phase
 local function enabled() return (HVM.Config.Rounds or {}).Enabled==true end
@@ -31,6 +31,7 @@ local allowed={
     [phase.WARMUP]=phase.PREPARATION,
     [phase.PREPARATION]=phase.ACTIVE,
     [phase.ACTIVE]=phase.FINISHED,
+    [phase.FINISHED]=phase.MAPVOTE,
 }
 -- AutoRefresh keeps an already-enabled state; disabled mode always starts
 -- idle. No timer, spawn, team switch, scoring hook, or client command exists.
@@ -38,13 +39,14 @@ local state=round._State
 if not enabled() or not round.IsValidState(state) then state=round.DefaultState() end
 publish(state)
 
-function round.Begin(duration)
+function round.Begin(duration,keepScores)
     if not enabled() then return false,"rounds disabled" end
     local current=round._State
     if current.Phase~=phase.IDLE and current.Phase~=phase.FINISHED then return false,"round already in progress" end
     local ends=deadline(phase.WARMUP,duration)
     if ends==nil or current.Round>=2147483647 then return false,"invalid duration or round number" end
-    return update(current,{Phase=phase.WARMUP,Round=current.Round+1,EndsAt=ends,HumanScore=0,MonsterScore=0})
+    return update(current,{Phase=phase.WARMUP,Round=current.Round+1,EndsAt=ends,
+        HumanScore=keepScores and current.HumanScore or 0,MonsterScore=keepScores and current.MonsterScore or 0})
 end
 
 function round.SetPhase(nextPhase,duration)
@@ -67,8 +69,33 @@ function round.SetScores(human,monster)
     return update(current,{HumanScore=human,MonsterScore=monster})
 end
 
-function round.Reset()
+-- Driver may shorten/establish a deadline without changing phase.
+function round.SetDeadline(endsAt)
+    if not enabled() then return false end
+    local current=round._State
+    if current.Phase==phase.IDLE or type(endsAt)~="number" or endsAt~=endsAt or endsAt<0 or endsAt>=math.huge then return false end
+    if current.EndsAt==endsAt then return true end
+    return update(current,{EndsAt=endsAt})
+end
+function round.CancelStart()
+    if not enabled() then return false end
+    local current=round._State
+    if current.Phase~=phase.WARMUP and current.Phase~=phase.PREPARATION then return false end
+    return update(current,{Phase=phase.IDLE,Round=math.max(0,current.Round-1),EndsAt=0})
+end
+function round.Reset(keepScores)
     if not enabled() then return false,"rounds disabled" end
     local current=round._State
-    return update(current,{Phase=phase.IDLE,EndsAt=0,HumanScore=0,MonsterScore=0})
+    return update(current,{Phase=phase.IDLE,EndsAt=0,HumanScore=keepScores and current.HumanScore or 0,
+        MonsterScore=keepScores and current.MonsterScore or 0})
+end
+function round.ResetMapCounters()
+    if not enabled() then return false end
+    return update(round._State,{Phase=phase.IDLE,Round=0,EndsAt=0,HumanScore=0,MonsterScore=0})
+end
+-- Explicit disabling/recovery may publish idle even when the edited config
+-- no longer enables gameplay. Never keep a stale live deadline on clients.
+function round.PublishIdle()
+    local current=round._State or round.DefaultState()
+    return update(current,{Phase=phase.IDLE,Round=0,EndsAt=0,HumanScore=0,MonsterScore=0})
 end

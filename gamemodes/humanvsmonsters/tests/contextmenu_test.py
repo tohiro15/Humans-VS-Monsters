@@ -76,6 +76,13 @@ p.override=true;packet('bone_manipulate_end',damaged);assert(originalCalls==0)
 p.context=true;assert(hook.Run('CanEditVariable',own,p)==nil)
 packet('bone_manipulate_end',damaged)
 assert(originalCalls==1 and lastNative=='bone_manipulate_end' and lastEnt==damaged and reads==2)
+-- C permission cannot bypass lock through the native raw descriptor path.
+HVM.Round={CanInteract=function()return false end}
+for _,name in ipairs({'keepupright_stop','bone_manipulate_end','remove'}) do
+ packet(name,damaged);assert(originalCalls==1 and reads==0 and not damaged.removed)
+end
+assert(hook.Run('CanEditVariable',own,p)==false)
+HVM.Round=nil
 HVM.AdminDuty={IsSuspended=function()return false end,IsAdministrative=function()return true end,
  IsRestricted=function()return jail end,IsAuthorizedDuty=function()return not revoke end}
 jail=true;packet('bone_manipulate_end',damaged);assert(originalCalls==1 and reads==0)

@@ -20,7 +20,7 @@ command.new_argument("map")
 		maps:SetTall(25)
 
 		if argument.optional then
-			maps:AddChoice("None", nil, true)
+			maps:AddChoice(sam.language.ui("None"), "None", true)
 		end
 
 		for _, map_name in ipairs(sam.get_global("Maps")) do
@@ -29,12 +29,12 @@ command.new_argument("map")
 			end
 		end
 
-		function maps:OnSelect(_, value)
-			set_result(value)
+		function maps:OnSelect(_, value, data)
+			set_result(data or value)
 		end
 
 		local value = argument.optional and "None" or maps:GetOptionText(1)
-		maps:SetValue(value)
+		maps:SetValue(argument.optional and sam.language.ui("None") or value)
 		maps:OnSelect(nil, value)
 
 		return maps

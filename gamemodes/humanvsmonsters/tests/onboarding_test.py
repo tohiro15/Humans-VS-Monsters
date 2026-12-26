@@ -147,6 +147,20 @@ receivers['HVM.Onboarding.Help']()
 now=now+0.4;tick();assert(guide.Frame==auto and auto.x==16)
 now=now+25;tick();assert(guide.Frame==auto and auto.x==16)
 receivers['HVM.Onboarding.Help']();now=now+0.4;tick();assert(not guide.Frame)
+-- With real rounds, reversing an auto exit must build the full rule guide.
+HVM.Config.Rounds={Enabled=true}
+guide.Seen=nil;p.state=1
+guide.Show('builder');tick();now=now+0.4;tick()
+now=now+10;tick();local oldAuto=guide.Frame;assert(oldAuto and oldAuto.x<16)
+receivers['HVM.Onboarding.Help']();tick()
+assert(oldAuto.invalid and guide.Frame~=oldAuto and guide.ManualOpen)
+local hasRules=false
+for _,panel in ipairs(panels) do
+ if panel.parent==guide.Frame and rawget(panel,"text")=="Правила раунда" then hasRules=true end
+end
+assert(hasRules)
+receivers['HVM.Onboarding.Help']();assert(not guide.Frame)
+HVM.Config.Rounds=nil
 guide.Seen=nil;p.state=0
 guide.Show('builder');tick();assert(guide.Pending and not guide.Pending.Manual)
 receivers['HVM.Onboarding.Help']();tick();assert(guide.Frame) -- F1 promotes stalled auto guide, not cancel

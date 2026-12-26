@@ -65,6 +65,7 @@ end
 
 function monsters.BodyDied(ply, session, damage)
     if not IsValid(ply) or ply.HVM_BodySession ~= session then return end
+    if HVM.Round and HVM.Round.NoteBodyDeath then HVM.Round.NoteBodyDeath(ply,session,damage) end
     -- Snapshot the engine's shared DamageInfo before deletion. If CallOnRemove
     -- fired first, a subsequent explicit death notice can still fill the record
     -- before the sole deferred player death; first real damage wins.
@@ -73,6 +74,7 @@ function monsters.BodyDied(ply, session, damage)
         attacker=HVM.KillCredit and HVM.KillCredit.Resolve(attacker) or monsters.ResolvePlayer(attacker) or attacker
         session.deathCredit={attacker=attacker,inflictor=damage:GetInflictor(),damageType=damage:GetDamageType()}
     end
+    if HVM.Round and HVM.Round.NoteBodyFatal then HVM.Round.NoteBodyFatal(ply,session) end
     if session.dying then return end
     session.dying=true
     timer.Simple(0, function()
@@ -88,10 +90,23 @@ function monsters.BodyDied(ply, session, damage)
         hit:SetInflictor(IsValid(inflictor) and inflictor or attacker)
         hit:SetDamageType(credit.damageType or DMG_GENERIC)
         hit:SetDamage((ply:Health() + ply:Armor() + 1) * 10)
-        ply:TakeDamageInfo(hit)
+        -- This is a carrier for the actual NPC death/killfeed, NOT real
+        -- damage dealt to a second body. The metrics layer ignores it.
+        ply.HVM_RoundBodyDeathTransfer=true
+        local ok,err=pcall(ply.TakeDamageInfo,ply,hit)
+        if not ok then HVM.Log.Warn("Body death transfer: "..tostring(err)) end
         if IsValid(ply) and ply:Alive() and ply.HVM_SpawnSerial == serial then
-            if HVM.KillCredit then HVM.KillCredit.ForceSilent(ply,attacker,IsValid(inflictor) and inflictor or attacker)
-            else ply:Kill() end
+            local fallbackOK,fallbackErr
+            if HVM.KillCredit then fallbackOK,fallbackErr=pcall(HVM.KillCredit.ForceSilent,ply,attacker,IsValid(inflictor) and inflictor or attacker)
+            else fallbackOK,fallbackErr=pcall(ply.Kill,ply) end
+            if not fallbackOK then HVM.Log.Warn("Body death fallback: "..tostring(fallbackErr)) end
+        end
+        if IsValid(ply) then
+            if HVM.Round and HVM.Round.CompleteBodyTransfer then
+                local completeOK,completeErr=pcall(HVM.Round.CompleteBodyTransfer,ply,session)
+                if not completeOK then HVM.Log.Warn("[Round] Body transfer completion: "..tostring(completeErr)) end
+            end
+            ply.HVM_RoundBodyDeathTransfer=nil
         end
     end)
 end

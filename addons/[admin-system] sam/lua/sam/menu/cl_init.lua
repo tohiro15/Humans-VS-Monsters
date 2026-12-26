@@ -59,6 +59,16 @@ local GetColor = SUI.GetColor
 
 sam.menu = {}
 
+-- Keep SUI generic, localize SAM-specific confirmation dialogs here.
+function sam.menu.create_querybox()
+	local box = vgui.Create("SAM.QueryBox")
+	box.save:SetText(sam.language.ui("SAVE"))
+	box.cancel:SetText(sam.language.ui("CANCEL"))
+	box.save:SetWide(SUI.Scale(118))
+	box.cancel:SetWide(SUI.Scale(92))
+	return box
+end
+
 local tabs = {}
 function sam.menu.add_tab(icon, func, check, pos)
 	local tab = {

@@ -39,7 +39,7 @@ config.add_tab("Reports", function(parent)
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("Enable")
+		setting:SetLabel(sam.language.ui("Enable"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		local enable = setting:Add("SAM.ToggleButton")
@@ -49,7 +49,7 @@ config.add_tab("Reports", function(parent)
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("Commands")
+		setting:SetLabel(sam.language.ui("Commands"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		local entry = setting:Add("SAM.TextEntry")
@@ -69,7 +69,7 @@ config.add_tab("Reports", function(parent)
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("Max Reports (Number of reports that can show on your screen)")
+		setting:SetLabel(sam.language.ui("Max Reports (Number of reports that can show on your screen)"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		number_entry(setting, "Reports.MaxReports", 4)
@@ -78,7 +78,7 @@ config.add_tab("Reports", function(parent)
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("Auto Close Time (Time to wait before automatically closing claimed reports)")
+		setting:SetLabel(sam.language.ui("Auto Close Time (Time to wait before automatically closing claimed reports)"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		local entry = setting:Add("SAM.TextEntry")
@@ -97,7 +97,7 @@ config.add_tab("Reports", function(parent)
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("Always Show (Show the popups even if you are not on duty)")
+		setting:SetLabel(sam.language.ui("Always Show (Show the popups even if you are not on duty)"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		local enable = setting:Add("SAM.ToggleButton")
@@ -107,7 +107,7 @@ config.add_tab("Reports", function(parent)
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("On Duty Jobs")
+		setting:SetLabel(sam.language.ui("On Duty Jobs"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		local entry = setting:Add("SAM.TextEntry")
@@ -127,20 +127,29 @@ config.add_tab("Reports", function(parent)
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("Position")
+		setting:SetLabel(sam.language.ui("Position"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		local combo = setting:Add("SAM.ComboBox")
-		combo:SetWide(60)
-		combo:AddChoice("Left", nil, true)
-		combo:AddChoice("Right")
+		combo:SetWide(100)
+		combo:AddChoice(sam.language.ui("Left"), "Left", true)
+		combo:AddChoice(sam.language.ui("Right"), "Right")
+		local set_value = combo.SetValue
+		function combo:SetValue(value)
+			return set_value(self, sam.language.ui(value))
+		end
 		combo:SetConfig("Reports.Position", "Left")
+		function combo:OnSelect(_, _, value)
+			if value == "Left" or value == "Right" then
+				config.set("Reports.Position", value)
+			end
+		end
 	end
 
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("X Padding")
+		setting:SetLabel(sam.language.ui("X Padding"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		number_entry(setting, "Reports.XPadding", 5)
@@ -149,7 +158,7 @@ config.add_tab("Reports", function(parent)
 	do
 		local setting = body:Add("SAM.LabelPanel")
 		setting:Dock(TOP)
-		setting:SetLabel("Y Padding")
+		setting:SetLabel(sam.language.ui("Y Padding"))
 		setting:DockMargin(8, 6, 8, 0)
 
 		number_entry(setting, "Reports.YPadding", 5)

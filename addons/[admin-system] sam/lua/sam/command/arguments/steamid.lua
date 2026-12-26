@@ -37,7 +37,7 @@ command.new_argument("steamid")
 		local steamid = check_steamid(input)
 		if not steamid then
 			ply:sam_send_message("invalid", {
-				S = "steamid/steamid64", S_2 = input
+				S = sam.language.ui("steamid/steamid64"), S_2 = input
 			})
 			return false
 		end
@@ -84,7 +84,7 @@ command.new_argument("steamid")
 		local steamid_entry = buttons:Add("SAM.TextEntry")
 		steamid_entry:SetTall(25)
 		steamid_entry:SetUpdateOnType(true)
-		steamid_entry:SetPlaceholder("steamid/steamid64")
+		steamid_entry:SetPlaceholder(sam.language.ui("steamid/steamid64"))
 
 		steamid_entry:SetCheck(function(steamid)
 			steamid = check_steamid(steamid)

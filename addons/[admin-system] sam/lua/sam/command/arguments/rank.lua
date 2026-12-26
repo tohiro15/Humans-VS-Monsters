@@ -27,7 +27,7 @@ command.new_argument("rank")
 	end)
 
 	:Menu(function(set_result, body, buttons, arg)
-		local current_rank = arg.hint or "select rank"
+		local current_rank = sam.language.ui(arg.hint or "select rank")
 
 		local ranks = buttons:Add("SAM.ComboBox")
 		ranks:SetValue(current_rank)

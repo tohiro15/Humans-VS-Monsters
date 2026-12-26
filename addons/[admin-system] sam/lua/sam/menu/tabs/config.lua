@@ -42,7 +42,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		title:Dock(TOP)
 		title:DockMargin(10, 10, 0, 0)
 		title:SetFont(SAM_TAB_TITLE_FONT)
-		title:SetText("Config")
+		title:SetText(sam.language.ui("Config"))
 		title:SetTextColor(GetColor("menu_tabs_title"))
 		title:SizeToContents()
 
@@ -50,7 +50,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		total:Dock(TOP)
 		total:DockMargin(10, 6, 0, 0)
 		total:SetFont(SAM_TAB_DESC_FONT)
-		total:SetText("Some settings may require a server restart")
+		total:SetText(sam.language.ui("Some settings may require a server restart"))
 		total:SetTextColor(GetColor("menu_tabs_title"))
 		total:SetPos(10, SUI.Scale(40))
 		total:SizeToContents()
@@ -69,7 +69,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 
 	local sheets = {}
 	for _, v in SortedPairsByMemberValue(tabs, "pos") do
-		sheets[v.name] = sheet:AddSheet(v.name, v.func)
+		sheets[v.name] = sheet:AddSheet(sam.language.ui(v.name), v.func)
 	end
 
 	local tab_scroller = sheet.tab_scroller:GetCanvas()

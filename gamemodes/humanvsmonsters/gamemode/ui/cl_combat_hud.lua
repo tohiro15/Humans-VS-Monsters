@@ -28,13 +28,14 @@ local function hud_ready(ply)
 end
 local function ready(ply)
     return hud_ready(ply) and not (HVM.AdminDuty and HVM.AdminDuty.IsAdministrative(ply))
+        and (not HVM.Round or not HVM.Round.CanClientInteract or HVM.Round.CanClientInteract(ply))
 end
 local function selector_ready(ply)
     if not hud_ready(ply) then return false end
     local duty=HVM.AdminDuty
     if duty and duty.IsSuspended and duty.IsSuspended(ply) then return false end
     if duty and duty.IsAdministrative(ply) then return duty.CanEnter(ply)==true end
-    return true
+    return not HVM.Round or not HVM.Round.CanClientInteract or HVM.Round.CanClientInteract(ply)
 end
 local knownPlayer,knownTeam,knownClass
 local function active_class(ply)
@@ -67,6 +68,7 @@ GM.PickupHistory = {}
 local ammo = {}
 local lastPaintFrame
 local function draw_combat()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     local ply = LocalPlayer()
     if not ready(ply) then return end
     local class, body = active_class(ply), HVM.Monsters.GetBody(ply)
@@ -241,6 +243,7 @@ hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,presse
 end)
 
 hook.Add("HUDPaint","HVM.CombatHUD.WeaponList",function()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     local ply=LocalPlayer()
     if not selector_ready(ply) or RealTime()>=switch.Until or IsValid(HVM.Monsters.GetBody(ply)) then return end
     if manipulating_physgun(ply) then reset() return end

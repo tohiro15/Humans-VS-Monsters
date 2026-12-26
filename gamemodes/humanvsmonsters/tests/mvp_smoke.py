@@ -673,6 +673,59 @@ staff.activeWeapon={GetClass=function() return 'gmod_tool' end}
 hooks.StartCommand['HVM.AdminDuty.NonCombatant'](staff,cmd);assert(#removed==0)
 staff.activeWeapon={GetClass=function() return 'weapon_shotgun' end}
 hooks.StartCommand['HVM.AdminDuty.NonCombatant'](staff,cmd);assert(#removed>0)
+-- The exact same input policy is called in client prediction. Fists are
+-- inert instead of playing rapid rejected attack animations.
+removed={};staff.activeWeapon={GetClass=function()return "weapon_fists"end}
+duty.FilterCommand(staff,cmd);assert(#removed>=3)
+staff.grants.hvm_qmenu_drgbase=true
+local possessor=owned_weapon(staff,"drgbase_possessor")
+local possession=owned_weapon(staff,"drgbase_possession")
+assert(duty.CanSelectWeapon(staff,possessor) and not duty.CanSelectWeapon(staff,possession))
+removed={};staff.activeWeapon=possessor;duty.FilterCommand(staff,cmd);assert(#removed==0)
+local manual
+local rawActivations,moves=0,0
+local originalBinds={[77]={{onbuttondown=function()rawActivations=rawActivations+1 end}}}
+local testNPC={IsDrGNextbot=true,GetClass=function()return "npc_fixture"end,PossessionBinds=originalBinds,
+ SetAIDisabled=function(self,v)self.aiDisabled=v end,
+ SetCollisionGroup=function(self,v)self.collision=v end,
+ SetCustomCollisionCheck=function(self,v)self.customCollision=v end,
+ _HandlePossession=function()moves=moves+1 end}
+COLLISION_GROUP_DEBRIS=1
+function testNPC:GetPossessor()return manual==self and staff or nil end
+function testNPC:CanPossess()return true end
+function testNPC:CanDispossess()return true end
+function testNPC:Dispossess()assert(self:CanDispossess(staff));manual=nil;self:OnDispossessed(staff);return "ok" end
+function testNPC:OnContact()error("test body must not manipulate props") end
+staff.DrG_GetPossessing=function()return manual end
+duty.InstallPossessionGate(testNPC)
+assert(testNPC:CanPossess(staff) and not testNPC:CanPossess(user))
+manual=testNPC;testNPC:OnPossessed(staff)
+assert(testNPC.HVM_AdminTestBody and staff.HVM_AdminManualBody==testNPC)
+assert(testNPC.aiDisabled and testNPC.customCollision and testNPC.collision==COLLISION_GROUP_DEBRIS)
+assert(hooks.ShouldCollide["HVM.AdminDuty.DrGTestCollision"](testNPC,user)==false)
+assert(duty.CanSelectWeapon(staff,possession))
+testNPC:OnContact({})
+local oldRoundState=HVM.Round.GetState
+HVM.Round.GetState=function()return {Phase="idle"}end
+testNPC:_HandlePossession();assert(moves==1)
+local rawBind=testNPC.PossessionBinds[77][1].onbuttondown
+assert(rawBind~=originalBinds[77][1].onbuttondown)
+rawBind(testNPC,staff);assert(rawActivations==1)
+HVM.Round.GetState=function()return {Phase="active"}end
+-- Even a previously captured raw callback cannot fire after the phase changes.
+rawBind(testNPC,staff);assert(rawActivations==1)
+testNPC:_HandlePossession();assert(moves==2 and next(testNPC.PossessionBinds)==nil)
+removed={};staff.activeWeapon=possession;duty.FilterCommand(staff,cmd);assert(#removed>=3)
+HVM.Round.GetState=function()return {Phase="idle"}end
+testNPC:_HandlePossession();assert(moves==3 and testNPC.PossessionBinds[77])
+removed={};duty.FilterCommand(staff,cmd);assert(#removed==0)
+HVM.Round.GetState=oldRoundState
+staff.grants.hvm_qmenu_drgbase=false;duty.RecheckManualPossession(staff)
+assert(not manual and not staff.HVM_AdminManualBody and staff.notTarget and staff.notSolid and staff.god)
+assert(not duty.CanSelectWeapon(staff,possessor) and not duty.CanSelectWeapon(staff,possession))
+staff.DrG_GetPossessing=nil
+local managed={IsDrGNextbot=true,HVM_BodyOwner=user,CanPossess=function()return true end}
+duty.InstallPossessionGate(managed);assert(not managed.HVM_AdminPossessionGate)
 staff.grants.hvm_spawnmenu=false
 assert(selectDuty(staff,nil,gun)==true and selectDuty(staff,nil,service)==nil)
 assert(not access.CanOpenMenu(staff) and access.CheckSandboxSpawn('PlayerGiveSWEP',staff,'weapon_shotgun')==false)
@@ -988,6 +1041,62 @@ HVM.Classes.Get('fighter').Enabled=nil
 HVM.Classes.Get('medic').Enabled=nil
 """)
 print("PASS: top-aligned art, blue human accent, one-class carousel and model dragging/back")
+
+# Deferred queue regression: no expensive font or model availability queries
+# in Paint at a stable width, or panel recreation on switching teams.
+lua.execute(r"""
+local picker=HVM.TeamPicker
+local prevState=HVM.Round.GetState
+local phase="preparation"
+HVM.Round.GetState=function() return {Phase=phase,Round=1,EndsAt=now+120} end
+local oldMeasure,oldAvailable=surface.GetTextSize,HVM.Classes.IsAvailable
+local measures,probes=0,0
+surface.GetTextSize=function(...) measures=measures+1;return oldMeasure(...) end
+HVM.Classes.IsAvailable=function(...) probes=probes+1;return oldAvailable(...) end
+local start=#controls
+local state={Enabled=true,Team=0,ClassID="",Position=0,Total=0,Status="",Loadout={}}
+hooks["HVM.Round.QueueState"]["HVM.TeamPicker.Deferred"](state,true)
+assert(picker.QueueOpen and IsValid(picker.QueueFrame))
+local options,buttons,sides={},{},{}
+for i=start+1,#controls do
+ local panel=controls[i]
+ if panel.kind=="DButton" and rawget(panel,"Paint") then
+  buttons[#buttons+1]=panel
+  if panel.HVMQueueRow then options[#options+1]=panel end
+  if panel.HVMQueueTeam then sides[panel.HVMQueueTeam]=panel end
+ end
+end
+assert(#options>0 and #buttons>#options and sides[1] and sides[2])
+local initialPanels=#controls
+sides[1]:DoClick();assert(#controls==initialPanels)
+for _,panel in ipairs(buttons) do panel:Paint(300,58) end
+local warmMeasures=measures
+assert(warmMeasures>0 and probes==0)
+for frame=1,300 do
+ for _,panel in ipairs(buttons) do panel:Paint(300,58) end
+end
+assert(measures==warmMeasures and probes==0,"queue Paint must not remeasure strings or probe providers")
+for _,panel in ipairs(options) do panel:Paint(360,58) end
+assert(measures>warmMeasures);local resizeMeasures=measures
+HVM.UI.TextLayoutRevision=HVM.UI.TextLayoutRevision+1
+for _,panel in ipairs(options) do panel:Paint(360,58) end
+assert(measures>resizeMeasures)
+local count=#controls
+for i=1,10 do
+ sides[2]:DoClick();sides[1]:DoClick()
+ assert(#controls==count and probes==0,"side toggles must reuse panels and avoid model checks")
+end
+local frame=picker.QueueFrame
+phase="active";now=now+.2;hooks.Think["HVM.TeamPicker.QueueLifetime"]()
+assert(picker.QueueFrame==frame)
+phase="finished";now=now+.2;hooks.Think["HVM.TeamPicker.QueueLifetime"]()
+assert(picker.QueueFrame==frame)
+hooks.OnScreenSizeChanged["HVM.TeamPicker.QueueResize"]()
+assert(not picker.QueueOpen and not picker.QueueFrame)
+surface.GetTextSize,HVM.Classes.IsAvailable=oldMeasure,oldAvailable
+HVM.Round.GetState=prevState
+""")
+print("PASS: queue rendered 300 frames with zero repeated measures or model probes; 20 side switches reused all panels")
 lua.execute("""
 local p=LocalPlayer()
 assert(hook.Run('SpawnMenuOpen')==false)

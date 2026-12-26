@@ -157,6 +157,7 @@ local function apply_service_kit(ply,serial)
 end
 function duty.ApplySpawn(ply,serial)
     if not duty.IsAuthorizedDuty(ply) or (serial and ply.HVM_SpawnSerial~=serial) then return false end
+    if duty.StopManualPossession then duty.StopManualPossession(ply) end
     local model=duty.GetModel()
     if not model then return false end
     util.PrecacheModel(model)
@@ -242,6 +243,7 @@ function duty.Exit(ply,forced)
     end
     sample(ply)
     if HVM.AdminSpectate and HVM.AdminSpectate.Disable then HVM.AdminSpectate.Disable(ply) end
+    if duty.StopManualPossession then duty.StopManualPossession(ply) end
     local state=ply.HVM_AdminDuty
     ply.HVM_AdminDuty=nil
     ply:SetNW2Bool("HVM.AdminBaseConfigured",false)
@@ -271,11 +273,13 @@ function duty.Exit(ply,forced)
     sample(ply)
     HVM.Events.Emit("AdminDutyChanged",ply,false)
     if forced then tell(ply,"Режим администрации завершён: право отозвано или режим выключен.") end
-    return true,restored and "Вы вернулись в игру." or "Выберите игровую команду."
+    return true,restored and "Вы вернулись в игру." or ply.HVM_RoundQueuedJoin
+        and "Вы вернётесь перед следующим раундом." or "Выберите игровую команду."
 end
 
 function duty.HandleDeath(ply)
     if not duty.IsNonCombatant(ply) then return false end
+    if duty.StopManualPossession then duty.StopManualPossession(ply) end
     local serial=ply.HVM_SpawnSerial
     timer.Simple(0.1,function()
         if not IsValid(ply) or ply.HVM_SpawnSerial~=serial or not duty.IsNonCombatant(ply) then return end
@@ -347,8 +351,7 @@ for _,event in ipairs({"CanPlayerEnterVehicle","GravGunPickupAllowed","GravGunPu
     hook.Add(event,"HVM.AdminDuty.NonCombatant",deny_duty)
 end
 local function sandbox_right(ply,section)
-    return duty.IsAuthorizedDuty(ply) and not duty.IsRestricted(ply) and HVM.Access.HasSpawnMenuOverride(ply)
-        and (not section or HVM.Access.HasSection(ply,section))
+    return duty.CanUseSandboxTool(ply,section)
 end
 hook.Add("PlayerUse","HVM.AdminDuty.NonCombatant",function(ply)
     if duty.IsNonCombatant(ply) and not sandbox_right(ply) then return false end
@@ -366,20 +369,7 @@ hook.Add("PlayerCanPickupItem","HVM.AdminDuty.NonCombatant",function(ply)
     if duty.IsNonCombatant(ply) and not sandbox_right(ply,"entities") then return false end
 end)
 hook.Add("PlayerSilentDeath","HVM.AdminDuty.Death",function(ply) duty.HandleDeath(ply) end)
-hook.Add("StartCommand","HVM.AdminDuty.NonCombatant",function(ply,cmd)
-    if not duty.IsNonCombatant(ply) then return end
-    local weapon=ply:GetActiveWeapon()
-    local name=IsValid(weapon) and weapon:GetClass() or ""
-    local toolAllowed=duty.IsAuthorizedDuty(ply) and not duty.IsRestricted(ply)
-        and (name=="weapon_physgun" and (sandbox_right(ply) or duty.HasPermission(ply,"can_physgun_players"))
-            or name=="gmod_tool" and sandbox_right(ply,"tools"))
-    -- Fists/ordinary guns acquired through admin Q-menu remain inert as
-    -- combat weapons. Physgun/toolgun invoke their normal permission hooks.
-    if not toolAllowed then
-        cmd:RemoveKey(IN_ATTACK);cmd:RemoveKey(IN_ATTACK2);cmd:RemoveKey(IN_RELOAD)
-    end
-    if not toolAllowed and not sandbox_right(ply) then cmd:RemoveKey(IN_USE) end
-end)
+-- Input policy is installed by shared sh_duty.lua in both realms.
 
 local function recheck(ply)
     if not IsValid(ply) or not ply:IsPlayer() then return end
@@ -395,6 +385,7 @@ local function recheck(ply)
     end
     if duty.IsAdministrative(ply) or ply.HVM_AdminDuty then
         if not duty.IsAuthorizedDuty(ply) then duty.Exit(ply,true);return end
+        if duty.RecheckManualPossession then duty.RecheckManualPossession(ply) end
         if ply:Alive() and type(ply.HasGodMode)=="function" and not ply:HasGodMode() then ply:GodEnable() end
         local hasBase=duty.HasConfiguredBase()
         if ply:GetNW2Bool("HVM.AdminBaseConfigured",false)~=hasBase then ply:SetNW2Bool("HVM.AdminBaseConfigured",hasBase) end
@@ -430,6 +421,7 @@ timer.Create("HVM.AdminDuty.Policy",math.Clamp(tonumber(cfg().PolicyInterval) or
 end)
 hook.Add("SAM.ChangedPlayerRank","HVM.AdminDuty.Rank",function(ply) recheck(ply) end)
 hook.Add("PlayerDisconnected","HVM.AdminDuty.Disconnect",function(ply)
+    if duty.StopManualPossession then duty.StopManualPossession(ply) end
     ply.HVM_AdminDuty=nil
     ply.HVM_DutyReturnSnapshot=nil
     ply.HVM_DutyRestrictedReturn=nil

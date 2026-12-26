@@ -51,7 +51,7 @@ command.new_argument("length")
 			return new_limit or false
 		end)
 
-		local hint = argument.hint or "length"
+		local hint = sam.language.ui(argument.hint or "length")
 		if argument.default then
 			hint = hint .. " = " .. tostring(argument.default)
 		end

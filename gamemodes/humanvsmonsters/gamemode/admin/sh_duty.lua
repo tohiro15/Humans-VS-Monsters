@@ -33,6 +33,7 @@ function duty.HasModeAccess(ply)
         and HVM.Teams.GetAdministrativeTeam()~=nil and duty.HasPermission(ply,duty.ModePermission)
 end
 function duty.CanEnter(ply)
+    if SERVER and HVM.Round and HVM.Round.Downed and HVM.Round.Downed.IsDowned(ply) then return false end
     return duty.HasModeAccess(ply) and not duty.IsRestricted(ply)
 end
 -- Selection of an owned service kit item does not grant tool use; the
@@ -42,20 +43,80 @@ local dutyKitSet={}
 for _,class in ipairs(dutyKit) do dutyKitSet[class]=true end
 function duty.ServiceWeapons() return {unpack(dutyKit)} end
 function duty.IsServiceWeapon(class) return dutyKitSet[class]==true end
+local function authorized(ply)
+    return duty.IsAdministrative(ply) and not duty.IsSuspended(ply) and duty.CanEnter(ply)
+        and (not SERVER or duty.IsAuthorizedDuty and duty.IsAuthorizedDuty(ply))
+end
+function duty.CanUseSandboxTool(ply,section)
+    local access=HVM.Access
+    return authorized(ply) and access and access.HasSpawnMenuOverride(ply)
+        and (not section or access.HasSection(ply,section)) or false
+end
+function duty.CanUsePossessor(ply)
+    return authorized(ply) and ply:Alive() and duty.CanUseSandboxTool(ply,"weapons")
+        and HVM.Access.HasSection(ply,"drgbase") or false
+end
+-- Native DrG possession is not an HVM gameplay body. Do not publish HVM.Body
+-- for service NPCs (that would change roster ownership and combat stats).
+function duty.GetManualBody(ply)
+    if not IsValid(ply) or not ply:IsPlayer() then return end
+    local get=ply.DrG_GetPossessing or ply.DrG_Possessing
+    if not isfunction(get) then return end
+    local body=get(ply)
+    if not IsValid(body) or not body.IsDrGNextbot or body.HVM_BodyOwner
+        or HVM.Monsters.GetBody(ply)==body then return end
+    if not isfunction(body.GetPossessor) or body:GetPossessor()~=ply then return end
+    return body
+end
+function duty.ManualAbilitiesAllowed()
+    local state=HVM.Round and HVM.Round.GetState and HVM.Round.GetState()
+    local phase=state and state.Phase
+    return phase==nil or phase=="idle" or phase=="warmup"
+end
 function duty.CanSelectWeapon(ply,weapon)
     if not duty.IsAdministrative(ply) or duty.IsSuspended(ply) or not duty.CanEnter(ply)
         or not ply:Alive() or not IsValid(weapon) then return false end
     if SERVER and (not duty.IsAuthorizedDuty or not duty.IsAuthorizedDuty(ply) or weapon:GetOwner()~=ply) then return false end
     local class=weapon:GetClass()
     if duty.IsServiceWeapon(class) then return true end
-    local access=HVM.Access
-    return class~="drgbase_possession" and access
-        and access.HasSpawnMenuOverride(ply) and access.HasSection(ply,"weapons") or false
+    if class=="drgbase_possessor" then return duty.CanUsePossessor(ply) end
+    if class=="drgbase_possession" then return duty.CanUsePossessor(ply) and IsValid(duty.GetManualBody(ply)) or false end
+    return duty.CanUseSandboxTool(ply,"weapons")
+end
+-- Shared prediction policy. Filtering on both sides avoids rapid rejected
+-- attack animations/sounds when staff hold a noncombatant weapon.
+function duty.FilterCommand(ply,cmd)
+    if not duty.IsNonCombatant(ply) then return end
+    local weapon=ply:GetActiveWeapon()
+    local name=IsValid(weapon) and weapon:GetClass() or ""
+    local toolAllowed=authorized(ply)
+        and (name=="weapon_physgun" and (duty.CanUseSandboxTool(ply) or duty.HasPermission(ply,"can_physgun_players"))
+            or name=="gmod_tool" and duty.CanUseSandboxTool(ply,"tools")
+            or name=="drgbase_possessor" and duty.CanUsePossessor(ply))
+    -- Native service possession permits movement/view. During an ongoing
+    -- hunt, no monster attack buttons are admitted from administrative duty.
+    if name=="drgbase_possession" and duty.CanUsePossessor(ply) and IsValid(duty.GetManualBody(ply)) then
+        toolAllowed=duty.ManualAbilitiesAllowed()
+        if not toolAllowed then
+            cmd:RemoveKey(IN_JUMP);cmd:RemoveKey(IN_DUCK);cmd:RemoveKey(IN_USE)
+        end
+    end
+    if not toolAllowed then
+        cmd:RemoveKey(IN_ATTACK);cmd:RemoveKey(IN_ATTACK2);cmd:RemoveKey(IN_RELOAD)
+    end
+    if not toolAllowed and not duty.CanUseSandboxTool(ply) then cmd:RemoveKey(IN_USE) end
+end
+hook.Add("StartCommand","HVM.AdminDuty.NonCombatant",duty.FilterCommand)
+if CLIENT then
+    hook.Add("CreateMove","HVM.AdminDuty.PredictedNonCombatant",function(cmd)
+        duty.FilterCommand(LocalPlayer(),cmd)
+    end)
 end
 function duty.CanNoClip(ply)
     if not IsValid(ply) or not ply:IsPlayer() or not ply:Alive() or ply:InVehicle()
         or duty.IsRestricted(ply) or not duty.HasPermission(ply,"can_noclip") then return false end
     if duty.IsAdministrative(ply) then return duty.CanEnter(ply) end
+    if SERVER and HVM.Round and HVM.Round.CanInteract and not HVM.Round.CanInteract(ply) then return false end
     return HVM.Teams.IsPlayableTeam(ply:Team()) and not ply.HVM_PendingSelection
         and not IsValid(HVM.Monsters.GetBody(ply))
         and duty.HasPermission(ply,duty.NoclipOutsidePermission)
@@ -91,6 +152,8 @@ local function register()
     hook.Add("PlayerNoClip","SAM.CanNoClip",function(ply,on)
         if not IsValid(ply) or not ply:IsPlayer() then return false end
         if not HVM.Teams.IsPlayableTeam(ply:Team()) and not duty.IsAdministrative(ply) then return false end
+        if SERVER and not duty.IsAdministrative(ply) and HVM.Round and HVM.Round.CanInteract
+            and not HVM.Round.CanInteract(ply) then return false end
         if on==false then return not duty.IsRestricted(ply) end
         return duty.CanNoClip(ply)
     end)
@@ -108,6 +171,8 @@ local function register()
             if duty.IsSuspended(ply) or duty.IsSuspended(target)
                 or duty.IsAdministrative(ply) and (duty.IsRestricted(ply) or not duty.HasModeAccess(ply))
                 or duty.IsAdministrative(target) and duty.IsRestricted(target) then return false end
+            if SERVER and not duty.IsAdministrative(ply) and HVM.Round and HVM.Round.CanInteract
+                and (not HVM.Round.CanInteract(ply) or not HVM.Round.CanInteract(target)) then return false end
             return original(ply,target,...)
         end
         duty.PhysgunHook={original=original,callback=callback}

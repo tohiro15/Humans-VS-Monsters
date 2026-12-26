@@ -141,29 +141,32 @@ local button_click = function(s)
 
 	local dmenu = vgui.Create("SAM.Menu")
 	dmenu:SetInternal(s)
+	-- The localized context labels require more room than the stock 100px menu.
+	dmenu:SetMinimumWidth(SUI.Scale(260))
+	dmenu:SetWide(SUI.Scale(260))
 	if v.name and v.name ~= "" then
-		dmenu:AddOption("Copy Name", function()
+		dmenu:AddOption(sam.language.ui("Copy Name"), function()
 			SetClipboardText(v.name)
 		end)
 	end
 
-	dmenu:AddOption("Copy SteamID", function()
+	dmenu:AddOption(sam.language.ui("Copy SteamID"), function()
 		SetClipboardText(v.steamid)
 	end)
 
-	dmenu:AddOption("Copy Rank", function()
+	dmenu:AddOption(sam.language.ui("Copy Rank"), function()
 		SetClipboardText(v.rank)
 	end)
 
-	dmenu:AddOption("Copy Play Time", function()
+	dmenu:AddOption(sam.language.ui("Copy Play Time"), function()
 		SetClipboardText(sam.reverse_parse_length(tonumber(v.play_time) / 60))
 	end)
 
 	dmenu:AddSpacer()
 
-	dmenu:AddOption("Change Rank", function()
-		local querybox = vgui.Create("SAM.QueryBox")
-		querybox:SetTitle(string.format("Change rank for '%s'", v.name or v.steamid))
+	dmenu:AddOption(sam.language.ui("Change Rank"), function()
+		local querybox = sam.menu.create_querybox()
+		querybox:SetTitle(string.format(sam.language.ui("Change rank for '%s'"), v.name or v.steamid))
 		querybox:SetWide(360)
 
 		local ranks = querybox:Add("SAM.ComboBox")
@@ -183,6 +186,7 @@ local button_click = function(s)
 		end)
 	end)
 
+	dmenu:InvalidateLayout(true)
 	dmenu:Open()
 end
 
@@ -200,7 +204,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 	local title = players_body:Add("SAM.Label")
 	title:Dock(TOP)
 	title:SetFont(SAM_TAB_TITLE_FONT)
-	title:SetText("Players")
+	title:SetText(sam.language.ui("Players"))
 	title:SetTextColor(GetColor("menu_tabs_title"))
 	title:SizeToContents()
 
@@ -208,7 +212,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 	total:Dock(TOP)
 	total:DockMargin(0, 6, 0, 0)
 	total:SetFont(SAM_TAB_DESC_FONT)
-	total:SetText("60 total players")
+	total:SetText(sam.language.ui("60 total players"))
 	total:SetTextColor(GetColor("menu_tabs_title"))
 	total:SetPos(10, SUI.Scale(40))
 	total:SizeToContents()
@@ -223,15 +227,15 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		local sort_by = container:Add("SAM.ComboBox")
 		sort_by:Dock(RIGHT)
 		sort_by:DockMargin(4, 0, 0, 0)
-		sort_by:SetWide(106)
-		sort_by:SetValue("Sort By (ID)")
-		sort_by:AddChoice("ID")
-		sort_by:AddChoice("Name")
-		sort_by:AddChoice("Rank")
-		sort_by:AddChoice("Play Time")
+		sort_by:SetWide(140)
+		sort_by:SetValue(sam.language.ui("Sort By (ID)"))
+		sort_by:AddChoice(sam.language.ui("ID"), "id")
+		sort_by:AddChoice(sam.language.ui("Name"), "name")
+		sort_by:AddChoice(sam.language.ui("Rank"), "rank")
+		sort_by:AddChoice(sam.language.ui("Play Time"), "play_time")
 
-		function sort_by:OnSelect(_, value)
-			value = value:lower():gsub(" ", "_")
+		function sort_by:OnSelect(_, _, value)
+			if not value then return end
 			if current_sort ~= value then
 				current_sort = value
 				refresh()
@@ -240,13 +244,13 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 
 		local sort_order = container:Add("SAM.ComboBox")
 		sort_order:Dock(RIGHT)
-		sort_order:SetWide(96)
-		sort_order:SetValue("Desc")
-		sort_order:AddChoice("Desc")
-		sort_order:AddChoice("Asc")
+		sort_order:SetWide(150)
+		sort_order:SetValue(sam.language.ui("Desc"))
+		sort_order:AddChoice(sam.language.ui("Desc"), "DESC")
+		sort_order:AddChoice(sam.language.ui("Asc"), "ASC")
 
-		function sort_order:OnSelect(_, value)
-			value = value:upper()
+		function sort_order:OnSelect(_, _, value)
+			if not value then return end
 			if current_order ~= value then
 				current_order = value
 				refresh()
@@ -256,15 +260,15 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		local column = container:Add("SAM.ComboBox")
 		column:Dock(RIGHT)
 		column:DockMargin(0, 0, 4, 0)
-		column:SetWide(140)
+		column:SetWide(145)
 
-		column:SetValue("Search (SteamID)")
-		column:AddChoice("SteamID")
-		column:AddChoice("Name")
-		column:AddChoice("Rank")
+		column:SetValue(sam.language.ui("Search (SteamID)"))
+		column:AddChoice(sam.language.ui("SteamID"), "steamid")
+		column:AddChoice(sam.language.ui("Name"), "name")
+		column:AddChoice(sam.language.ui("Rank"), "rank")
 
-		function column:OnSelect(_, value)
-			value = value:lower()
+		function column:OnSelect(_, _, value)
+			if not value then return end
 			if current_column ~= value then
 				current_column = value
 				refresh()
@@ -274,9 +278,9 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		search_entry = container:Add("SAM.TextEntry")
 		search_entry:Dock(LEFT)
 		search_entry:SetNoBar(true)
-		search_entry:SetPlaceholder("Search...")
+		search_entry:SetPlaceholder(sam.language.ui("Search..."))
 		search_entry:SetRadius(4)
-		search_entry:SetWide(220)
+		search_entry:SetWide(175)
 
 		function search_entry:OnEnter(no_refresh)
 			local value = self:GetValue()
@@ -300,7 +304,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		info:Dock(LEFT)
 		info:DockMargin(4, 0, 0, 0)
 		info:SetFont(COLUMN_FONT)
-		info:SetText("Player")
+		info:SetText(sam.language.ui("Player"))
 		info:SetTextColor(GetColor("player_list_titles"))
 		info:SetWide(SUI.Scale(280) + SUI.Scale(34))
 		info:SizeToContentsY(3)
@@ -309,7 +313,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		play_time:Dock(LEFT)
 		play_time:DockMargin(-4, 0, 0, 0)
 		play_time:SetFont(COLUMN_FONT)
-		play_time:SetText("Play Time")
+		play_time:SetText(sam.language.ui("Play Time"))
 		play_time:SetTextColor(GetColor("player_list_titles"))
 		play_time:SetWide(SUI.Scale(180))
 		play_time:SizeToContentsY(3)
@@ -318,7 +322,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		rank_expiry:Dock(LEFT)
 		rank_expiry:DockMargin(-4, 0, 0, 0)
 		rank_expiry:SetFont(COLUMN_FONT)
-		rank_expiry:SetText("Rank Expiry")
+		rank_expiry:SetText(sam.language.ui("Rank Expiry"))
 		rank_expiry:SetTextColor(GetColor("player_list_titles"))
 		rank_expiry:SetWide(SUI.Scale(280))
 		rank_expiry:SizeToContentsY(3)
@@ -336,7 +340,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 		body.VBar.Scroll = 0
 
 		local players, players_count, current_page_2 = unpack(data)
-		total:SetText(players_count .. " total players")
+		total:SetText(players_count .. sam.language.ui(" total players"))
 
 		pages = get_pages_count(players_count)
 		current_page.i = pages == 0 and 0 or current_page_2 or current_page.i
@@ -369,7 +373,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 			rank_expiry:Dock(LEFT)
 			rank_expiry:DockMargin(-3, 0, 0, 0)
 			rank_expiry:SetFont(LINE_FONT)
-			rank_expiry:SetText(expiry_date == 0 and "Never" or sam.reverse_parse_length((expiry_date - os.time()) / 60))
+			rank_expiry:SetText(expiry_date == 0 and sam.language.ui("Never") or sam.reverse_parse_length((expiry_date - os.time()) / 60))
 			rank_expiry:SetTextColor(GetColor("player_list_data"))
 			rank_expiry:SetContentAlignment(4)
 			rank_expiry:SizeToContents()
@@ -413,7 +417,7 @@ sam.menu.add_tab("https://raw.githubusercontent.com/Srlion/Addons-Data/main/icon
 	current_page:Dock(FILL)
 	current_page:SetContentAlignment(5)
 	current_page:SetFont(SAM_TAB_DESC_FONT)
-	current_page:SetText("loading...")
+	current_page:SetText(sam.language.ui("loading..."))
 	current_page.i = 1
 
 	local next_page = bottom_panel:Add("SAM.Button")

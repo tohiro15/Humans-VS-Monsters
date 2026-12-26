@@ -73,5 +73,15 @@ assert(b1:Grab(b2)==nil and b1:JumpscareEntity(m2)==nil and called==0)
 assert(b1:Grab(h1)==h1 and b1:JumpscareEntity(npc)==npc and called==2)
 m1.side=1
 assert(b1:Grab(m2)==m2 and called==3) -- team/class changes are checked at use time
+HVM.AdminDuty={IsNonCombatant=function(p)return p==other end}
+local testNPC=entity{nextbot=true,HVM_AdminTestBody=true,GetPossessor=function()return other end}
+blocked(h1,testNPC);blocked(testNPC,h1)
+local testProjectile=entity{owner=testNPC}
+blocked(h1,testProjectile)
+testNPC.GetPossessor=function()return nil end
+blocked(h1,testNPC);blocked(h1,world,testProjectile) -- even delayed after release
+testNPC.Grab=function()error("test body must never run direct action")end
+HVM.Monsters.ProtectTargetActions(testNPC);assert(testNPC:Grab(h1)==nil)
+allowed(h1,npc) -- ordinary NPC remains unaffected
 ''')
 print("PASS: monster players/bodies/projectiles protected; human, enemy, NPC, self/world damage retained; grabs/skrimers guarded")

@@ -525,6 +525,18 @@ target.UserID=function(self) return self.uid end
 local calls={}
 RunConsoleCommand=function(...) calls[#calls+1]={...} end
 HVM.Scoreboard.BuildProfile(target)
+-- A selected player may be kicked after profile construction but before
+-- the next frame/roster update. The Paint callback must use only snapshots.
+local teamPanel
+for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
+ if not panel.invalid and rawget(panel,"HVMProfileTeam") then teamPanel=panel end
+end
+assert(teamPanel)
+local oldTeam=target.Team
+target.invalid=true
+target.Team=function() error("Tried to use a NULL entity") end
+teamPanel:Paint(teamPanel.w,teamPanel.h)
+target.invalid=nil;target.Team=oldTeam
 local shortcut
 for _,panel in ipairs(HVM.Scoreboard.Profile.children) do
  if not panel.invalid and rawget(panel,'HVMAdminAction') then

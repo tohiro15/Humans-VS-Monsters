@@ -98,6 +98,7 @@ local function draw_target(viewer, viewerEntity, target, view, testMode, viewerD
 end
 
 hook.Add("PostDrawTranslucentRenderables",HOOK_ID..".DrawFriendlyNames",function(depth,skybox,sky3D)
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     if depth or skybox or sky3D or config.Enabled==false then return end
     if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
     local viewer=LocalPlayer()

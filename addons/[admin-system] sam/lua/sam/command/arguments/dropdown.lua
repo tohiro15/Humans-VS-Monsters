@@ -12,7 +12,7 @@ command.new_argument("dropdown")
         table.insert(result, input)
     end)
     :Menu(function(set_result, body, buttons, arg)
-        local default = arg.hint or "select"
+        local default = sam.language.ui(arg.hint or "select")
 
         local cbo = buttons:Add("SAM.ComboBox")
         cbo:SetValue(default)

@@ -124,7 +124,11 @@ function physics()
 end
 cleanupRefs={}
 undo={ReplaceEntity=function() error("must retain native undo reference to deny rather than undoing preceding healthy prop") end}
-cleanup={ReplaceEntity=function(ent,to) cleanupRefs[ent]=to end}
+cleanupCalls,adminCleanupCalls=0,0
+cleanup={ReplaceEntity=function(ent,to) cleanupRefs[ent]=to end,
+ CC_Cleanup=function()cleanupCalls=cleanupCalls+1 end,
+ CC_AdminCleanup=function()adminCleanupCalls=adminCleanupCalls+1 end}
+concommand={entries={},Add=function(name,fn)concommand.entries[name]=fn end}
 constraint={GetAllConstrainedEntities=function(ent) return ent.constrained or {ent} end}
 ''')
 def load(name):
@@ -172,6 +176,20 @@ HVM.Monsters.ProtectTargetActions(monster.body)
 monster.body:Grab(p);assert(grabCalls==0 and not p.removed)
 monster.body:Grab(builder);assert(grabCalls==1)
 assert(not b.IsRemovalLocked(p) and hook.Run('CanTool',builder,{Entity=p},'remover',nil,1)==nil)
+-- Downed/final/queued round actors cannot use native undo/cleanup even
+-- for undamaged owned construction; alive preparation restores the native path.
+HVM.Round={CanInteract=function()return false end}
+assert(hook.Run('CanUndo',builder,{Owner=builder,Entities={p}})==false)
+assert(hook.Run('PreUndo',{Owner=builder,Entities={p}})==false)
+concommand.entries.gmod_cleanup(builder,'gmod_cleanup',{})
+concommand.entries.gmod_admin_cleanup(builder,'gmod_admin_cleanup',{})
+assert(cleanupCalls==0 and adminCleanupCalls==0)
+HVM.Round.CanInteract=function()return true end
+assert(hook.Run('CanUndo',builder,{Owner=builder,Entities={p}})==nil)
+concommand.entries.gmod_cleanup(builder,'gmod_cleanup',{})
+concommand.entries.gmod_admin_cleanup(builder,'gmod_admin_cleanup',{})
+assert(cleanupCalls==1 and adminCleanupCalls==1)
+HVM.Round=nil
 local tiny=damage(monster.body,0.1)
 assert(hook.Run('EntityTakeDamage',p,tiny)==true and p.nw['HVM.PropHP']==99)
 assert(b.IsRemovalLocked(p) and p.nw['HVM.PropRemovalLocked'] and cleanupRefs[p]==NULL)

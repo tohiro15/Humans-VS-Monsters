@@ -25,6 +25,7 @@ end
 hook.Add("InitPostEntity","HVM.Building.Snapshot",request)
 
 hook.Add("HUDPaint","HVM.Building.HUD",function()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     -- Custom construction HUD uses the same visibility policy as HP/armor.
     if gui.IsGameUIVisible and gui.IsGameUIVisible() then return end
     local ply=LocalPlayer()
@@ -86,6 +87,7 @@ hook.Add("HUDPaint","HVM.Building.HUD",function()
     end
 end)
 hook.Add("PreDrawHalos","HVM.Building.DamageHighlight",function()
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     if not active() then return end
     local damaged={}
     for _,slot in pairs(slots) do

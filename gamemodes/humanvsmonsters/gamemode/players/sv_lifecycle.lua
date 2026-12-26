@@ -75,6 +75,10 @@ end
 
 local function retry_bot(ply,selected,teamID)
     if not ply:IsBot() or teamID~=HVM.Constants.Team.MONSTERS then return false end
+    -- A locked round owns the reserved role and actual body transaction.
+    -- Do not switch a bot's team/class and emit a spurious selection when
+    -- the driver will reject a second, unpermitted Spawn.
+    if HVM.Round and HVM.Round.CanChoose and not HVM.Round.CanChoose(ply) then return false end
     local tried=ply.HVM_BotTriedClasses or {}
     tried[selected.ID]=true
     ply.HVM_BotTriedClasses=tried
@@ -98,6 +102,28 @@ local function retry_bot(ply,selected,teamID)
     return true
 end
 
+-- Reusable bot assignment: the round driver may defer a new bot until the
+-- next editable/warmup phase instead of giving it an extra life in a hunt.
+function HVM.Teams.AssignBot(ply)
+    if not IsValid(ply) or not ply:IsBot() or ply.HVM_HasChosenTeam
+        or (HVM.Round and HVM.Round.QueueJoin and HVM.Round.QueueJoin(ply)) then return false end
+    local botTeam=HVM.Teams.ChooseBotTeam()
+    local class=choose_bot_class(botTeam,ply)
+    if not class then botTeam=HVM.Constants.Team.HUMANS;class=choose_bot_class(botTeam,ply) end
+    if not class then HVM.Log.Warn("No available class for bot "..ply:Nick());return false end
+    ply.HVM_HasChosenTeam=true
+    ply.HVM_ChoosingTeam=false
+    ply.HVM_BotTriedClasses=nil
+    ply.HVM_ClassID=class.ID
+    HVM.Classes.PublishSelection(ply,class)
+    ply:SetTeam(botTeam)
+    ply:Spawn()
+    HVM.Events.Emit("PlayerJoinedTeam",ply,botTeam,nil)
+    HVM.Log.Info("Bot "..ply:Nick().." automatically joined "..tostring(team.GetName(botTeam) or botTeam)..".")
+    HVM.Teams.BroadcastPickerState()
+    return true
+end
+
 function GM:PlayerInitialSpawn(ply, transition)
     self.BaseClass.PlayerInitialSpawn(self, ply, transition)
 
@@ -107,40 +133,17 @@ function GM:PlayerInitialSpawn(ply, transition)
     ply.HVM_TeamPickerOpen = false
     ply.HVM_ChoosingTeam = true
 
+    if HVM.Round and HVM.Round.QueueJoin and HVM.Round.QueueJoin(ply) then return end
     if ply:IsBot() then
-        -- Bots cannot click Derma panels. Assign them automatically, preferring
-        -- available monster places and falling back to Humans when full.
-        timer.Simple(0.1, function()
-            if not IsValid(ply) then return end
-
-            local botTeam = HVM.Teams.ChooseBotTeam()
-            local class = choose_bot_class(botTeam,ply)
-            if not class then
-                botTeam = HVM.Constants.Team.HUMANS
-                class = choose_bot_class(botTeam,ply)
-            end
-            if not class then
-                HVM.Log.Warn("No available class for bot " .. ply:Nick())
-                return
-            end
-            ply.HVM_HasChosenTeam = true
-            ply.HVM_ChoosingTeam = false
-            ply.HVM_BotTriedClasses=nil
-            ply.HVM_ClassID = class.ID
-            HVM.Classes.PublishSelection(ply,class)
-            ply:SetTeam(botTeam)
-            ply:Spawn()
-            HVM.Events.Emit("PlayerJoinedTeam", ply, botTeam, nil)
-
-            local teamName = team.GetName(botTeam) or tostring(botTeam)
-            HVM.Log.Info("Bot " .. ply:Nick() .. " automatically joined " .. teamName .. ".")
-            HVM.Teams.BroadcastPickerState()
+        timer.Simple(0.1,function()
+            if IsValid(ply) then HVM.Teams.AssignBot(ply) end
         end)
         return
     end
 
     timer.Simple(1.25, function()
         if not IsValid(ply) or ply.HVM_HasChosenTeam == true or ply.HVM_PendingSelection then return end
+        if HVM.Round and HVM.Round.QueueJoin and HVM.Round.QueueJoin(ply) then return end
         HVM.Teams.OpenPicker(ply)
         HVM.Teams.BroadcastPickerState()
     end)
@@ -162,6 +165,7 @@ local function failed_spawn(ply, pending, err)
 end
 
 function GM:PlayerSpawn(ply, transition)
+    if HVM.Round and HVM.Round.BeforePlayerSpawn and HVM.Round.BeforePlayerSpawn(ply) then return end
     -- Invalidate callbacks even when this spawn becomes unassigned.
     ply.HVM_SpawnSerial = (ply.HVM_SpawnSerial or 0) + 1
     local spawnSerial = ply.HVM_SpawnSerial
@@ -238,9 +242,12 @@ function GM:PlayerSpawn(ply, transition)
     ply:SetCollisionGroup(COLLISION_GROUP_PLAYER)
     if pending then ply:GodEnable() else ply:GodDisable() end
 
-    if HVM.Spawns then
-        HVM.Spawns.ApplyTeamSpawn(ply)
+    -- Preserve the inherited engine point before the optional authored
+    -- point; the round's final hull check may need a safe fallback.
+    if HVM.Round and HVM.Round.IsDriving and HVM.Round.IsDriving() then
+        ply.HVM_RoundBaseSpawn={Pos=ply:GetPos(),Ang=ply:EyeAngles()}
     end
+    if HVM.Spawns then HVM.Spawns.ApplyTeamSpawn(ply) end
 
     local teamID = ply:Team()
     local teamConfig = HVM.Teams.GetConfig(teamID)
@@ -288,6 +295,11 @@ function GM:PlayerSpawn(ply, transition)
         HVM.Events.Emit("PlayerSpawned", ply, teamID)
         HVM.Log.Info("Applied " .. tostring(teamConfig.Key) .. " model/loadout to " .. ply:Nick() .. ".")
     end)
+end
+
+function GM:PlayerDeathThink(ply)
+    if HVM.Round and HVM.Round.HandleDeathThink and HVM.Round.HandleDeathThink(ply) then return end
+    if self.BaseClass.PlayerDeathThink then return self.BaseClass.PlayerDeathThink(self,ply) end
 end
 
 -- These methods are also called from the inherited Sandbox spawn callbacks.

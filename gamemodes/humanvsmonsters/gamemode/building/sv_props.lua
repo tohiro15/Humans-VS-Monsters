@@ -13,6 +13,7 @@ util.AddNetworkString(requestName)
 local function is_builder(ply)
     local class=IsValid(ply) and HVM.Classes.ForPlayer(ply)
     return config.Enabled and class and class.CanBuild==true and ply:Alive() and not ply.HVM_ChoosingTeam
+        and (not HVM.Round or not HVM.Round.CanInteract or HVM.Round.CanInteract(ply))
 end
 
 local function state_for(ply)
@@ -125,12 +126,41 @@ local function contains_locked(entry)
         if building.IsRemovalLocked(ent) then return true end
     end
 end
+local function round_locked(ply)
+    return IsValid(ply) and HVM.Round and HVM.Round.CanInteract and not HVM.Round.CanInteract(ply)
+end
 hook.Add("CanUndo","HVM.Building.DamagedUndo",function(ply,entry)
+    if round_locked(ply) then return false end
     if contains_locked(entry) then return deny_remove(ply) end
 end)
 hook.Add("PreUndo","HVM.Building.DamagedUndo",function(entry)
+    if entry and round_locked(entry.Owner) then return false end
     if contains_locked(entry) then return deny_remove(entry.Owner) end
 end)
+
+-- Native gmod_cleanup has no veto hook. Retain the native module's own
+-- permissions, FCVAR and entity rules but reject locked-round actors before
+-- any removal. Console and authorized duty moderation remain unchanged.
+local function install_cleanup_gate()
+    if not cleanup or not concommand or not concommand.Add then return end
+    building.CleanupGate=building.CleanupGate or {}
+    for command,name in pairs({gmod_cleanup="CC_Cleanup",gmod_admin_cleanup="CC_AdminCleanup"}) do
+        local native=cleanup[name]
+        if isfunction(native) then
+            local record=building.CleanupGate[command] or {}
+            record.Original=native
+            record.Wrapper=function(ply,...)
+                if round_locked(ply) then return end
+                return record.Original(ply,...)
+            end
+            building.CleanupGate[command]=record
+            concommand.Add(command,record.Wrapper,nil,"",{FCVAR_DONTRECORD})
+        end
+    end
+end
+install_cleanup_gate()
+hook.Add("OnReloaded","HVM.Building.CleanupGate",install_cleanup_gate)
+hook.Add("InitPostEntity","HVM.Building.CleanupGate",install_cleanup_gate)
 
 function building.CanSpawn(ply)
     if not is_builder(ply) then return true end
@@ -191,6 +221,18 @@ end
 hook.Add("EntityTakeDamage","HVM.Building.Damage",function(ent,damage)
     local slot=building.Entities[ent]
     if not slot or not slot.maxHealth or slot.destroying then return end
+    local attacker=damage:GetAttacker()
+    local owner=HVM.Monsters.ResolveDamageOwner(attacker)
+        or HVM.Monsters.ResolveDamageOwner(damage:GetInflictor())
+    local round=HVM.Round
+    -- This hook owns prop HP, so gate before mutating it regardless of
+    -- EntityTakeDamage callback ordering.
+    if (HVM.AdminDuty and HVM.AdminDuty.IsNonCombatant(owner))
+        or round and round.IsDriving and round.IsDriving()
+            and (not round.IsHuntOpen() or round.BlockDamage(nil,owner)) then
+        damage:SetDamage(0);damage:SetDamageForce(Vector(0,0,0))
+        return true
+    end
     local amount=damage:GetDamage()
     if amount~=amount or amount<=0 then return end
     -- Own HP replaces native prop-break damage. Fractional hits still count.
@@ -198,9 +240,6 @@ hook.Add("EntityTakeDamage","HVM.Building.Damage",function(ent,damage)
     lock_removal(ent,slot)
     slot.flashUntil=CurTime()+(config.DamageFlashSeconds or 2.5)
     ent:SetNW2Int("HVM.PropHP",slot.hp)
-    local attacker=damage:GetAttacker()
-    local owner=HVM.Monsters.ResolveDamageOwner(attacker)
-        or HVM.Monsters.ResolveDamageOwner(damage:GetInflictor())
     damage:SetDamage(0)
     if slot.hp==0 then
         slot.destroying=true
@@ -246,6 +285,16 @@ hook.Add("PlayerDisconnected","HVM.Building.Disconnect",function(ply)
         end
     end
 end)
+-- Round boundary removes only HVM-managed construction, not ordinary
+-- map geometry or the administrator's service props. Invalidate cooldowns
+-- and removal callbacks before removing even the damaged locked objects.
+function building.ClearRoundProps()
+    local entities={}
+    for ent in pairs(building.Entities) do if IsValid(ent) then entities[#entities+1]=ent end end
+    building.States,building.Entities={},{}
+    for _,ent in ipairs(entities) do if IsValid(ent) then ent:Remove() end end
+    for _,ply in ipairs(player.GetAll()) do send(ply) end
+end
 hook.Add("PostCleanupMap","HVM.Building.Reset",function()
     building.States,building.Entities={},{}
     for _,ply in ipairs(player.GetAll()) do send(ply) end

@@ -60,6 +60,9 @@ end
 function HVM.Teams.ChooseBotTeam()
     local policy = string.lower(tostring(HVM.Config.Teams.BotDefaultTeam or "auto"))
     if policy == "humans" then return TEAM_HUMANS end
+    -- Bots fill spare capacity, not slots reserved by real FIFO requests.
+    local queue=HVM.Round and HVM.Round.Queue
+    if queue and queue.HasWaitingMonster and queue.HasWaitingMonster() then return TEAM_HUMANS end
 
     local limit = HVM.Teams.GetMonsterSlotLimit()
     local monsters = HVM.Teams.GetMonsterCount()

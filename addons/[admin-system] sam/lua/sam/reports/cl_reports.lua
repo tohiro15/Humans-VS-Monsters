@@ -118,7 +118,7 @@ new_report = function(report)
 		panel:AddButton(v.name:gsub("^%l", string.upper), v.func)
 	end
 
-	local claim = panel:AddButton("Claim", function(self, ply)
+	local claim = panel:AddButton(sam.language.ui("Claim"), function(self, ply)
 		if panel:HasReport() then
 			return LocalPlayer():sam_send_message("You have an active case, close it first.")
 		end
@@ -133,7 +133,7 @@ new_report = function(report)
 			if claimed then
 				panel:SetHasReport(ply)
 
-				self:SetText("Close")
+				self:SetText(sam.language.ui("Close"))
 
 				self.background = Color(231, 76, 60, 200)
 				self.hover = Color(255, 255, 255, 25)
@@ -194,7 +194,7 @@ netstream.Hook("Report", function(ply, comment)
 
 		if not always_show.value and not duty_jobs[team.GetName(LocalPlayer():Team())] then
 			LocalPlayer():sam_send_message("({S Blue}) {S_2 Red}: {S_3}", {
-				S = "Report", S_2 = ply:Name(), S_3 = comment
+				S = sam.language.ui("Report"), S_2 = ply:Name(), S_3 = comment
 			})
 		else
 			new_report(report)
@@ -317,11 +317,11 @@ do
 	end
 
 	function Panel:SetClaimed()
-		change_state(self, "Case clamied!")
+		change_state(self, sam.language.ui("Case clamied!"))
 	end
 
 	function Panel:SetClosed()
-		change_state(self, "Case closed!")
+		change_state(self, sam.language.ui("Case closed!"))
 	end
 
 	function Panel:SetReport(report)

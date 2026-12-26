@@ -34,9 +34,13 @@ local can_target_player = function(arg, admin, target, cmd, input)
 end
 
 local check_text_match = function(text, ply)
-	if ply:Name():lower():find(text, 1, true) then return true end
-	if ply:sam_getrank():lower():find(text, 1, true) then return true end
-	if team.GetName(ply:Team()):lower():find(text, 1, true) then return true end
+	if sam.language.lower(ply:Name()):find(text, 1, true) then return true end
+	if sam.language.lower(ply:sam_getrank()):find(text, 1, true) then return true end
+	if sam.language.lower(team.GetName(ply:Team())):find(text, 1, true) then return true end
+	if HVM and HVM.Classes and HVM.Classes.GetNameplateRole then
+		local role = HVM.Classes.GetNameplateRole(ply)
+		if isstring(role) and sam.language.lower(role):find(text, 1, true) then return true end
+	end
 
 	if not ply:IsBot() then
 		return ply:SteamID():lower():find(text, 1, true) or ply:SteamID64():lower():find(text, 1, true)
@@ -307,18 +311,18 @@ command.new_argument("player")
 			dmenu:SetInternal(line)
 
 			local name = line.ply:Name()
-			dmenu:AddOption("Copy Name", function()
+			dmenu:AddOption(sam.language.ui("Copy Name"), function()
 				SetClipboardText(name)
 			end)
 
 			dmenu:AddSpacer()
 
 			local steamid = line.ply:SteamID()
-			dmenu:AddOption("Copy SteamID", function()
+			dmenu:AddOption(sam.language.ui("Copy SteamID"), function()
 				SetClipboardText(steamid)
 			end)
 
-			dmenu:AddOption("Copy SteamID64", function()
+			dmenu:AddOption(sam.language.ui("Copy SteamID64"), function()
 				SetClipboardText(util.SteamIDTo64(steamid))
 			end)
 
@@ -409,7 +413,7 @@ command.new_argument("player")
 		local search_entry = left_body:Add("SAM.TextEntry")
 		search_entry:Dock(TOP)
 		search_entry:DockMargin(0, 0, 0, 5)
-		search_entry:SetPlaceholder("Search... (name/steamid/rank/job)")
+		search_entry:SetPlaceholder(sam.language.ui("Search... (name/steamid/rank/job)"))
 		search_entry:SetBackground(Color(34, 34, 34))
 		search_entry:SetTall(25)
 		search_entry:SetNoBar(true)
@@ -421,7 +425,7 @@ command.new_argument("player")
 			if text ~= "" then
 				ply_list:ClearSelection()
 			end
-			text = text:lower()
+			text = sam.language.lower(text)
 			for i, line in ipairs(lines) do
 				local ply = line.ply
 				if IsValid(ply) then

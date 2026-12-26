@@ -115,10 +115,23 @@ end
 -- to SetBodyGroups() (a string), and errors before the broken door is spawned.
 -- Replace only this managed instance's door callback, not the global Entity
 -- metatable, the Workshop archive or the rest of CustomThink.
+-- Workshop Huggy calls AttackFunction directly and also binds it to both
+-- melee sequence events. Preserve the native cooldown/animation; the
+-- registered event is the single source of damage and impact sound.
+function drg.FixHuggyMelee(body)
+    if not isfunction(body.OnMeleeAnims) or not isfunction(body.AttackFunction) then return end
+    body.OnMeleeAnims=function(self,enemy)
+        if self:GetCooldown("Wat")~=0 then return end
+        self:SetCooldown("Wat",1)
+        self:PlaySequence("attack"..math.random(1,2),1,self.FaceEnemy)
+    end
+end
 function drg.FixHuggyDoors(body)
     if not isfunction(body.DestroyedDoor) then return end
     body.DestroyedDoor=function(self)
         if not IsValid(self) then return end
+        local owner=self.HVM_BodyOwner
+        if IsValid(owner) and HVM.Round and HVM.Round.CanCombat and not HVM.Round.CanCombat(owner) then return end
         for _,door in ipairs(ents.FindInSphere(self:LocalToWorld(Vector(0,0,5)),50)) do
             if not IsValid(self) then return end
             if IsValid(door) and not door:IsMarkedForDeletion() then
@@ -160,6 +173,81 @@ function drg.FixHuggyDoors(body)
     end
 end
 
+-- DrGBase records movement in its own StartCommand and consumes it later
+-- in _HandlePossession (both Think and a coroutine), outside HVM hook
+-- ordering. Gate only this managed body, preserving its original methods.
+function drg.ClearRoundInput(body)
+    local direction=body._DrGBaseMoveDir
+    if not direction or direction.x~=0 or direction.y~=0 or direction.z~=0 then
+        body._DrGBaseMoveDir=Vector(0,0,0)
+    end
+    body._DrGBasePossLast4DIR=""
+end
+function drg.ClearRoundLockOn(body)
+    -- Native LockOnEntity adds a removal callback guarded by this ID.
+    -- Invalidate callbacks installed before the hold so they cannot re-lock
+    -- an unrelated target when the hunt resumes.
+    body._DrGBaseAutoLockOnID=(tonumber(body._DrGBaseAutoLockOnID) or 0)+1
+    if body.PossessionLockOn then body:PossessionLockOn(NULL) end
+end
+function drg.InstallRoundInputGate(body,ply,session)
+    if body.HVM_RoundInputGateSession==session then return end
+    body.HVM_RoundInputGateSession=session
+    local function locked()
+        if not IsValid(ply) or ply.HVM_BodySession~=session or not session.linked then return false,false end
+        local round=HVM.Round
+        if not round or not round.GetInputLock then return false,false end
+        return round.GetInputLock(ply)
+    end
+    local clear_direction=drg.ClearRoundInput
+    for _,name in ipairs({"_HandlePossession","PossessionThink","Approach","MoveTowards","FaceTowards"}) do
+        local original=body[name]
+        if isfunction(original) then
+            body[name]=function(self,...)
+                if locked() then clear_direction(self);return end
+                return original(self,...)
+            end
+        end
+    end
+    local cycle=body.CycleViewPresets
+    if isfunction(cycle) then
+        body.CycleViewPresets=function(self,...)
+            local _,look=locked()
+            if look then return end
+            return cycle(self,...)
+        end
+    end
+    local fetch=body.PossessionFetchLockOn
+    if isfunction(fetch) then
+        body.PossessionFetchLockOn=function(self,...)
+            local _,look=locked()
+            if look then return end
+            return fetch(self,...)
+        end
+    end
+    local lockon=body.PossessionLockOn
+    if isfunction(lockon) then
+        body.PossessionLockOn=function(self,target,...)
+            local _,look=locked()
+            -- Clearing an existing target remains allowed during a hold.
+            if look and IsValid(target) then return end
+            return lockon(self,target,...)
+        end
+    end
+    -- Abort an in-flight root-motion sequence at its next coroutine callback
+    -- instead of repeatedly teleporting its body back after every update.
+    local sequence=body.PlaySequenceAndWait
+    if isfunction(sequence) then
+        body.PlaySequenceAndWait=function(self,seq,rate,callback)
+            if locked() then return end
+            return sequence(self,seq,rate,function(ent,...)
+                if locked() then clear_direction(ent);return true end
+                if isfunction(callback) then return callback(ent,...) end
+            end)
+        end
+    end
+end
+
 function drg.Spawn(ply, class, session)
     local body = session.body
     local siren = class.Adapter == "siren_head"
@@ -177,7 +265,9 @@ function drg.Spawn(ply, class, session)
     if siren then
         configure_siren(body, ply)
         body.PossessionViews = { body.PossessionViews[1] }
-    elseif class.EntityClass=="npc_drg_huggy_wuggy" then drg.FixHuggyDoors(body) end
+    elseif class.EntityClass=="npc_drg_huggy_wuggy" then
+        drg.FixHuggyDoors(body);drg.FixHuggyMelee(body)
+    end
     local canPossess, onDamage = body.CanPossess, body.OnDealtDamage
     body.CanPossess = function(self, candidate)
         return candidate == ply and ply.HVM_BodySession == session and not session.dying
@@ -187,6 +277,7 @@ function drg.Spawn(ply, class, session)
     body.OnDealtDamage = function(self, victim, damage)
         if session.dying or monsters.ResolvePlayer(self) ~= ply then return true end
         if monsters.IsFriendlyFire(self, victim) then return true end
+        if HVM.Round and HVM.Round.BlockDamage and HVM.Round.BlockDamage(monsters.ResolvePlayer(victim),ply) then return true end
         -- Addon callbacks may issue a death notice or apply the hit themselves.
         -- Publish player attribution before entering them, not afterwards.
         damage:SetAttacker(ply)
@@ -217,6 +308,7 @@ function drg.Spawn(ply, class, session)
             return deathNotice(self,attacker,inflictor)
         end
     end
+    drg.InstallRoundInputGate(body,ply,session)
     body:SetPos(pos)
     body:Spawn()
     if not IsValid(body) or body:IsMarkedForDeletion() then return false, "NextBot удалён при создании." end

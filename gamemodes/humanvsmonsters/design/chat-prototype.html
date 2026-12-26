@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Люди VS Монстры · Чат</title>
+<style>
+@font-face{font-family:Russo;src:url('../content/resource/fonts/RussoOne-Regular.ttf')}@font-face{font-family:PT;src:url('../content/resource/fonts/PT_Sans-Web-Regular.ttf')}
+:root{color-scheme:dark;--bg:#1f2b3a;--surface:#273546;--raised:#314356;--line:#6c849b55;--text:#ebf1f5;--muted:#b4c3cf;--blue:#8bc9fa;--coral:#ff9c7f}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 75% 15%,#344b60 0,transparent 58%),linear-gradient(145deg,#17232f,#202d3b);color:var(--text);font:16px PT,'Segoe UI',sans-serif}button,input,select{font:inherit}button,select{color:inherit;border:1px solid var(--line);border-radius:8px;background:#ffffff06;padding:9px 13px;cursor:pointer}button:hover,select:hover{background:#ffffff10;border-color:#8bc9fa77}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:3px}button:disabled{opacity:.45;cursor:default}[hidden]{display:none!important}.shell{max-width:1260px;margin:auto;padding:36px 38px}.brand{font:17px Russo,sans-serif;letter-spacing:.02em}.blue{color:var(--blue)}.coral{color:var(--coral)}.brand small{font:12px PT,sans-serif;letter-spacing:.13em;color:var(--muted);display:block;margin-top:8px}.workspace{display:grid;grid-template-columns:minmax(0,760px) minmax(210px,1fr);gap:38px;align-items:end;min-height:calc(100vh - 160px);padding-top:46px}.chat{border:1px solid var(--line);border-radius:18px;background:#1f2b3aee;box-shadow:0 24px 80px #0004;overflow:hidden}.chat-head{padding:21px 24px 0;display:flex;align-items:center;gap:12px}.chat-head h1{font:23px Russo;margin:0}.online{margin-left:auto;color:var(--muted);font-size:13px;display:flex;align-items:center;gap:7px}.dot{width:6px;height:6px;background:var(--blue);border-radius:50%;box-shadow:0 0 9px #8bc9fa66}.tabs{display:flex;gap:23px;padding:12px 24px 0;border-bottom:1px solid var(--line)}.tab{border:0;border-bottom:2px solid transparent;border-radius:0;padding:13px 0;color:var(--muted);background:none}.tab[aria-selected=true]{color:var(--blue);border-bottom-color:var(--blue)}.tab:hover{background:none}.log{height:360px;overflow:auto;padding:16px 16px 10px;scrollbar-width:thin;scrollbar-color:#6c849b66 transparent}.message{display:grid;grid-template-columns:24px minmax(0,1fr);gap:8px;padding:9px 8px;border:1px solid transparent;border-radius:9px;margin-bottom:3px;transition:background .15s}.message:hover{background:#ffffff04}.meta{display:flex;align-items:center;gap:9px;min-height:18px;flex-wrap:wrap;font-size:13px}.nick{font-weight:bold;font-size:15px}.tag{font-size:10px;letter-spacing:.055em;border:1px solid #6c849b44;border-radius:4px;padding:2px 5px;color:var(--muted)}time{color:#8e9faf;font-size:11px;margin-left:auto}.body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45;margin:4px 0 0;color:#fff;user-select:text}.announcement{background:#ff9c7f09;border-color:#ff9c7f33}.announcement .tag{color:var(--coral);border-color:#ff9c7f66}.announcement .body{font-size:17px}.composer{padding:15px 24px 18px;border-top:1px solid var(--line);background:#27354680;position:relative}.announce-button{margin-left:auto;padding:5px 9px;font-size:12px;color:var(--coral)}.input-row{display:flex;align-items:center;gap:9px}.field{min-width:0;flex:1;background:#17232fcc;border:1px solid #6c849b66;color:#fff;border-radius:9px;padding:13px 12px;outline:none}.field::placeholder{color:#91a5b7}.send{background:#8bc9fa;color:#172939;border-color:#8bc9fa;font-weight:bold;padding:12px 16px}.send:hover{background:#abd8fc}.hint-line{display:flex;gap:12px;margin-top:10px;font-size:12px;color:var(--muted);align-items:center}.counter{margin-left:auto;white-space:nowrap}kbd{font:11px PT;border:1px solid #6c849b55;border-radius:4px;padding:1px 4px;color:#d9e3eb}.notice{font-size:13px;color:var(--blue);min-height:18px;margin:9px 0 0}.suggestions{position:absolute;bottom:calc(100% - 1px);left:24px;right:24px;background:#273546;border:1px solid #6c849b88;border-radius:12px;box-shadow:0 -10px 30px #0003;padding:10px;z-index:2}.suggest-head{font-size:12px;color:var(--muted);padding:3px 6px 9px;display:flex;justify-content:space-between}.suggest-list{max-height:180px;overflow:auto;scrollbar-width:thin}.suggestion{width:100%;text-align:left;display:flex;align-items:baseline;gap:14px;border:1px solid transparent;padding:8px;border-radius:6px}.suggestion strong{color:var(--blue);min-width:88px}.suggestion span{color:var(--muted);font-size:13px}.suggestion.active{background:#8bc9fa11;border-color:#8bc9fa66}.side{padding-bottom:18px}.eyebrow{font-size:11px;letter-spacing:.14em;color:var(--blue);margin:0 0 13px}.side h2{font:26px/1.3 Russo;margin:0 0 15px}.side p{color:var(--muted);line-height:1.5}.demo-panel{border-top:1px solid var(--line);margin-top:26px;padding-top:20px}.demo-panel label{display:block;color:var(--muted);font-size:13px;margin-bottom:8px}.demo-panel select{width:100%;background:#273546}.demo-note{font-size:12px}.shortcuts{margin-top:23px;color:var(--muted);font-size:13px;line-height:1.9}.shortcuts div{display:flex;justify-content:space-between;gap:10px}.empty{padding:36px 16px;text-align:center;color:var(--muted)}footer{font-size:11px;color:#8e9faf;margin-top:20px}
+@media(max-width:850px){.shell{padding:22px}.workspace{grid-template-columns:1fr;gap:24px;padding-top:30px;min-height:0}.side{display:grid;grid-template-columns:1fr 1fr;gap:15px}.side h2{font-size:21px}.side .intro{grid-row:span 2}.demo-panel{margin:0;padding:0;border:0}.shortcuts{margin:0}footer{margin-top:10px}}@media(max-width:500px){.shell{padding:15px 10px}.chat-head{padding:18px 15px 0}.tabs{padding-left:15px}.composer{padding:12px 14px}.suggestions{left:10px;right:10px}.log{height:330px;padding:10px 7px}.hint-line{gap:5px;font-size:11px}.send{font-size:13px;padding:13px 10px}.side{display:block}.demo-panel{margin-top:18px}.shortcuts{margin-top:15px}.online{font-size:11px}.chat-head h1{font-size:20px}}@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+<style>
+/* Разделяем историю и ввод; оставляем только действия текущего разговора. */
+.chat{background:#1f2b3ae8;backdrop-filter:blur(16px);border-color:#6c849b44}.chat-head{padding:25px 26px 3px}.chat-head h1{font-size:24px}.tabs{gap:26px;padding:15px 26px 0;border-bottom-color:#6c849b33;background:#ffffff02}.tab{padding:14px 0 15px;white-space:nowrap}.log{height:370px;padding:22px 18px 12px}.message{display:block;padding:11px 12px;margin-bottom:10px;border-radius:10px}.message:focus-visible{outline:1px solid var(--blue);outline-offset:1px}.meta{gap:10px}.nick{font-size:16px}.tag{font-size:9px;border-color:#6c849b33;color:#acbdcb;padding:2px 6px}.body{line-height:1.55;margin-top:6px}.announcement{background:#ff9c7f09;border-color:#ff9c7f33;padding:15px 14px}.announcement .body{font-size:17px}.composer{margin:8px 18px 18px;padding:14px;background:#273546c9;border:1px solid #6c849b44;border-radius:12px}.input-row{gap:12px}.field{padding:14px;border-color:#6c849b44;background:#17232f99}.send{padding:13px 16px}.hint-line{gap:12px;margin-top:12px;min-height:26px;color:#99adbd}.announce-button{margin-left:auto;font-size:12px;padding:4px 9px;border-color:#ff9c7f44}.counter{margin-left:auto;font-size:11px;color:#8e9faf}.announce-button:not([hidden])+.counter{margin-left:0}.notice{font-size:12px;line-height:1.4;margin-top:10px;min-height:0}.notice:empty{display:none}.suggestions{bottom:calc(100% + 10px);left:0;right:0;border-color:#6c849b66}.suggest-list{max-height:190px}.copy-menu{position:fixed;z-index:10;min-width:170px;padding:6px;border:1px solid #6c849b88;border-radius:10px;background:#273546;box-shadow:0 12px 35px #0005}.copy-menu button{display:flex;align-items:center;justify-content:space-between;gap:22px;width:100%;text-align:left;border:0;background:transparent;padding:10px}.copy-menu button:hover{background:#8bc9fa11}.copy-menu .copy-icon{color:var(--blue);font-size:17px}.side{padding-bottom:20px}.side .intro p:last-child{max-width:290px}.shortcuts{font-size:12px;line-height:2}.online{color:#92a8ba}.demo-note{color:#92a8ba!important}footer{color:#8499ab}
+@media(max-width:500px){.chat-head{padding:20px 17px 3px}.tabs{gap:0;justify-content:space-between;padding:12px 16px 0}.tab{font-size:13px;padding:13px 0}.log{padding:16px 7px 8px;height:340px}.message{padding:10px;margin-bottom:8px}.composer{margin:8px 10px 12px;padding:11px}.input-row{gap:8px}.field{font-size:14px;padding:13px 10px}.send{padding:13px 10px}.chat-head h1{font-size:21px}.hint-line{gap:8px}.announce-button{font-size:11px;padding:4px 7px}.announcement{padding:13px 11px}}
+</style>
+</head>
+<body>
+<main class="shell">
+<div class="brand"><span class="blue">ЛЮДИ</span> VS <span class="coral">МОНСТРЫ</span><small>ОДИН СЕРВЕР. РАЗНЫЕ СТОРОНЫ.</small></div>
+<div class="workspace">
+<section class="chat" aria-label="Игровой чат">
+<header class="chat-head"><h1>На связи</h1><span class="online"><span class="dot"></span>Демо чата</span></header>
+<nav class="tabs" role="tablist" aria-label="Каналы чата"><button class="tab" role="tab" aria-selected="true" data-filter="all">Все</button><button class="tab" role="tab" aria-selected="false" data-filter="local">Локальный</button><button class="tab" role="tab" aria-selected="false" data-filter="global">Глобальный</button><button class="tab" role="tab" aria-selected="false" data-filter="announce">Объявления</button></nav>
+<div class="log" id="log" role="region" aria-label="История сообщений" tabindex="0"></div>
+<form class="composer" id="form" autocomplete="off">
+<div class="suggestions" id="suggestions" hidden><div class="suggest-head"><span>Доступные команды SAM</span><span>↑ ↓ · Tab выбрать</span></div><div class="suggest-list" id="suggestList" role="listbox" aria-label="Команды"></div></div>
+<div class="input-row"><input class="field" id="input" aria-label="Сообщение" aria-controls="suggestList" aria-autocomplete="list" aria-expanded="false" maxlength="560" placeholder="Напишите тем, кто рядом…"><button type="submit" class="send">Отправить ↗</button></div>
+<div class="hint-line"><span><kbd>!</kbd> команды</span><button type="button" class="announce-button" id="announce" hidden>Объявление</button><span class="counter" id="counter">0 / 280</span></div>
+<div class="notice" id="notice" role="status" aria-live="polite"></div>
+</form>
+</section>
+<aside class="side">
+<div class="intro"><p class="eyebrow">НА ОДНОЙ ВОЛНЕ</p><h2>План рядом.<br>Привет — всем.</h2><p>«Все» и «Локальный» — разговор с теми, кто рядом. «Глобальный» — со всем сервером.</p></div>
+<div class="demo-panel"><label for="role">Попробовать от лица</label><select id="role"><option value="player">Игрок</option><option value="admin">Администратор</option></select><p class="demo-note">Интерактивный макет. Сообщения остаются в этом браузере, последние 100 сохраняются автоматически.</p></div>
+<div class="shortcuts"><div><span>Отправить</span><kbd>Enter</kbd></div><div><span>История ввода</span><kbd>↑ / ↓</kbd></div><div><span>Копировать выделенный текст</span><kbd>Ctrl+C</kbd></div><div><span>Копировать сообщение</span><kbd>ПКМ</kbd></div></div>
+</aside>
+</div>
+<footer>Интерактивный прототип · без подключения к игровому серверу</footer>
+</main>
+<div class="copy-menu" id="copyMenu" role="menu" aria-label="Действия с сообщением" hidden><button type="button" id="copyMessage" role="menuitem"><span>Скопировать</span><span class="copy-icon" aria-hidden="true">⧉</span></button></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), input=$('input'), log=$('log');
+const KEY='hvm.chat.prototype.v1', MAX=100, LIMIT=280;
+const commands=[
+ ['pm','Личное сообщение игроку','имя текст',false],['asay','Обратиться к администрации','текст',false],['time','Узнать время на сервере','',false],
+ ['menu','Открыть меню SAM','',false],['motd','Информация о сервере','',false],
+ ['bring','Переместить игрока к себе','игрок',true],['goto','Переместиться к игроку','игрок',true],['return','Вернуть игрока обратно','игрок',true],
+ ['mute','Ограничить текстовый чат','игрок минуты',true],['unmute','Вернуть текстовый чат','игрок',true],['gag','Ограничить голосовой чат','игрок минуты',true],['ungag','Вернуть голосовой чат','игрок',true],
+ ['kick','Отключить игрока от сервера','игрок причина',true],['ban','Заблокировать игрока','игрок минуты причина',true],['unban','Снять блокировку','SteamID',true],
+ ['slap','Толкнуть игрока','игрок',true],['slay','Убить персонажа','игрок',true],['hp','Задать здоровье','игрок число',true],['armor','Задать броню','игрок число',true],
+ ['ignite','Поджечь персонажа','игрок секунды',true],['unignite','Потушить персонажа','игрок',true],['god','Включить неуязвимость','игрок',true],['ungod','Выключить неуязвимость','игрок',true],
+ ['freeze','Заморозить персонажа','игрок',true],['unfreeze','Разморозить персонажа','игрок',true],['cloak','Скрыть персонажа','игрок',true],['uncloak','Показать персонажа','игрок',true],
+ ['jail','Поместить игрока в клетку','игрок секунды',true],['unjail','Освободить игрока','игрок',true],['strip','Убрать оружие','игрок',true],['respawn','Возродить персонажа','игрок',true],
+ ['freezeprops','Заморозить пропы','',true],['map','Сменить карту','карта',true],['maprestart','Перезапустить карту','',true],['mapreset','Очистить карту','',true],
+ ['noclip','Переключить свободный полёт','игрок',true],['cleardecals','Очистить следы','',true],['stopsound','Остановить звуки','',true],['exit','Выйти из транспорта','игрок',true],
+ ['admin','Войти в режим администратора','',true],['unadmin','Выйти из режима администратора','',true],['buddha','Сохранить минимум здоровья','игрок',true],['unbuddha','Выключить сохранение здоровья','игрок',true]
+];
+const seeds=[
+ {id:'seed-1',nick:'Лис',side:'human',channel:'local',text:'Я у лестницы. Подождём остальных?',time:'14:32'},
+ {id:'seed-2',nick:'Тихий Гром',side:'monster',channel:'local',text:'Вижу вас с другой стороны двора 👀',time:'14:32'},
+ {id:'seed-3',nick:'Маяк',side:'human',channel:'global',text:'Всем привет! Хорошей игры 🙂',time:'14:33'},
+ {id:'seed-4',nick:'Клык',side:'monster',channel:'global',text:'Привет! Красивый ник, Маяк.',time:'14:33'},
+ {id:'seed-5',nick:'Лис',side:'human',channel:'local',text:'Собрались? Тогда идём через арку.',time:'14:34'}
+];
+let messages=seeds.map(m=>({...m})), filter='all', admin=false, sent=[], historyAt=0, draft='', matches=[], active=0, dismissed=false, soundContext, contextMessage=null, contextRow=null;
+function safeMessage(m){return m&&typeof m.id==='string'&&m.id.length<100&&typeof m.nick==='string'&&m.nick.length<=50&&['human','monster'].includes(m.side)&&['local','global','announce'].includes(m.channel)&&typeof m.text==='string'&&[...m.text].length<=LIMIT&&typeof m.time==='string'&&m.time.length<=12}
+try{const saved=JSON.parse(localStorage.getItem(KEY));if(Array.isArray(saved)){const seen=new Set();messages=saved.filter(safeMessage).filter(m=>!seen.has(m.id)&&seen.add(m.id)).slice(-MAX)}}catch{}
+function notice(text){$('notice').textContent=text}
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(messages.slice(-MAX)));return true}catch{return false}}
+function node(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
+function render(scroll=false){
+ closeCopyMenu();const nearBottom=log.scrollHeight-log.scrollTop-log.clientHeight<50;log.replaceChildren();
+ const visible=messages.filter(m=>filter==='all'||m.channel===filter);
+ if(!visible.length)log.append(node('p','empty','В этом канале пока тихо. Начните разговор.'));
+ visible.forEach(m=>{const row=node('article','message'+(m.channel==='announce'?' announcement':''));row.tabIndex=0;row.setAttribute('aria-label','Сообщение '+m.nick+' в '+m.time);row.setAttribute('aria-haspopup','menu');
+ row.addEventListener('contextmenu',e=>{e.preventDefault();openCopyMenu(m,row,e.clientX,e.clientY)});
+ row.addEventListener('keydown',e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();const rect=row.getBoundingClientRect();openCopyMenu(m,row,rect.left+20,rect.top+20)}});
+ const meta=node('div','meta');meta.append(node('span','nick '+(m.side==='monster'?'coral':'blue'),m.nick),node('span','tag',m.channel==='local'?'ЛОКАЛЬНЫЙ':m.channel==='global'?'ГЛОБАЛЬНЫЙ':'ОБЪЯВЛЕНИЕ'),node('time','',m.time));row.append(meta,node('p','body',m.text));log.append(row)});
+ if(scroll||nearBottom)log.scrollTop=log.scrollHeight;
+}
+function sendChannel(){return filter==='global'?'global':'local'}
+document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.setAttribute('aria-selected',String(x===b)));input.placeholder=sendChannel()==='global'?'Сообщение всему серверу…':'Напишите тем, кто рядом…';notice('');render(true)}));
+document.querySelectorAll('[role=tab]').forEach((b,i,all)=>b.addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();const next=all[(i+(e.key==='ArrowRight'?1:-1)+all.length)%all.length];next.click();next.focus()}}));
+function updateInput(){const chars=[...input.value];if(chars.length>LIMIT)input.value=chars.slice(0,LIMIT).join('');$('counter').textContent=[...input.value].length+' / '+LIMIT;updateSuggestions()}
+function updateSuggestions(){
+ const query=input.value.match(/^!([^\s]*)$/);matches=query&&!dismissed?commands.filter(c=>(admin||!c[3])&&c[0].startsWith(query[1].toLowerCase())):[];
+ active=Math.max(0,Math.min(active,matches.length-1));$('suggestions').hidden=!matches.length;input.setAttribute('aria-expanded',String(!!matches.length));$('suggestList').replaceChildren();
+ matches.forEach((c,i)=>{const b=node('button','suggestion'+(i===active?' active':''));b.type='button';b.id='command-'+i;b.setAttribute('role','option');b.setAttribute('aria-selected',String(i===active));b.append(node('strong','','!'+c[0]),node('span','',c[1]+(c[2]?' · '+c[2]:'')));b.addEventListener('click',()=>chooseCommand(i));$('suggestList').append(b)});
+ if(matches.length){input.setAttribute('aria-activedescendant','command-'+active);$('command-'+active).scrollIntoView({block:'nearest'})}else input.removeAttribute('aria-activedescendant');
+}
+function chooseCommand(i){const c=matches[i];if(!c)return;input.value='!'+c[0]+' ';dismissed=true;updateInput();input.focus();notice('Добавьте аргументы команды. В прототипе команды SAM не выполняются.')}
+input.addEventListener('input',()=>{historyAt=sent.length;draft=input.value;dismissed=false;active=0;updateInput()});
+input.addEventListener('keydown',e=>{
+ if(e.isComposing)return;
+ if(matches.length&&['ArrowUp','ArrowDown','Tab','Escape'].includes(e.key)){
+  if(e.key==='Tab'&&e.shiftKey)return;e.preventDefault();
+  if(e.key==='Escape'){dismissed=true;updateSuggestions()}else if(e.key==='Tab')chooseCommand(active);else{active=(active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length;updateSuggestions()}return;
+ }
+ if(['ArrowUp','ArrowDown'].includes(e.key)&&sent.length){e.preventDefault();if(historyAt===sent.length)draft=input.value;historyAt=Math.max(0,Math.min(sent.length,historyAt+(e.key==='ArrowUp'?-1:1)));input.value=historyAt===sent.length?draft:sent[historyAt];dismissed=true;updateInput();input.setSelectionRange(input.value.length,input.value.length)}
+});
+function chime(){try{const Audio=window.AudioContext||window.webkitAudioContext;if(!Audio)return;soundContext ||=new Audio();soundContext.resume().catch(()=>{});const osc=soundContext.createOscillator(),gain=soundContext.createGain(),now=soundContext.currentTime;osc.type='sine';osc.frequency.setValueAtTime(660,now);osc.frequency.exponentialRampToValueAtTime(880,now+.12);gain.gain.setValueAtTime(.035,now);gain.gain.exponentialRampToValueAtTime(.001,now+.28);osc.connect(gain);gain.connect(soundContext.destination);osc.start(now);osc.stop(now+.3)}catch{}}
+function send(e){e.preventDefault();if(e.isComposing)return;const raw=input.value.trim();if(!raw){notice('Сначала напишите сообщение.');input.focus();return}
+ let text=raw,target=sendChannel();
+ if(/^\/g(?:\s|$)/i.test(text)){target='global';text=text.slice(2).trim()}
+ else if(/^\/announce(?:\s|$)/i.test(text)){if(!admin){notice('Объявления доступны администрации.');return}target='announce';text=text.slice(9).trim()}
+ else if(text.startsWith('!')){notice('Это демонстрация подсказок. Команды SAM здесь не выполняются.');return}
+ if(!text){notice('Добавьте текст после команды.');return}
+ const now=new Date();messages.push({id:typeof crypto.randomUUID==='function'?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2),nick:admin?'Смотритель':'Вы · Искра',side:'human',channel:target,text,time:now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})});messages=messages.slice(-MAX);
+ sent.push(raw);sent=sent.slice(-50);historyAt=sent.length;draft='';input.value='';dismissed=false;updateInput();const stored=persist();render(true);
+ const hidden=filter!=='all'&&filter!==target;notice((hidden?'Отправлено. Сообщение доступно во вкладке «Все».':target==='announce'?'Объявление отправлено всему серверу.':target==='global'?'Отправлено всему серверу.':'Отправлено игрокам рядом.')+(stored?'':' Хранилище недоступно: история останется только до закрытия страницы.'));if(target==='announce')chime();input.focus();
+}
+$('form').addEventListener('submit',send);
+$('role').addEventListener('change',()=>{admin=$('role').value==='admin';$('announce').hidden=!admin;active=0;dismissed=false;if(!admin&&/^\/announce(?:\s|$)/i.test(input.value)){input.value='';updateInput()}updateSuggestions();notice(admin?'Деморежим администратора: доступны подсказки команд и объявления.':'Деморежим игрока: показаны только доступные ему команды.')});
+$('announce').addEventListener('click',()=>{input.value='/announce ';updateInput();input.focus();notice('Напишите объявление и нажмите Enter. После отправки прозвучит тихий сигнал.')});
+function closeCopyMenu(restoreFocus=false){$('copyMenu').hidden=true;if(restoreFocus&&contextRow?.isConnected)contextRow.focus();contextMessage=null;contextRow=null}
+function openCopyMenu(message,row,x,y){contextMessage=message;contextRow=row;const menu=$('copyMenu');menu.hidden=false;menu.style.left=Math.max(8,Math.min(x,window.innerWidth-menu.offsetWidth-8))+'px';menu.style.top=Math.max(8,Math.min(y,window.innerHeight-menu.offsetHeight-8))+'px';$('copyMessage').focus()}
+function messageText(m){return '['+m.time+'] ['+({local:'Локальный',global:'Глобальный',announce:'Объявление'}[m.channel])+'] '+m.nick+': '+m.text}
+async function copyWholeMessage(){const message=contextMessage;if(!message)return;let copied=false;try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(messageText(message));copied=true}}catch{}
+ if(!copied){const field=node('textarea');field.value=messageText(message);field.setAttribute('readonly','');field.style.position='fixed';field.style.left='-9999px';document.body.append(field);field.select();try{copied=document.execCommand('copy')}catch{}field.remove()}
+ closeCopyMenu(true);notice(copied?'Сообщение скопировано.':'Не удалось скопировать. Выделите текст сообщения и нажмите Ctrl+C.')}
+$('copyMessage').addEventListener('click',copyWholeMessage);
+document.addEventListener('pointerdown',e=>{if(!$('copyMenu').hidden&&!$('copyMenu').contains(e.target))closeCopyMenu()});
+document.addEventListener('keydown',e=>{if(!$('copyMenu').hidden&&e.key==='Escape'){e.preventDefault();closeCopyMenu(true)}else if(!$('copyMenu').hidden&&e.key==='Tab')closeCopyMenu()});
+log.addEventListener('scroll',()=>closeCopyMenu());window.addEventListener('resize',()=>closeCopyMenu());
+render(true);
+</script>
+</body>
+</html>

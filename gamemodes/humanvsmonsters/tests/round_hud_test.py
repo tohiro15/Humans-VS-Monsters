@@ -95,7 +95,7 @@ HVM.Round.GetState=function() return {Phase="finished", HumanScore=-1, MonsterSc
 HVM.Round.GetRemaining=function() return math.huge end
 paint_expected(6)
 assert(labels[1].value=="00" and labels[3].value=="00:00" and labels[5].value=="00")
-assert(labels[4].value=="Результат")
+assert(labels[4].value=="Итоги")
 -- Duty is a viewer of the same authoritative round, not a participant.
 HVM.AdminDuty={IsAdministrative=function()return true end,IsSuspended=function()return false end}
 HVM.Round.GetState=function() return {Phase="active",Round=3,HumanScore=7,MonsterScore=5} end
