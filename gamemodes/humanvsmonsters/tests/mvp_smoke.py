@@ -1451,6 +1451,16 @@ p.GetWeapons=oldWeapons
 selectedWeapon=nil
 hook.Run('PlayerBindPress',p,'invnext',true)
 assert(hook.Run('PlayerBindPress',p,'+attack2',true)==true and not selectedWeapon)
+-- Opening/closing any modal while selection is staged must cancel it;
+-- the next click fires, instead of unexpectedly confirming an old choice.
+local cursor=vgui.CursorVisible
+hook.Run('PlayerBindPress',p,'invnext',true);vgui.CursorVisible=function()return true end
+hook.Run('Think');vgui.CursorVisible=cursor
+assert(hook.Run('PlayerBindPress',p,'+attack',true)==nil and not selectedWeapon)
+local priorChat=HVM.Chat.IsOpen
+hook.Run('PlayerBindPress',p,'invnext',true);HVM.Chat.IsOpen=true
+hook.Run('Think');HVM.Chat.IsOpen=priorChat
+assert(hook.Run('PlayerBindPress',p,'+attack',true)==nil and not selectedWeapon)
 GetConVar=original
 hook.Run('PlayerBindPress',p,'invnext',true)
 assert(hook.Run('PlayerBindPress',p,'+attack',true)==nil) -- fast switch must not swallow a shot

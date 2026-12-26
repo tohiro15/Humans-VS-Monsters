@@ -10,6 +10,8 @@ ui.ResultFrame=nil
 
 local WHITE,GRAY=ui.Text,ui.Muted
 local EDGE=ui.Edge
+local TEAMS={"humans","monsters"}
+local TIMER_TRACK=Color(73,95,113,125)
 local METRICS={
     {"Survival","Время выживания",true},
     {"Points","Очки раунда"},
@@ -184,12 +186,25 @@ local function prepare(f,data)
             winner=="monsters" and "Монстры победили в матче" or "Матч: ничья"
         f.Accent=ui.TeamColor(winner)
     end
+    f.RoundHeading=f.IsMatchFinal and "МАТЧ · ЗАВЕРШЁН" or "РАУНД "..tostring(ui.Number(data.Round) or 0).." · ЗАВЕРШЁН"
+    local humanScore,monsterScore=ui.Number(data.HumanScore),ui.Number(data.MonsterScore)
+    f.HumanScoreText=humanScore and string.format("%02d",humanScore) or nil
+    f.MonsterScoreText=monsterScore and string.format("%02d",monsterScore) or nil
+    f.LastRoundText="Последний раунд: "..f.RoundTitle
+    f.TimerFill=Color(f.Accent.r,f.Accent.g,f.Accent.b,235)
     f.Personal=type(data.Personal)=="table" and data.Personal or nil
     f.PersonalTeam=personal_team(data)
     -- If a legacy snapshot cannot identify the role, only present metrics
     -- common to both sides. A monster never has a survival-time card.
     f.PersonalMetrics=f.PersonalTeam=="humans" and METRICS or COMBAT_METRICS
     f.PersonalExtra=f.PersonalTeam=="humans" and EXTRA or NO_EXTRA
+    f.MetricValues,f.MetricText,f.ExtraText={},{},{}
+    for i,m in ipairs(f.PersonalMetrics) do
+        local val=value_of(f.Personal,m[1]);f.MetricValues[i]=val;f.MetricText[i]=num(val,m[3] and "time",1)
+    end
+    for i,m in ipairs(f.PersonalExtra) do
+        local val=value_of(f.Personal,m[1]);if val~=nil then f.ExtraText[i]=m[2]..": "..val end
+    end
     f.XPLabel,f.XPLevelLabel,f.XPDisplay,f.XPLevelDisplay=nil,nil,nil,nil
     local function award(receipt)
         if type(receipt)~="table" then return end
@@ -252,19 +267,29 @@ local function prepare(f,data)
     local ply=LocalPlayer()
     local ownID=IsValid(ply) and ply.SteamID64 and ply:SteamID64() or nil
     local s=f.S
-    for i,team in ipairs({"humans","monsters"}) do
+    for i,team in ipairs(TEAMS) do
         local rows=f.TeamRows[team]
         local cell=half/math.max(1,#rows)
         for n,r in ipairs(rows) do
             r.Own=ownID and ownID~="" and r.SteamID64==ownID or false
             r.DisplayName=ui.Fit(r.Name..(r.Own and " (ты)" or ""),"Body",cell-14*s)
+            local val=r.Points~=nil and r.Points.." очк." or "—"
+            if team=="humans" and r.Survival~=nil then val=ui.Time(r.Survival).."  ·  "..val end
+            if team=="monsters" and r.Kills~=nil then val=r.Kills.." уб.  ·  "..val end
+            r.DisplayValue=ui.Fit(val,"Tiny",cell-14*s)
             local cx=f.Left+(i-1)*half+(n-.5)*cell
             r.Face=face(team..n,r,cx,f.LeadersY+78*s,20*s,64)
         end
     end
     if f.MVP then
         f.MVP.Own=ownID and ownID~="" and f.MVP.SteamID64==ownID or false
-        f.MVP.DisplayName=ui.Fit(f.MVP.Name,"Subhead",f.ContentW*.50)
+        local m=f.MVP
+        m.DisplayName=ui.Fit(m.Name,"Subhead",f.ContentW*.50)
+        local parts={}
+        if m.Points~=nil then parts[#parts+1]=m.Points.." очк." end
+        if m.Kills~=nil then parts[#parts+1]=m.Kills.." убийств" end
+        if m.Team=="humans" and m.Survival~=nil then parts[#parts+1]=ui.Time(m.Survival).." выживания" end
+        m.DisplayMeta=#parts>0 and ui.Fit(table.concat(parts,"   ·   "),"Body",f.ContentW-96*s) or nil
         f.MVP.Face=face("mvp",f.MVP,f.Left+36*s,f.MVPY+41*s,32*s,184)
     end
     local awardCell=f.ContentW/math.max(1,#f.Awards)
@@ -301,14 +326,12 @@ local function stats(f,y,a)
     for i,m in ipairs(f.PersonalMetrics) do
         local cx=x+(i-.5)*cell
         if i>1 then vertical(x+(i-1)*cell,y+47*s,67*s,a) end
-        local val=value_of(f.Personal,m[1])
-        text(num(val,m[3] and "time",pointAnim),"Metric",cx,y+40*s,
+        text(pointAnim>=1 and f.MetricText[i] or num(f.MetricValues[i],m[3] and "time",pointAnim),"Metric",cx,y+40*s,
             (i==1 or i==2) and f.Accent or WHITE,a,TEXT_ALIGN_CENTER)
         text(m[2],"Body",cx,y+98*s,GRAY,a,TEXT_ALIGN_CENTER)
     end
     for i,m in ipairs(f.PersonalExtra) do
-        local val=value_of(f.Personal,m[1])
-        if val~=nil then text(m[2]..": "..val,"ResultMeta",x+(i-.5)*cell,y+130*s,GRAY,a,TEXT_ALIGN_CENTER) end
+        if f.ExtraText[i] then text(f.ExtraText[i],"ResultMeta",x+(i-.5)*cell,y+130*s,GRAY,a,TEXT_ALIGN_CENTER) end
     end
     if f.XPDisplay then
         text(f.XPDisplay,"ResultMeta",x,y+f.PersonalXPY*s,f.Accent,a)
@@ -326,11 +349,7 @@ local function mvp(f,y,a)
     local contentX=x+84*s
     text("ИГРОК РАУНДА","ResultMeta",contentX,y,color,a)
     text(m.DisplayName,"Subhead",contentX,y+23*s,WHITE,a)
-    local parts={}
-    if m.Points~=nil then parts[#parts+1]=m.Points.." очк." end
-    if m.Kills~=nil then parts[#parts+1]=m.Kills.." убийств" end
-    if m.Team=="humans" and m.Survival~=nil then parts[#parts+1]=ui.Time(m.Survival).." выживания" end
-    if #parts>0 then text(table.concat(parts,"   ·   "),"Body",contentX,y+55*s,GRAY,a) end
+    if m.DisplayMeta then text(m.DisplayMeta,"Body",contentX,y+55*s,GRAY,a) end
     if m.Own then
         text("Это ты!","Subhead",x+cw,y+26*s,color,a,TEXT_ALIGN_RIGHT)
     elseif m.Team=="humans" or m.Team=="monsters" then
@@ -361,7 +380,7 @@ local function leaders(f,y,a)
     text("Лидеры команд","Subhead",x,y,WHITE,a)
     local half=cw/2
     vertical(x+half,y+31*s,96*s,a)
-    for side,team in ipairs({"humans","monsters"}) do
+    for side,team in ipairs(TEAMS) do
         local bx=x+(side-1)*half
         text(team=="humans" and "ЛЮДИ" or "МОНСТРЫ","Small",bx+half/2,y+32*s,ui.TeamColor(team),a,TEXT_ALIGN_CENTER)
         local rows=f.TeamRows[team]
@@ -373,10 +392,7 @@ local function leaders(f,y,a)
                 local cx=bx+(i-.5)*cell
                 ui.DrawPortrait(r.Face,ui.TeamColor(team),a)
                 text(r.DisplayName,"Body",cx,y+102*s,r.Own and ui.TeamColor(team) or WHITE,a,TEXT_ALIGN_CENTER)
-                local val=r.Points~=nil and r.Points.." очк." or "—"
-                if team=="humans" and r.Survival~=nil then val=ui.Time(r.Survival).."  ·  "..val end
-                if team=="monsters" and r.Kills~=nil then val=r.Kills.." уб.  ·  "..val end
-                text(val,"Tiny",cx,y+124*s,GRAY,a,TEXT_ALIGN_CENTER)
+                text(r.DisplayValue,"Tiny",cx,y+124*s,GRAY,a,TEXT_ALIGN_CENTER)
             end
         end
     end
@@ -426,21 +442,18 @@ local function make(data)
             if not self.SkipVisual and not ui.Reduced() and self.AnimScale>0 then
                 centerShift=math.max(0,h/2-top-50*s)*(1-ease((RealTime()-self.Opened-.57*self.AnimScale)/(.53*self.AnimScale)))
             end
-            local heading=self.IsMatchFinal and "МАТЧ · ЗАВЕРШЁН" or
-                "РАУНД "..tostring(ui.Number(self.Data.Round) or 0).." · ЗАВЕРШЁН"
-            text(heading,"ResultLabel",w/2,top+centerShift,self.Accent,a,TEXT_ALIGN_CENTER)
+            text(self.RoundHeading,"ResultLabel",w/2,top+centerShift,self.Accent,a,TEXT_ALIGN_CENTER)
             text(self.WinTitle,"Winner",w/2,top+18*s+centerShift+off,self.Accent,a,TEXT_ALIGN_CENTER)
             if centerShift<1 then
-                local humans,monsters=ui.Number(self.Data.HumanScore),ui.Number(self.Data.MonsterScore)
-                if humans and monsters then
+                if self.HumanScoreText and self.MonsterScoreText then
                     local cx=w/2
                     text(self.IsMatchFinal and "ИТОГОВЫЙ СЧЁТ" or "СЧЁТ СЕРИИ","ResultLabel",cx,top+87*s,GRAY,a,TEXT_ALIGN_CENTER)
                     text("ЛЮДИ","ResultLabel",cx-112*s,top+118*s,ui.Human,a,TEXT_ALIGN_RIGHT)
-                    text(string.format("%02d",humans),"Heading",cx-48*s,top+105*s,ui.Human,a,TEXT_ALIGN_CENTER)
+                    text(self.HumanScoreText,"Heading",cx-48*s,top+105*s,ui.Human,a,TEXT_ALIGN_CENTER)
                     text(":","Heading",cx,top+105*s,WHITE,a,TEXT_ALIGN_CENTER)
-                    text(string.format("%02d",monsters),"Heading",cx+48*s,top+105*s,ui.Monster,a,TEXT_ALIGN_CENTER)
+                    text(self.MonsterScoreText,"Heading",cx+48*s,top+105*s,ui.Monster,a,TEXT_ALIGN_CENTER)
                     text("МОНСТРЫ","ResultLabel",cx+112*s,top+118*s,ui.Monster,a)
-                    if self.IsMatchFinal then text("Последний раунд: "..self.RoundTitle,"ResultLabel",cx,top+145*s,GRAY,a,TEXT_ALIGN_CENTER) end
+                    if self.IsMatchFinal then text(self.LastRoundText,"ResultLabel",cx,top+145*s,GRAY,a,TEXT_ALIGN_CENTER) end
                 end
                 rule(x+cw*.20,top+(self.Header-4)*s,cw*.60,a)
             end
@@ -451,6 +464,7 @@ local function make(data)
         a,off=part(self,self.LeadersDelay);if a>0 then leaders(self,self.LeadersY+off,a) end
         local remaining=math.max(0,self.Data.EndsAt-CurTime())
         local remain=math.ceil(remaining)
+        if self.TimerSecond~=remain then self.TimerSecond,self.TimerText=remain,ui.Time(remain) end
         local boxW=math.min(self.IsMatchFinal and 500*s or 370*s,cw-(self.IsMatchFinal and 0 or 210*s))
         local boxX=x+cw-boxW
         local boxY=self.FooterY
@@ -460,8 +474,8 @@ local function make(data)
         rule(boxX,boxY,boxW,1)
         text(self.IsMatchFinal and "ГОЛОСОВАНИЕ ЗА КАРТУ" or "СЛЕДУЮЩИЙ ЭТАП","Body",boxX,boxY+8*s,WHITE,1)
         text("Начнётся через", "Small",boxX,boxY+31*s,GRAY,1)
-        text(ui.Time(remain),"Heading",boxX+boxW,boxY+10*s,self.Accent,1,TEXT_ALIGN_RIGHT)
-        if HVM.UI.ProgressMeter then HVM.UI.ProgressMeter(boxX,boxY+57*s,boxW,2*s,fraction,Color(self.Accent.r,self.Accent.g,self.Accent.b,235),Color(73,95,113,125))
+        text(self.TimerText,"Heading",boxX+boxW,boxY+10*s,self.Accent,1,TEXT_ALIGN_RIGHT)
+        if HVM.UI.ProgressMeter then HVM.UI.ProgressMeter(boxX,boxY+57*s,boxW,2*s,fraction,self.TimerFill,TIMER_TRACK)
         else
             surface.SetDrawColor(73,95,113,125);surface.DrawRect(boxX,boxY+57*s,boxW,2*s)
             surface.SetDrawColor(self.Accent.r,self.Accent.g,self.Accent.b,235);surface.DrawRect(boxX,boxY+57*s,boxW*math.Clamp(fraction,0,1),2*s)
@@ -483,7 +497,7 @@ hook.Add("Think",HOOK..".Poll",function()
     if IsValid(frame) and id~=key and frame.Data.Round==data.Round and not frame.IsMatchFinal and data.MatchFinal then
         -- Admin promotion of the same finished round may change its deadline.
         -- Keep the existing animation clock and cached award presentation.
-        key=id;signature=sig;prepare(frame,data)
+        key=id;signature=sig;frame.CountdownDuration=math.max(1,data.EndsAt-CurTime());prepare(frame,data)
     elseif not IsValid(frame) or id~=key then
         close();key=id;signature=sig;frame=make(data)
     elseif frame.W~=ScrW() or frame.H~=ScrH() then

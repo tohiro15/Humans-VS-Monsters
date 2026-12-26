@@ -34,7 +34,7 @@ function LocalPlayer()return player end
 function player:SteamID()return "STEAM_0:1:42" end
 function player:SteamID64()return "76561198000000085" end
 function player:Alive()return true end
-function SetClipboardText(v)clipboard=v end
+clipboardWrites=0;function SetClipboardText(v)clipboard=v;clipboardWrites=clipboardWrites+1 end
 function include(path)includes=(includes or 0)+1;return py_include(path)end
 function Color(...)return {...}end
 local panels={};created=0;destroyed=0;adds=0;htmlSets=0;reads=0;sounds={};warnings=0
@@ -51,6 +51,7 @@ function methods:QueueJavascript(js)
  elseif js:find("HVMProfileShow",1,true) then self.epoch=tonumber(js:match("Show%((%d+),"))
  elseif js:find("HVMProfilePrimeXP",1,true) then self.primeUpdates=(rawget(self,'primeUpdates') or 0)+1;self.lastPrime=js
  elseif js:find("HVMProfileSetData",1,true) then self.dataUpdates=(self.dataUpdates or 0)+1;self.lastData=js
+ elseif js:find("HVMProfileCopied",1,true) then self.copyAcks=(rawget(self,'copyAcks') or 0)+1;self.copyEpoch=tonumber(js:match("Copied%((%d+)%)"))
  elseif js:find("HVMProfileRefreshAvatar",1,true) then self.avatarRefreshes=(self.avatarRefreshes or 0)+1
  else error('unexpected JS')end
 end
@@ -123,12 +124,19 @@ for i=1,20 do b.bridge.avatarRect(b.epoch,50,80,84,84,2048,864) end
 assert(f.HVMAvatar.positionCalls==moves and f.HVMAvatar.sizeCalls==sizes and f.HVMAvatar.visible)
 b.bridge.avatarRect(b.epoch,55,80,84,84,2048,864);assert(f.HVMAvatar.positionCalls==moves+1 and f.HVMAvatar.visible)
 b.bridge.avatarRect(b.epoch,-3,20,84,84,2048,864);assert(not f.HVMAvatar.visible)
-b.bridge.copySteamID(b.epoch);assert(clipboard=='STEAM_0:1:42')
+b.bridge.copySteamID(b.epoch-1);assert(clipboardWrites==0)
+local copy=b.bridge.copySteamID;copy(b.epoch);assert(clipboard=='STEAM_0:1:42' and clipboardWrites==1 and b.copyAcks==1 and b.copyEpoch==b.epoch)
+copy(b.epoch);assert(clipboardWrites==1 and b.copyAcks==1)
+now=now+.26;local oldID=LocalPlayer().SteamID;LocalPlayer().SteamID=function()return 'STEAM_0:0:999' end
+copy(b.epoch);assert(clipboardWrites==1 and b.copyAcks==1);LocalPlayer().SteamID=oldID
+local oldClipboard=SetClipboardText;SetClipboardText=function()error('fixture clipboard failure')end
+copy(b.epoch);assert(clipboardWrites==1 and b.copyAcks==1);SetClipboardText=oldClipboard
+copy(b.epoch);assert(clipboardWrites==2 and b.copyAcks==2)
 local count=#sounds;b.bridge.sound('hover',b.epoch);b.bridge.sound('hover',b.epoch);b.bridge.sound('evil',b.epoch)
 assert(#sounds==count+1 and sounds[#sounds]=='TeamPickerHover')
 b.bridge.sound('click',b.epoch);b.bridge.sound('click',b.epoch);assert(#sounds==count+2 and sounds[#sounds]=='TeamPickerSelect')
 local cachedClose=b.bridge.close;local oldEpoch=b.epoch;b.bridge.close(oldEpoch);assert(not p.IsOpen() and destroyed==0 and not f.visible)
-cachedClose(oldEpoch);assert(destroyed==0)
+cachedClose(oldEpoch);copy(oldEpoch);assert(destroyed==0 and clipboardWrites==2 and b.copyAcks==2)
 advance(.2)
 for i=1,20 do
  assert(bind(true)==true and p.IsOpen());local browser=p.Browser

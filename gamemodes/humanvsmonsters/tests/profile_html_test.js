@@ -17,15 +17,16 @@ const views=names.map(n=>{const el=new Node('SECTION','view-'+n);el.hidden=n!=='
 const tabbar=new Node('DIV','tabs');
 const arc={style:{}};const ring={querySelector(q){assert.strictEqual(q,'.arc');return arc;},classList:{add(k){assert.strictEqual(k,'loaded');loaded=true;}}};
 const moreHuman=new Node('BUTTON','more-human',{'data-go':'human'}),moreMonster=new Node('BUTTON','more-monster',{'data-go':'monster'}),close=new Node('BUTTON','close');
+const copySteam=new Node('BUTTON','copySteam'),copyFeedback=new Node('SPAN','copyFeedback'),copyGlyph=new Node('svg','copyGlyph');copySteam.disabled=true;copyGlyph.parentNode=copySteam;
 const fields=[...src.matchAll(/data-stat="([^"]+)"/g)].map(m=>new Node('B','',{'data-stat':m[1]}));
 const bars=[...src.matchAll(/data-bar="([^"]+)"/g)].map(m=>new Node('SPAN','',{'data-bar':m[1]}));
 let anchorLeft=20,anchorTop=40;const avatarAnchor={getBoundingClientRect(){return {left:anchorLeft,top:anchorTop,width:84,height:84};}};
 const xpGain=new Node('SMALL','xpGain'),xpCard=new Node('SECTION','xpCard'),levelBadge=new Node('DIV','levelBadge'),levelArc=new Node('CIRCLE','levelArc');
-const document={events:{},querySelectorAll(q){return q==='.tab'?tabs:q==='.view'?views:q==='[data-stat]'?fields:bars;},querySelector(q){return q==='.tabs'?tabbar:q==='.xp-card'?xpCard:null;},getElementById(id){return id==='chanceRing'?ring:id==='avatarAnchor'?avatarAnchor:id==='xpGain'?xpGain:id==='levelBadge'?levelBadge:id==='levelArc'?levelArc:tabs.find(t=>t.id===id);},addEventListener(k,f){this.events[k]=f;}};
+const document={events:{},querySelectorAll(q){return q==='.tab'?tabs:q==='.view'?views:q==='[data-stat]'?fields:bars;},querySelector(q){return q==='.tabs'?tabbar:q==='.xp-card'?xpCard:null;},getElementById(id){return id==='chanceRing'?ring:id==='avatarAnchor'?avatarAnchor:id==='xpGain'?xpGain:id==='levelBadge'?levelBadge:id==='levelArc'?levelArc:id==='copySteam'?copySteam:id==='copyFeedback'?copyFeedback:tabs.find(t=>t.id===id);},addEventListener(k,f){this.events[k]=f;}};
 const bridge={ready(){ready++;},copySteamID(epoch){assert.strictEqual(epoch,9);copies++;},avatarRect(epoch,x,y,w,h,vw,vh){assert.strictEqual(epoch,9);assert([x,y,w,h,vw,vh].every(Number.isFinite));avatarRects++;},sound(k){assert(['hover','click'].includes(k));sounds.push(k);},close(){closed++;}};
 const windowEvents={};const window={hvmProfile:bridge,innerWidth:2048,innerHeight:864,addEventListener(k,f){windowEvents[k]=f;},atob:base64=>Buffer.from(base64,'base64').toString('binary'),requestAnimationFrame:function(f){assert.strictEqual(this,window);f();}};
-let clock=100;vm.runInNewContext(script,{document,window,Date:{now(){return clock;}},setTimeout});
-assert(loaded&&ready===1);window.HVMProfileReady();assert(ready===2);
+let clock=100,timerID=0;const timers=new Map();vm.runInNewContext(script,{document,window,Date:{now(){return clock;}},setTimeout(fn){timers.set(++timerID,fn);return timerID;},clearTimeout(id){timers.delete(id);}});
+assert(loaded&&ready===1);window.HVMProfileReady();assert(ready===2);assert(copySteam.disabled);document.events.click({target:copyGlyph});assert.strictEqual(copies,0);
 function trigger(el){document.events.click({target:el});}
 function selected(n){for(let i=0;i<names.length;i++){assert.strictEqual(tabs[i].attrs['aria-selected'],String(names[i]===n));assert.strictEqual(views[i].hidden,names[i]!==n);}}
 trigger(tabs[1]);selected('human');trigger(tabs[2]);selected('monster');trigger(tabs[0]);selected('overview');
@@ -45,14 +46,20 @@ assert.strictEqual(value('nickname'),data.profile.nickname);assert.strictEqual(v
 assert.strictEqual(bars.find(el=>el.attrs['data-bar']==='rounds.draw').style.width,'20%');
 window.HVMProfileSetData(encoded({...data,profile:{...data.profile,xp:900}}));assert.strictEqual(value('xp'),'50 XP');
 window.HVMProfileSetData(encoded({...data,revision:2,chance:{state:'assigned'},ready:true}));assert.strictEqual(value('chancePercent'),'—');assert.strictEqual(value('chanceState'),'РОЛЬ НАЗНАЧЕНА');
-trigger(new Node('BUTTON','copySteam'));assert.strictEqual(copies,1);assert(avatarRects>0);
+assert.strictEqual(copySteam.disabled,false);document.events.mouseover({target:copyGlyph});assert.strictEqual(copies,0);
+trigger(copyGlyph);assert.strictEqual(copies,1);assert.strictEqual(copySteam.attrs['data-copied'],'false');
+window.HVMProfileCopied(8);assert.strictEqual(copySteam.attrs['data-copied'],'false');
+window.HVMProfileCopied(9);assert.strictEqual(copySteam.attrs['data-copied'],'true');assert.strictEqual(copySteam.attrs.title,'Скопировано');assert.strictEqual(value('steamID'),'STEAM_0:1:42');assert.strictEqual(copyFeedback.textContent,'SteamID скопирован');
+for(const fn of [...timers.values()])fn();assert.strictEqual(copySteam.attrs['data-copied'],'false');assert.strictEqual(copyFeedback.textContent,'');
+trigger(copySteam);assert.strictEqual(copies,2);window.HVMProfileCopied(9);assert.strictEqual(copySteam.attrs['data-copied'],'true');assert(avatarRects>0);
+assert(src.includes('class="copy-glyph"')&&src.includes('class="copy-outline"')&&src.includes('class="copy-check"')&&src.includes('aria-label="Скопировать SteamID"'));
 window.HVMProfileSetData(encoded({...data,revision:3,ready:false}));assert.strictEqual(value('overall.kills'),'—');
-console.log('PASS: real data binding, text-only injection-safe nickname, snapshot revisions, K/D, chance states, XP/level, copy and avatar anchor');
+console.log('PASS: real data binding, injection-safe text, cached revisions, private SteamID glyph/click/epoch ack/timeout/disabled, avatar anchor');
 
 // Hidden updates do not increment the visible XP counter; reopening plays one
 // bounded gain animation and reduced motion jumps to the real cached amount.
 let rafQueue=[];window.requestAnimationFrame=function(fn){rafQueue.push(fn);};
-window.HVMProfileHide(9);window.HVMProfileSetData(encoded({...data,revision:4,profile:{...data.profile,xp:150,level:1,levelXP:50,nextLevelXP:200}}));
+window.HVMProfileHide(9);assert.strictEqual(copySteam.attrs['data-copied'],'false');window.HVMProfileCopied(9);assert.strictEqual(copySteam.attrs['data-copied'],'false');window.HVMProfileSetData(encoded({...data,revision:4,profile:{...data.profile,xp:150,level:1,levelXP:50,nextLevelXP:200}}));
 assert.strictEqual(value('xp'),'50 XP');assert.strictEqual(rafQueue.length,0);
 window.HVMProfileShow(9,false);assert.strictEqual(xpGain.textContent,'+100 XP');assert.strictEqual(value('xp'),'50 XP');
 const progressBar=bars.find(el=>el.attrs['data-bar']==='levelProgress');
@@ -91,7 +98,7 @@ assert(src.includes('overflow-y:auto') && src.includes('scrollbar-width:none') &
 console.log('PASS: hidden scrollbars with actual scrolling retained');
 
 window.HVMProfileSetData(encoded({...data,revision:8,profile:{...data.profile,xp:10000,level:100,maxLevel:100,levelXP:0,nextLevelXP:0}}));drain();assert.strictEqual(value('level'),'100');assert.strictEqual(value('levelProgress'),'MAX');assert.strictEqual(value('levelProgressLabel'),'Максимальный уровень');assert.strictEqual(bars.find(el=>el.attrs['data-bar']==='levelProgress').style.width,'100%');assert.strictEqual(levelArc.style.strokeDasharray,'100 100');
-window.HVMProfileSetData(encoded({...data,revision:9,profile:{nickname:'Unknown'},ready:false}));drain();assert.strictEqual(value('xp'),'—');assert.strictEqual(value('level'),'—');assert.strictEqual(value('levelProgress'),'—');assert.strictEqual(bars.find(el=>el.attrs['data-bar']==='levelProgress').style.width,'0%');assert.strictEqual(levelArc.style.strokeDasharray,'0 100');
+window.HVMProfileSetData(encoded({...data,revision:9,profile:{nickname:'Unknown'},ready:false}));drain();assert(copySteam.disabled);trigger(copySteam);assert.strictEqual(copies,2);assert.strictEqual(value('xp'),'—');assert.strictEqual(value('level'),'—');assert.strictEqual(value('levelProgress'),'—');assert.strictEqual(bars.find(el=>el.attrs['data-bar']==='levelProgress').style.width,'0%');assert.strictEqual(levelArc.style.strokeDasharray,'0 100');
 console.log('PASS: known max level and unknown baseline presentation');
 
 window.HVMProfileSetData(encoded({...data,revision:10,profile:{...data.profile,xp:100000000000,level:42,maxLevel:100,levelXP:4294967296,nextLevelXP:8589934592}}));drain();assert.strictEqual(value('xp'),'100 000 000 000 XP');assert.strictEqual(value('levelProgress'),'4 294 967 296 / 8 589 934 592 XP');assert.strictEqual(bars.find(el=>el.attrs['data-bar']==='levelProgress').style.width,'50%');

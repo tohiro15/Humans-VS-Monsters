@@ -497,6 +497,14 @@ oldIcon(0,0,100,Color(230,59,65,255));assert(polys>=18)
 polys=0;oldIcon(0,0,24,Color(230,59,65,255));assert(polys==6,"compact marker uses six inexpensive pieces")
 surface.DrawPoly,draw.NoTexture=oldPoly,oldTexture
 surface.SetDrawColor,surface.DrawRect,draw.SimpleText=oldC,oldR,oldD
+ -- Reveal copy is deliberately minimal: monster title once, human brief cue retained.
+ local revealTexts={}
+ local oldM,oldH,oldC2,oldR2,oldD2=HVM.UI.DrawMonsterRevealIcon,HVM.UI.DrawHumanRevealIcon,surface.SetDrawColor,surface.DrawRect,draw.SimpleText
+ HVM.UI.DrawMonsterRevealIcon=noop;HVM.UI.DrawHumanRevealIcon=noop;surface.SetDrawColor=noop;surface.DrawRect=noop
+ draw.SimpleText=function(text)revealTexts[#revealTexts+1]=text end
+ HVM.UI.DrawRoleReveal(true,2048,864,3,3);assert(#revealTexts==1 and revealTexts[1]=='ТЬМА ВЫБРАЛА ТЕБЯ')
+ revealTexts={};HVM.UI.DrawRoleReveal(false,2048,864,3,3);assert(#revealTexts==2 and revealTexts[1]=='ТВОЯ РОЛЬ: ЧЕЛОВЕК' and revealTexts[2]=='ПОСТАРАЙТЕСЬ ВЫЖИТЬ')
+ HVM.UI.DrawMonsterRevealIcon,HVM.UI.DrawHumanRevealIcon,surface.SetDrawColor,surface.DrawRect,draw.SimpleText=oldM,oldH,oldC2,oldR2,oldD2
 -- OPEN may beat the replicated phase; a missed CLOSED must not survive ACTIVE.
 local phase='warmup'
 HVM.Round={GetState=function()return {Phase=phase}end}
@@ -592,7 +600,7 @@ lua.execute(r"""
   local timerY
   local oldA,oldD,oldC,oldR,oldI=HVM.UI.AngularPanel,draw.SimpleText,surface.SetDrawColor,surface.DrawRect,HVM.UI.DrawRoleReveal
   HVM.UI.AngularPanel=noop;surface.SetDrawColor=noop;surface.DrawRect=noop;HVM.UI.DrawRoleReveal=noop
-  draw.SimpleText=function(text,font,x,y)if font=='HVM.UI.Heading' and text:match('^%d+ с$') then timerY=y end end
+  draw.SimpleText=function(text,font,x,y)assert(not text:find('Выбери класс →',1,true));if font=='HVM.UI.Heading' and text:match('^%d+ с$') then timerY=y end end
   HVM.TeamPicker.Frame:Paint(ScrW(),ScrH());assert(timerY and timerY-17>=decline.y+decline.h-1 and timerY+17<=ScrH()-36+1)
   HVM.UI.AngularPanel,draw.SimpleText,surface.SetDrawColor,surface.DrawRect,HVM.UI.DrawRoleReveal=oldA,oldD,oldC,oldR,oldI
  end

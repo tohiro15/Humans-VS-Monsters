@@ -261,7 +261,7 @@ local function create_frame()
     local countdownBack,countdownAccent,countdownText=Color(49,20,29,245),Color(241,105,117),Color(245,231,236)
     local function reveal_top(h)
         local compact=math.min(1,h/780)
-        return math.min(h-100*compact-77,h*.57+130*compact),compact
+        return math.min(h-100*compact-77,h*.57+54*compact),compact
     end
     local function selection_countdown(w,y,reveal)
         local ends=tonumber(picker.SelectionEnds) or 0
@@ -274,7 +274,7 @@ local function create_frame()
         if remaining<=0 then
             draw.SimpleText("ОЖИДАЕМ СЕРВЕР…","HVM.UI.Heading",w/2,y,countdownText,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         else
-            draw.SimpleText(reveal and "ПРИНЯТЬ РОЛЬ" or "ДО ПЕРЕДАЧИ РОЛИ","HVM.UI.Body",left+18,y,countdownText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+            draw.SimpleText(reveal and "ОСТАЛОСЬ" or "ДО ПЕРЕДАЧИ РОЛИ","HVM.UI.Body",left+18,y,countdownText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
             draw.SimpleText(remaining.." с","HVM.UI.Heading",left+width-18,y,countdownAccent,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
         end
     end
@@ -285,9 +285,7 @@ local function create_frame()
             local elapsed=math.max(0,RealTime()-revealStarted)
             if HVM.UI.DrawRoleReveal then HVM.UI.DrawRoleReveal(true,w,h,elapsed,revealSeconds) end
             if elapsed>=revealSeconds then
-                local compact=math.min(1,h/780)
-                draw.SimpleText("Выбери класс → способности → Вступить в игру","HVM.UI.Body",w/2,h*.57+78*compact,theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-                local top=reveal_top(h)
+                local top,compact=reveal_top(h)
                 selection_countdown(w,math.min(h-58,top+100*compact+25),true)
             end
             return

@@ -255,6 +255,10 @@ local function weapon_title(weapon,width)
     return cached.fitted
 end
 local function reset() switch.Until,switch.Selected=0,nil end
+local function selector_obstructed()
+    return vgui.CursorVisible() or (HVM.Chat and HVM.Chat.IsOpen)
+        or (HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive())
+end
 local function manipulating_physgun(ply)
     local weapon=ply:GetActiveWeapon()
     -- Physgun distance is a native invnext/invprev action while its primary
@@ -263,11 +267,11 @@ local function manipulating_physgun(ply)
 end
 hook.Add("Think","HVM.CombatHUD.ResetSelection",function()
     local ply=LocalPlayer()
-    if not selector_ready(ply) or IsValid(HVM.Monsters.GetBody(ply)) or manipulating_physgun(ply) then reset() end
+    if selector_obstructed() or not selector_ready(ply) or IsValid(HVM.Monsters.GetBody(ply)) or manipulating_physgun(ply) then reset() end
 end)
 hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,pressed)
-    if not pressed or not selector_ready(ply) or vgui.CursorVisible() or (HVM.Chat and HVM.Chat.IsOpen)
-        or IsValid(HVM.Monsters.GetBody(ply)) then return end
+    if selector_obstructed() then reset();return end
+    if not pressed or not selector_ready(ply) or IsValid(HVM.Monsters.GetBody(ply)) then return end
     if input.TranslateAlias then bind=input.TranslateAlias(bind) or bind end
     bind=string.lower(string.Trim(bind))
     if (bind=="invnext" or bind=="invprev") and manipulating_physgun(ply) then
@@ -319,7 +323,7 @@ hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,presse
 end)
 
 hook.Add("HUDPaint","HVM.CombatHUD.WeaponList",function()
-    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
+    if selector_obstructed() then reset();return end
     local ply=LocalPlayer()
     if not selector_ready(ply) or RealTime()>=switch.Until or IsValid(HVM.Monsters.GetBody(ply)) then return end
     if manipulating_physgun(ply) then reset() return end

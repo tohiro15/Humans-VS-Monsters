@@ -149,6 +149,11 @@ receivers['HVM.Onboarding.Help']();now=now+0.4;tick();assert(not guide.Frame)
 HVM.Config.Rounds={Enabled=true}
 guide.Seen=nil;p.state=1
 guide.Show('builder');tick();now=now+0.4;tick()
+local autoRole=guide.Frame;drawn={};autoRole:Paint(autoRole.w,autoRole.h)
+local function has_text(wanted)for _,text in ipairs(drawn)do if text==wanted then return true end end return false end
+assert(has_text("Закрыть памятку") and not has_text("Следующая: правила раунда"))
+receivers['HVM.Onboarding.Help']();now=now+0.4;tick();assert(not guide.Frame)
+guide.Seen=nil;p.state=1;guide.Show('builder');tick();now=now+0.4;tick()
 now=now+10;tick();local oldAuto=guide.Frame;assert(oldAuto and oldAuto.x<16)
 receivers['HVM.Onboarding.Help']();tick()
 assert(oldAuto.invalid and guide.Frame~=oldAuto and guide.ManualOpen)
@@ -158,10 +163,16 @@ for _,panel in ipairs(panels) do
 end
 assert(hasRules and guide.Page=='class' and guide.Frame.w<=340)
 local roleFrame=guide.Frame;local h1=roleFrame.h
+drawn={};roleFrame:Paint(roleFrame.w,roleFrame.h)
+assert(has_text("Следующая: правила раунда") and not has_text("Закрыть памятку"))
 commands.hvm_help_page();assert(guide.Page=='rules' and guide.Frame==roleFrame and roleFrame.w<=340)
 commands.hvm_help_page();assert(guide.Page=='class' and roleFrame.h==h1)
-KEY_LEFT=1;KEY_RIGHT=2;local pressed=KEY_RIGHT;input.IsKeyDown=function(key)return pressed==key end
-tick();assert(guide.Page=='rules');pressed=nil;tick();pressed=KEY_LEFT;tick();assert(guide.Page=='class');pressed=nil;input.IsKeyDown=nil
+-- Arrow/mouse polling is gone; normal engine movement/look keys are untouched.
+KEY_LEFT=1;KEY_RIGHT=2;input.IsKeyDown=function()error("guide must not poll gameplay arrows")end
+input.IsMouseDown=function()error("guide must not poll gameplay clicks")end
+tick();assert(guide.Page=='class');input.IsKeyDown=nil;input.IsMouseDown=nil
+-- The actual native Help packet now cycles class -> rules -> close.
+receivers['HVM.Onboarding.Help']();assert(guide.Page=='rules' and guide.Frame==roleFrame and not roleFrame.mouse and not roleFrame.keyboard)
 -- Both pages are present exactly once but only one is visible.
 local visiblePages=0;for _,panel in ipairs(panels) do if panel.parent==roleFrame and panel.kind=='DPanel' and panel.visible then visiblePages=visiblePages+1 end end
 assert(visiblePages==1)

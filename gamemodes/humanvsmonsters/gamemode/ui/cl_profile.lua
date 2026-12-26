@@ -329,7 +329,7 @@ local function prepare()
     frame.HVMDocumentReady=false;frame.HVMEpoch=0;frame.HVMDataRevision=-1
     frame.HVMF4Down=input and input.IsKeyDown and input.IsKeyDown(KEY_F4) or false
     frame.HVMEscapeDown=input and input.IsKeyDown and input.IsKeyDown(KEY_ESCAPE) or false
-    frame.HVMNextHover=0;frame.HVMNextClick=0
+    frame.HVMNextHover=0;frame.HVMNextClick=0;frame.HVMNextCopy=0
     browser:SetPos(0,0);browser:SetSize(ScrW(),ScrH())
     browser:SetAllowLua(false)
     local avatar=vgui.Create("AvatarImage",frame)
@@ -368,9 +368,15 @@ local function prepare()
         end)
         self:AddFunction("hvmProfile","close",function(epoch)if owns_panel() and profile.Opened and tonumber(epoch)==frame.HVMEpoch then close(frame,false) end end)
         self:AddFunction("hvmProfile","copySteamID",function(epoch)
-            if not owns_panel() or not profile.Opened or tonumber(epoch)~=frame.HVMEpoch then return end
+            if not owns_panel() or not profile.Opened or tonumber(epoch)~=frame.HVMEpoch or RealTime()<frame.HVMNextCopy then return end
             local ply=LocalPlayer();local id=cached and cached.profile.steamID
-            if IsValid(ply) and ply.SteamID and type(id)=="string" and id:match("^STEAM_%d:[01]:%d+$") and ply:SteamID()==id and SetClipboardText then SetClipboardText(id);play("TeamPickerSelect") end
+            if IsValid(ply) and ply.SteamID and type(id)=="string" and id:match("^STEAM_%d:[01]:%d+$") and ply:SteamID()==id and SetClipboardText then
+                if not pcall(SetClipboardText,id) then return end
+                frame.HVMNextCopy=RealTime()+.25
+                play("TeamPickerSelect")
+                -- Confirm only after the native, identity-checked clipboard call.
+                self:QueueJavascript("if (typeof window.HVMProfileCopied === 'function') window.HVMProfileCopied("..frame.HVMEpoch..");")
+            end
         end)
         self:AddFunction("hvmProfile","avatarRect",function(epoch,x,y,w,h,vw,vh)
             if not owns_panel() or not profile.Opened or tonumber(epoch)~=frame.HVMEpoch or not IsValid(avatar) then return end

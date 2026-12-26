@@ -102,6 +102,10 @@ function panel:SetPos(x,y)self.x,self.y=x,y end;function panel:SetSize(w,h)self.
 function panel:GetWide()return self.w or 700 end;function panel:GetTall()return self.h or 460 end
 function panel:SetTall(h)self.h=h end;function panel:Dock()end;function panel:SetText()end;function panel:SetCursor()end
 function panel:SetZPos()end;function panel:SetMouseInputEnabled()end;function panel:SetKeyboardInputEnabled()end;function panel:SetPlayer()end
+function panel:SetTooltip(text)self.tooltip=text end
+function panel:IsVisible()return self.visible~=false end
+function panel:SetAlpha(value)self.alpha=value end
+function panel:AlphaTo(value,time)self.alpha=value;self.transitions=(self.transitions or 0)+1;assert(time>0)end
 function panel:IsHovered()return false end;function panel:Remove()self.invalid=true;for _,p in ipairs(self.children)do p:Remove()end end
 function new_panel(kind,parent)
  local p=setmetatable({kind=kind,parent=parent,children={}},panel);if parent then parent.children[#parent.children+1]=p end;return p
@@ -109,6 +113,12 @@ end
 vgui={Create=new_panel};HVM.Scoreboard={Frame=new_panel("DPanel")};HVM.Scoreboard.Frame:SetSize(800,520)
 local theme={Background=Color(0,0,0),Border=Color(1,1,1),Surface=Color(2,2,2),Raised=Color(3,3,3),Text=Color(4,4,4),Muted=Color(5,5,5)}
 fits=0;HVM.UI={Theme=theme,FitText=function(v)fits=fits+1;return v end,PlaySound=function()end}
+local no=function()end
+surface={CreateFont=no,SetDrawColor=no,DrawLine=no}
+guiVisible=false;gui={IsGameUIVisible=function()return guiVisible end}
+escapeDown=false;KEY_ESCAPE=70;input={IsKeyDown=function(key)assert(key==KEY_ESCAPE);return escapeDown end}
+HVM.UI.RoundedImage=function(_,_,_,_,_,fn)fn()end
+HVM.UI.DrawArtwork=function(name)assert(name=="faction_monsters" or name=="faction_humans")end
 texts={};draw={RoundedBox=function()end,SimpleText=function(s)texts[#texts+1]=s end}
 TEXT_ALIGN_CENTER=1 TEXT_ALIGN_LEFT=0 TOP=1
 local recv,cursor,input,writing
@@ -132,33 +142,73 @@ assert(not public.Open(bot) and not public.Open(staff))
 assert(public.Open(target) and #requests==1)
 serverPacket[1]=requests[1][1];deliver(serverPacket)
 local layer=public.Frame;local card=layer.children[1]
+assert(layer.transitions==1,"one opening fade")
 texts={};paint_children(layer);assert(has("УБИЙСТВА") and has("11") and has("ПОБЕДЫ В МАТЧАХ") and has("УРОВЕНЬ"))
 local fitsBefore=fits;paint_children(layer);assert(fits==fitsBefore,"card values/layout cached on stable paint")
 -- Three native tab controls, no new network requests on page changes.
 local buttons={};for _,p in ipairs(card.children)do if p.kind=="DButton" then buttons[#buttons+1]=p end end
-assert(#buttons==5)
-buttons[4].DoClick();texts={};paint_children(layer);assert(has("ПОДНЯТО СОЮЗНИКОВ") and has("ВЫЖИВАНИЯ") and #requests==1)
-buttons[5].DoClick();texts={};paint_children(layer);assert(has("ПОСТРОЕК УНИЧТОЖЕНО") and #requests==1)
+assert(#buttons==4 and buttons[1].tooltip=="Закрыть" and buttons[1].w==36 and buttons[1].h==36)
+assert(buttons[2].x+buttons[2].w+9<=buttons[3].x and buttons[3].x+buttons[3].w+9<=buttons[4].x)
+buttons[3].DoClick();texts={};paint_children(layer);assert(has("ПОДНЯТО СОЮЗНИКОВ") and has("ВЫЖИВАНИЯ") and #requests==1)
+buttons[4].DoClick();texts={};paint_children(layer);assert(has("ПОСТРОЕК УНИЧТОЖЕНО") and #requests==1)
 -- Garry's Mod may invoke old child callbacks during the closing frame, even
 -- after panel removal. Reproduce the actual nil tabs[tab] Paint at line 127
 -- and the equivalent grid/tab callbacks, bypassing our mock IsValid filter.
 local oldGrid
 for _,child in ipairs(card.children)do if child.kind=="DScrollPanel" then oldGrid=child.children[1]end end
 assert(oldGrid and oldGrid.Paint)
+assert(oldGrid.transitions==2)
+buttons[4].DoClick();assert(oldGrid.transitions==2,"selected tab does not replay animation")
+-- Two real auto-refresh windows: unchanged data preserves the existing
+-- formatted cards, then a changed value updates in place without fades.
+local unchangedFits=fits
+now=now+7.9;layer:Think();assert(#requests==1)
+now=now+.2;layer:Think();assert(#requests==2)
+for _=1,120 do layer:Think()end;assert(#requests==2,"one in-flight request")
+serverPacket[1]=requests[2][1];deliver(serverPacket);paint_children(layer)
+assert(fits==unchangedFits and layer.transitions==1 and oldGrid.transitions==2)
+now=now+8.1;layer:Think();assert(#requests==3)
+serverPacket[1]=requests[3][1];serverPacket[#serverPacket]=13;deliver(serverPacket)
+texts={};paint_children(layer);assert(has("ПОСТРОЕК УНИЧТОЖЕНО") and has("13"))
+assert(oldGrid.transitions==2 and layer.transitions==1,"data refresh is not a transition")
 public.Close();assert(not IsValid(layer) and not public.Frame)
 texts={};card:Paint(card.w,card.h);oldGrid:Paint(oldGrid:GetWide(),oldGrid:GetTall());layer:Think()
 buttons[4]:Paint(buttons[4].w,buttons[4].h);buttons[4].DoClick();buttons[2].DoClick();buttons[1].DoClick()
-assert(not next(texts) and not public.Frame and #requests==1,"removed callbacks are inert")
-assert(public.Open(target) and #requests==1,"short cache reuses public data")
+assert(not next(texts) and not public.Frame and #requests==3,"removed callbacks are inert")
+assert(public.Open(target) and #requests==3,"short cache reuses public data")
 local reopened=public.Frame
 -- Stale controls must not close/repaint/change the newly opened view.
 texts={};card:Paint(card.w,card.h);oldGrid:Paint(oldGrid:GetWide(),oldGrid:GetTall());layer:Think()
-buttons[5].DoClick();buttons[2].DoClick();buttons[1].DoClick()
-assert(public.Frame==reopened and not next(texts) and #requests==1)
+buttons[4].DoClick();buttons[2].DoClick();buttons[1].DoClick()
+assert(public.Frame==reopened and not next(texts) and #requests==3)
 paint_children(reopened);assert(has("ПОБЕДЫ В МАТЧАХ"),"new view retains its own selected tab")
+-- An invisible panel or engine menu never sends refresh requests.
+now=now+8.1;reopened.visible=false;reopened:Think();assert(#requests==3)
+reopened.visible=true;guiVisible=true;reopened:Think();assert(#requests==3)
+guiVisible=false;reopened:Think();assert(#requests==4)
+deliver({requests[4][1],target.i,target.uid,3,false})
+texts={};paint_children(reopened);assert(has("11") and has("Данные временно не обновляются"),"retain last good data")
+now=now+8.1;reopened:Think();assert(#requests==5)
+now=now+4.1;reopened:Think();texts={};paint_children(reopened)
+assert(has("11") and #requests==5,"timeout retains cache and backs off")
+now=now+7.9;reopened:Think();assert(#requests==5)
+now=now+.2;reopened:Think();assert(#requests==6)
+escapeDown=true;reopened:Think();assert(not public.Frame,"Escape closes without keyboard capture")
+escapeDown=false;now=now+20;reopened:Think();assert(#requests==6,"closed panels do not poll")
+serverPacket[1]=requests[6][1];deliver(serverPacket);assert(not public.Frame,"closed panels ignore outstanding replies")
+assert(public.Open(target) and #requests==7)
 target.uid=999;public.Frame.Think();assert(not public.Frame,"reused row closes")
-target.uid=102;now=now+15;assert(public.Open(target) and #requests==2)
+target.uid=102;now=now+15;assert(public.Open(target) and #requests==8)
 local stale=serverPacket;stale[1]=requests[1][1];deliver(stale);texts={};paint_children(public.Frame);assert(not has("11"),"stale token not displayed")
+-- Real X hit area and tabs remain separated at the smallest common viewport.
+public.Close();HVM.Scoreboard.Frame:SetSize(600,440);now=now+2
+assert(public.Open(target) and #requests==9)
+local small=public.Frame.children[1];local controls={}
+for _,p in ipairs(small.children)do if p.kind=="DButton" then controls[#controls+1]=p end end
+assert(#controls==4 and controls[1].x+controls[1].w<=small.w and controls[2].y>controls[1].y+controls[1].h)
+assert(controls[4].x+controls[4].w<=small.w-15)
+controls[1].DoClick();assert(not public.Frame)
+now=now+2;assert(public.Open(target) and #requests==10)
 local parent=HVM.Scoreboard.Frame;local obsolete=public.Frame
 parent:Remove();obsolete:Think();assert(not public.Frame,"parent TAB removal retires child view")
 deliver(serverPacket);assert(not public.Frame,"closed TAB ignores delayed reply")
@@ -166,4 +216,4 @@ deliver(serverPacket);assert(not public.Frame,"closed TAB ignores delayed reply"
 loader=(ROOT/'shared.lua').read_text(encoding='utf-8-sig')
 assert loader.index('server("players/sv_profile.lua")') < loader.index('server("players/sv_public_profile.lua")')
 assert loader.index('client("ui/cl_public_profile.lua")') < loader.index('client("ui/cl_scoreboard.lua")')
-print("PASS: real native profile modal tabs, cached paints, on-demand requests, identity/close/stale cleanup and loader order")
+print("PASS: native modal tabs and X, separated small layout, bounded automatic refresh/pause/timeout, cached paints, stable identity/close/stale cleanup and loader order")

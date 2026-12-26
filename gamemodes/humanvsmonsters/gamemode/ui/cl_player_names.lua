@@ -11,6 +11,8 @@ local rescueFonts="HVM.PlayerNames.Wounded"
 local rescueNameCache=setmetatable({},{__mode="k"})
 local rescueScale
 local rescueGlow=Color(175,46,49,135)
+local levelTexts={}
+for i=0,100 do levelTexts[i]=tostring(i) end
 local markerBoxes={}
 local ringPoints,ringQuad={},{{},{},{},{}}
 local RING_STEPS=32
@@ -241,10 +243,32 @@ end)
 for _, font in ipairs({
     {"Name",config.FontSize,config.FontWeight,config.FontFamily or "PT Sans"},
     {"Class",config.ClassFontSize,config.ClassFontWeight or 600,config.ClassFontFamily or "PT Sans"},
+    {"Level",tonumber(config.LevelFontSize) or 30,500,"Roboto"},
 }) do
     surface.CreateFont("HVM.PlayerNames."..font[1],{
         font=font[4],size=math.max(12,math.min(128,font[2])),weight=font[3],antialias=true,extended=true
     })
+end
+
+local function draw_level(layout,target,accent,opacity)
+    local public=HVM.PublicProfile
+    if config.ShowLevel==false or not layout or not public or not public.Level
+        or target:GetNW2Bool(KEY.."Downed",false) then return end
+    local level=public.Level(target)
+    local digit=levelTexts[level]
+    if not digit then return end
+    -- Place the square outside the measured nameplate, on the same baseline
+    -- as its nickname. Crown/class/voice geometry stays untouched.
+    local size=math.Clamp(tonumber(config.LevelBadgeSize) or 54,36,80)
+    local gap=math.Clamp(tonumber(config.LevelBadgeGap) or 8,4,24)
+    local x=-layout.w/2-size-gap
+    local y=-layout.h+config.PaddingY+math.max(layout.nh,layout.crown)/2-size/2
+    local border=Color(accent.r,accent.g,accent.b,math.floor(174*opacity))
+    draw.RoundedBox(4,x,y,size,size,border)
+    local bg=ui.Theme.Background
+    draw.RoundedBox(3,x+2,y+2,size-4,size-4,Color(bg.r,bg.g,bg.b,math.floor(205*opacity)))
+    draw.SimpleText(digit,"HVM.PlayerNames.Level",x+size/2,y+size/2,
+        Color(ui.Theme.Text.r,ui.Theme.Text.g,ui.Theme.Text.b,math.floor(255*opacity)),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
 end
 
 hook.Add("HUDDrawTargetID",HOOK_ID..".HideDefaultTargetID",function() return false end)
@@ -353,8 +377,10 @@ local function draw_target(viewer, viewerEntity, target, view, testMode, viewerD
     if config.ShowClass==false then className="" end
     className=className or ""
     local layout=layout_for(target,name,className,admin,view.layoutKey)
+    local accent=ui.Accent(target:Team())
     cam.Start3D2D(position,view.angle,config.Scale)
-        ui.DrawNameplate(name,className,ui.Accent(target:Team()),config,opacity,typing,speaking,admin,layout)
+        ui.DrawNameplate(name,className,accent,config,opacity,typing,speaking,admin,layout)
+        draw_level(layout,target,accent,opacity)
     cam.End3D2D()
 end
 
@@ -382,7 +408,8 @@ hook.Add("PostDrawTranslucentRenderables",HOOK_ID..".DrawFriendlyNames",function
             (math.max(1024,math.abs(config.MaxWidth or 420))+2*math.abs(config.PaddingX or 20)
             +2*math.abs(config.PaddingY or 10)+math.abs(config.LineGap or 6)
             +2*math.abs(config.CommunicationSize or 48)+math.abs(config.CommunicationPadding or 8)
-            +math.abs(config.AdminCrownSize or 33)+math.abs(config.AdminCrownGap or 9))),
+                +math.abs(config.AdminCrownSize or 33)+math.abs(config.AdminCrownGap or 9)
+                +(config.ShowLevel~=false and (math.abs(config.LevelBadgeSize or 54)+math.abs(config.LevelBadgeGap or 8)) or 0))),
         behindMargin=math.max(64,math.abs(tonumber(config.Scale) or .05)
             *(768+2*math.abs(config.PaddingY)+math.abs(config.LineGap))),
         layoutKey=table.concat({config.MaxWidth,config.PaddingX,config.PaddingY,config.LineGap,

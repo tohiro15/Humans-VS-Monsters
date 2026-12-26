@@ -116,9 +116,13 @@ function HVM.UI.DrawRoleReveal(monster,w,h,elapsed,duration)
     if monster then HVM.UI.DrawMonsterRevealIcon(w/2-size/2,y-size/2,size,tint)
     else HVM.UI.DrawHumanRevealIcon(w/2-size/2,y-size/2,size,tint) end
     local heading=smooth((t-.9)/.75)
-    local sub=smooth((t-1.4)/.8)
     draw.SimpleText(monster and "ТЬМА ВЫБРАЛА ТЕБЯ" or "ТВОЯ РОЛЬ: ЧЕЛОВЕК","HVM.UI.RoleRevealTitle",w/2,h*.57,Color(tint.r,tint.g,tint.b,255*heading),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-    draw.SimpleText(monster and "В этом раунде ты — монстр" or "ПОСТАРАЙТЕСЬ ВЫЖИТЬ","HVM.UI.ClassBody",w/2,h*.57+42*math.min(1,h/780),Color(232,237,245,255*sub),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    -- The monster CTA already states the role; don't repeat the same idea in
+    -- a second subtitle. Humans retain the single brief survival instruction.
+    if not monster then
+        local sub=smooth((t-1.4)/.8)
+        draw.SimpleText("ПОСТАРАЙТЕСЬ ВЫЖИТЬ","HVM.UI.ClassBody",w/2,h*.57+42*math.min(1,h/780),Color(232,237,245,255*sub),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
 end
 
 function HVM.UI.DrawClaw(x, y, size, tint)

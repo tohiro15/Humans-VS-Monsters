@@ -627,7 +627,7 @@ local function chance_stage(state)
         or state.Phase==phase.FINISHED and not driver.LastFinal and not driver.ForceMatchEnd
 end
 local function refresh_profile_chances(at,state)
-    if not roles or not chance_stage(state) then driver.ProfileChances=nil;return end
+    if not roles or not chance_stage(state) or driver.MonsterProviderReady==false then driver.ProfileChances=nil;return end
     if at<(driver.ProfileChanceAt or 0) and driver.ProfileChancePhase==state.Phase then return end
     driver.ProfileChanceAt=at+1;driver.ProfileChancePhase=state.Phase
     local nextBoundary=state.Phase==phase.ACTIVE or state.Phase==phase.FINISHED
@@ -1385,6 +1385,34 @@ function driver.Initialize()
         driver.WasDriving=true
     end
 end
+-- Workshop content can be missing or become available after startup.
+-- Never offer a role with no usable class. Poll at most once per second
+-- while waiting; revalidate immediately at the actual lottery boundary.
+local function monster_provider_ready(at,list,force)
+    if not roles then return true end
+    if force or at>=(driver.ProviderCheckAt or 0) then
+        driver.ProviderCheckAt=at+1
+        local usable=false
+        for _,class in ipairs(HVM.Classes.List(MONSTER)) do
+            if HVM.Classes.IsAvailable(class) and HVM.Classes.ValidateLoadout(class,{}) then usable=true;break end
+        end
+        driver.MonsterProviderReady=usable
+        if usable then driver.ProviderMissingNotified=nil end
+    end
+    if driver.MonsterProviderReady then return true end
+    if not driver.ProviderMissingNotified then
+        driver.ProviderMissingNotified=setmetatable({},{__mode="k"})
+        HVM.Log.Warn("[Round] No usable monster class; waiting for server content.")
+    end
+    for _,ply in ipairs(list or {}) do
+        if player_valid(ply) and not ply:IsBot() and not driver.ProviderMissingNotified[ply] then
+            driver.ProviderMissingNotified[ply]=true
+            ply:ChatPrint("Ожидание запуска: на сервере пока нет доступных классов монстров. Сообщите администрации.")
+        end
+    end
+    return false
+end
+
 function driver.Tick(at)
     at=at or now()
     if not round.IsDriving() then
@@ -1428,7 +1456,8 @@ function driver.Tick(at)
         local list,h,m,count,pendingH,pendingM,pendingCount=roster.Ready()
         if state.Phase==phase.IDLE then
             driver.WarmupWaitUntil=nil
-            if (not roles or at>=(driver.RetryNotBefore or 0)) and roster.Sufficient(list,h,m,count) then
+            if (not roles or at>=(driver.RetryNotBefore or 0)) and roster.Sufficient(list,h,m,count)
+                and monster_provider_ready(at,list,false) then
                 if roles then driver.Planned=roles.Planned(list,driver.Completed);if round.SetPlannedRounds then round.SetPlannedRounds(driver.Planned) end end
                 round.Begin(duration("warmup",15,1,120),true)
             end
@@ -1436,13 +1465,16 @@ function driver.Tick(at)
             local ready=roster.Sufficient(list,h,m,count)
             local pending=pendingH+pendingM>0
             local possible=not ready and pending and roster.Sufficient(list,h+pendingH,m+pendingM,count+pendingCount)
-            if not ready and not possible then
+            if not ready and not possible or not monster_provider_ready(at,list,false) then
                 driver.WarmupWaitUntil=nil;round.CancelStart()
             elseif at>=state.EndsAt then
                 if pending then
                     driver.WarmupWaitUntil=driver.WarmupWaitUntil or (state.EndsAt+bounded(cfg().SpawnTimeout,6,1,30))
                     if at>=driver.WarmupWaitUntil then driver.WarmupWaitUntil=nil;round.CancelStart() end
-                elseif ready then driver.WarmupWaitUntil=nil;begin_grace(list) end
+                elseif ready then
+                    driver.WarmupWaitUntil=nil
+                    if monster_provider_ready(at,list,true) then begin_grace(list) else round.CancelStart() end
+                end
             end
         end
     elseif state.Phase==phase.PREPARATION then grace_tick(at)

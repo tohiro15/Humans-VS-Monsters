@@ -227,9 +227,14 @@ local function update_cards(f,data,animate)
         card.MapID=ui.Fit(card.Option.Map,"Small",card:GetWide()-22*f.S)
         card.Count=ui.Number(card.Option.Votes) or 0
         card.Percent=f.Total>0 and math.floor(card.Count/f.Total*100+.5) or 0
+        card.CountText,card.PercentText=tostring(card.Count),card.Percent.."%"
         card.Selected=data.OwnChoice==i
     end
     update_stamps(f,animate)
+    local ownTint=local_team()=="monsters" and MONSTER or HUMAN
+    for _,card in ipairs(f.Cards) do card.SelectedTint=ownTint end
+    f.Eligible=ui.Number(data.Eligible) or 0
+    f.TurnoutText="Проголосовали: "..f.Total.." из "..f.Eligible
 end
 
 local function submit()
@@ -260,13 +265,13 @@ end
 
 local function card_paint(self,w,h)
     local s=frame and frame.S or 1
-    local accent=self.Selected and (local_team()=="monsters" and MONSTER or HUMAN) or EDGE
+    local accent=self.Selected and (self.SelectedTint or HUMAN) or EDGE
     local hovered=self:IsHovered()
     surface.SetDrawColor(19,31,42,242);surface.DrawRect(0,0,w,h)
     if self.Art then
         surface.SetMaterial(self.Art);surface.SetDrawColor(hovered and 205 or 165,hovered and 205 or 165,hovered and 205 or 165,255)
-        if HVM.UI and HVM.UI.ArtUV then
-            surface.DrawTexturedRectUV(0,0,w,h,HVM.UI.ArtUV(w,h,self.Art:Width(),self.Art:Height(),1))
+        if self.ArtU1 then
+            surface.DrawTexturedRectUV(0,0,w,h,self.ArtU1,self.ArtV1,self.ArtU2,self.ArtV2)
         else surface.DrawTexturedRect(0,0,w,h) end
     else
         -- Neutral geometrical placeholder, not a fictional screenshot of the map.
@@ -284,8 +289,8 @@ local function card_paint(self,w,h)
     draw.SimpleText(status,ui.Font("Small"),11*s,9*s,self.Selected and accent or GRAY,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
     draw.SimpleText(self.MapTitle or "",ui.Font("MapTitle"),11*s,33*s,WHITE,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
     draw.SimpleText(self.MapID or "",ui.Font("Small"),11*s,68*s,GRAY,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-    draw.SimpleText(tostring(self.Count or 0),ui.Font("Metric"),12*s,h-45*s,WHITE,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-    draw.SimpleText((self.Percent or 0).."%",ui.Font("Small"),w-12*s,h-28*s,GRAY,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
+    draw.SimpleText(self.CountText or "0",ui.Font("Metric"),12*s,h-45*s,WHITE,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+    draw.SimpleText(self.PercentText or "0%",ui.Font("Small"),w-12*s,h-28*s,GRAY,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
     surface.SetDrawColor(82,104,121,125);surface.DrawRect(10*s,h-5*s,w-20*s,2*s)
     surface.SetDrawColor(accent.r,accent.g,accent.b,220)
     surface.DrawRect(10*s,h-5*s,(w-20*s)*(self.Percent or 0)/100,2*s)
@@ -308,6 +313,9 @@ local function layout(f,w,h)
     f.BackdropTop=math.floor(h*.032+66*math.Clamp(math.min(h/1080,w/560),.60,1.60)+7)
     for i,card in ipairs(f.Cards) do
         card:SetPos(rowX+(i-1)*(cardW+gap),cardY);card:SetSize(cardW,cardH)
+        if card.Art and HVM.UI and HVM.UI.ArtUV then
+            card.ArtU1,card.ArtV1,card.ArtU2,card.ArtV2=HVM.UI.ArtUV(cardW,cardH,card.Art:Width(),card.Art:Height(),1)
+        end
     end
 end
 local function fitted(f,key,value,font,width)
@@ -326,6 +334,7 @@ local function make(data)
         local card=vgui.Create("DButton",f)
         card.Index=i;card.Stamps={};card:SetText("")
         card:SetKeyboardInputEnabled(false)
+        card:SetDoubleClickingEnabled(false)
         card.Art=material("maps/thumb/"..option.Map..".png")
         card.Paint=card_paint
         -- Cursor coordinates are read at the click; the button's entire
@@ -339,6 +348,11 @@ local function make(data)
         ui.Backdrop(w,h)
         local s,x,cw,top=self.S,self.Left,self.ContentW,self.Top
         local left=math.max(0,math.ceil(self.Data.EndsAt-CurTime()))
+        if self.TimerSecond~=left or self.TimerAllVoted~=self.Data.AllVoted then
+            self.TimerSecond,self.TimerAllVoted=left,self.Data.AllVoted
+            self.TimerText=ui.Time(left)
+            self.Notice=self.Data.AllVoted and ("Все проголосовали · смена карты через "..left.." с") or "Можно изменить выбор до конца голосования."
+        end
         local accent=self.Data.AllVoted and HUMAN or WHITE
         -- Header and footer are presentation only; map cards remain the sole hit targets.
         draw.RoundedBox(9*s,x,top,cw,101*s,Color(24,38,51,230))
@@ -346,17 +360,15 @@ local function make(data)
         local timerW=124*s
         draw.RoundedBox(7*s,x+cw-timerW-12*s,top+8*s,timerW,54*s,Color(13,23,34,255))
         draw.SimpleText("ОСТАЛОСЬ",ui.Font("Small"),x+cw-timerW/2-12*s,top+14*s,GRAY,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
-        draw.SimpleText(ui.Time(left),ui.Font("Heading"),x+cw-timerW/2-12*s,top+29*s,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
+        draw.SimpleText(self.TimerText,ui.Font("Heading"),x+cw-timerW/2-12*s,top+29*s,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
         draw.SimpleText(fitted(self,"Title","Выберите карту","Winner",cw-timerW-44*s),ui.Font("Winner"),x+14*s,top+3*s,WHITE,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
         draw.SimpleText(fitted(self,"Instruction","Нажмите в любом месте карточки. Один игрок — один голос.","Body",cw-28*s),
             ui.Font("Body"),x+14*s,top+76*s,GRAY,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
         local bottom=self.CardY+self.CardH+12*s
         draw.RoundedBox(7*s,x,bottom,cw,62*s,Color(24,38,51,230))
-        local notice=self.Data.AllVoted and ("Все проголосовали · смена карты через "..left.." с")
-            or "Можно изменить выбор до конца голосования."
-        draw.SimpleText(fitted(self,"Notice",notice,"Body",cw-28*s),ui.Font("Body"),x+14*s,bottom+7*s,accent,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-        local eligible=ui.Number(self.Data.Eligible) or 0
-        draw.SimpleText("Проголосовали: "..self.Total.." из "..eligible,
+        draw.SimpleText(fitted(self,"Notice",self.Notice,"Body",cw-28*s),ui.Font("Body"),x+14*s,bottom+7*s,accent,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+        local eligible=self.Eligible or 0
+        draw.SimpleText(self.TurnoutText,
             ui.Font("Small"),x+14*s,bottom+31*s,GRAY,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
         draw.SimpleText("Люди",ui.Font("Small"),x+cw-112*s,bottom+31*s,HUMAN,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
         draw.SimpleText("Монстры",ui.Font("Small"),x+cw-14*s,bottom+31*s,MONSTER,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)

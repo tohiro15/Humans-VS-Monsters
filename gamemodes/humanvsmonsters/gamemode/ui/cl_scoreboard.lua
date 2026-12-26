@@ -54,6 +54,19 @@ end
 local function draw_icon(...)
     if ui.DrawScoreboardIcon then ui.DrawScoreboardIcon(...) end
 end
+-- A small chart, not the score/plus glyph or an administrative action.
+local chartHeights={.34,.57,.83}
+local function draw_profile_chart(x,y,size,tint)
+    surface.SetDrawColor(tint)
+    local bar=math.max(1,math.floor(size*.18))
+    local gap=math.max(1,math.floor(size*.12))
+    local base=y+size-2
+    for i,height in ipairs(chartHeights) do
+        local h=math.floor(size*height)
+        surface.DrawRect(x+2+(i-1)*(bar+gap),base-h,bar,h)
+    end
+    surface.DrawRect(x+1,base+1,math.min(size-1,3*bar+2*gap+2),1)
+end
 local function ping_tint(ping)
     if ui.PingQuality then local _,tint=ui.PingQuality(ping);return tint end
     local theme=ui.Theme
@@ -338,11 +351,21 @@ local function update_public_level(badge,ply)
     local level=not bot and public and public.Level and public.Level(ply) or nil
     if badge.LastLevel~=level or badge.LastBot~=bot then
         badge.LastLevel,badge.LastBot=level,bot
-        badge.Caption=bot and "БОТ" or level==nil and "—" or "УР. "..level
+        badge.Caption=level==nil and "—" or tostring(level)
         badge.HasLevel=level~=nil
+        local tooltip=badge.TooltipTarget or badge
+        if IsValid(tooltip) and tooltip.SetTooltip then
+            tooltip:SetTooltip(bot and "У ботов нет уровней" or level==nil and "Уровень игрока пока недоступен" or "Уровень игрока: "..level)
+        end
     end
 end
-
+local function draw_level_square(badge,w,h,accent,font)
+    if w<3 or h<3 then return end
+    local tint=badge.HasLevel and accent or C.MutedText
+    draw.RoundedBox(4,0,0,w,h,opacity(tint,badge.HasLevel and 92 or 38))
+    draw.RoundedBox(3,1,1,w-2,h-2,HVM.UI.Theme.Background)
+    draw.SimpleText(badge.Caption or "—",font,w/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+end
 local function update_row_state(row)
     if not IsValid(row) or not IsValid(row.Player) then return end
 
@@ -414,6 +437,7 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     selectButton:SetPos(0, 0)
     selectButton:SetSize(row:GetWide(), row:GetTall())
     selectButton:SetText("")
+    selectButton:SetCursor("hand")
     selectButton:SetZPos(-10)
     selectButton.Paint = function() end
     selectButton.DoClick = function()
@@ -570,17 +594,16 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     role:SetMouseInputEnabled(false)
     row.RoleLabel = role
 
-    -- Public level is not a roster-signature field; XP changes do not
-    -- recreate row portraits.
+    -- Public progression sits between the portrait and two-line identity.
+    -- It is not a roster-signature field, so XP never recreates portraits.
     local levelBadge
     if teamConfig.ID==HVM.Constants.Team.HUMANS or teamConfig.ID==HVM.Constants.Team.MONSTERS then
         levelBadge=vgui.Create("DPanel",row)
         levelBadge:SetMouseInputEnabled(false)
         levelBadge.Caption="—"
+        levelBadge.TooltipTarget=selectButton
         levelBadge.Paint=function(self,w,h)
-            local tint=self.HasLevel and row.TextColor or C.MutedText
-            draw.RoundedBox(4,0,0,w,h,opacity(tint,self.HasLevel and 40 or 18))
-            draw.SimpleText(self.Caption or "—","HVM.Scoreboard.Meta",w/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            draw_level_square(self,w,h,row.TextColor,"HVM.Scoreboard.Meta")
         end
         row.LevelBadge=levelBadge
     end
@@ -596,21 +619,26 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     row.PerformLayout = function(self,w,h)
         layout(self,w,h)
         local room=math.max(0,w-nameLeft-85-voiceReserve)
+        local badgeSize=IsValid(levelBadge) and (room>=112 and 28 or room>=80 and 24 or 0) or 0
+        local textLeft=nameLeft+(badgeSize>0 and badgeSize+6 or 0)
+        local textRoom=math.max(0,room-(textLeft-nameLeft))
+        if IsValid(levelBadge) then
+            levelBadge:SetVisible(badgeSize>0)
+            levelBadge:SetPos(nameLeft,(h-badgeSize)/2);levelBadge:SetSize(badgeSize,badgeSize)
+        end
         surface.SetFont("HVM.Scoreboard.Meta")
         local natural=surface.GetTextSize(rankText)+(rankKind=="staff" and 28 or 12)
-        local rankWidth=math.max(0,math.min(146,natural,math.floor(room*.53)))
+        local rankWidth=math.max(0,math.min(146,natural,math.floor(textRoom*.53)))
         if rankWidth<20 then rankWidth=0 end
-        local nameWidth=math.max(1,room-rankWidth-(rankWidth>0 and 5 or 0))
+        local nameWidth=math.max(1,textRoom-rankWidth-(rankWidth>0 and 5 or 0))
         rank:SetVisible(rankWidth>=20)
         rank:SetPos(nameLeft+room-rankWidth,8);rank:SetSize(rankWidth,20)
+        name:SetPos(textLeft,7)
         name:SetSize(nameWidth,22)
         name:SetText(ui.FitText(targetPlayer:Nick(),"HVM.Scoreboard.PlayerName",nameWidth))
-        local badgeWidth=IsValid(levelBadge) and (room>=96 and 54 or room>=65 and 44 or 0) or 0
-        if IsValid(levelBadge) then
-            levelBadge:SetVisible(badgeWidth>0)
-            levelBadge:SetPos(nameLeft+room-badgeWidth,30);levelBadge:SetSize(badgeWidth,18)
-        end
-        local roleWidth=math.max(1,w-nameLeft-108-voiceReserve-(badgeWidth>0 and badgeWidth+5 or 0))
+        local roleWidth=math.max(1,w-textLeft-108-voiceReserve)
+        roleIcon:SetPos(textLeft,30)
+        role:SetPos(textLeft+23,30)
         role:SetSize(roleWidth,18)
         role:SetText(ui.FitText(class and class.Name or teamConfig.Name,"HVM.UI.ScoreboardRole",roleWidth))
         ping:SetPos(math.max(0,w-57-voiceReserve),0)
@@ -861,11 +889,11 @@ function scoreboard.BuildProfile(ply)
     end
 
     local gameplay=teamID==HVM.Constants.Team.HUMANS or teamID==HVM.Constants.Team.MONSTERS
-    local levelWidth=gameplay and math.max(0,math.min(76,math.floor((profile:GetWide()-32)*.40))) or 0
+    local levelWidth=gameplay and math.max(0,math.min(32,math.floor((profile:GetWide()-32)*.40))) or 0
     local nameWidth=math.max(1,profile:GetWide()-32-(levelWidth>0 and levelWidth+8 or 0))
     local name = vgui.Create("DLabel", canvas)
     name:SetPos(16, y)
-    name:SetSize(nameWidth,28)
+    name:SetSize(nameWidth,32)
     name:SetFont("HVM.Scoreboard.ProfileName")
     name:SetTextColor(C.Text)
     name:SetText(HVM.UI.FitText(ply:Nick(),"HVM.Scoreboard.ProfileName",nameWidth))
@@ -873,19 +901,17 @@ function scoreboard.BuildProfile(ply)
     profile.NameLabel=name
     if gameplay and levelWidth>0 then
         local badge=vgui.Create("DPanel",canvas)
-        badge:SetPos(profile:GetWide()-16-levelWidth,y);badge:SetSize(levelWidth,28)
-        badge:SetMouseInputEnabled(false)
+        badge:SetPos(profile:GetWide()-16-levelWidth,y+(32-levelWidth)/2);badge:SetSize(levelWidth,levelWidth)
+        badge:SetMouseInputEnabled(true)
         badge.Caption="—"
         local accent=teamID==HVM.Constants.Team.MONSTERS and C.RedText or C.BlueText
         badge.Paint=function(self,w,h)
-            local tint=self.HasLevel and accent or C.MutedText
-            draw.RoundedBox(6,0,0,w,h,opacity(tint,self.HasLevel and 55 or 18))
-            draw.SimpleText(self.Caption or "—","HVM.Scoreboard.PlayerName",w/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            draw_level_square(self,w,h,accent,"HVM.Scoreboard.PlayerName")
         end
         profile.LevelBadge=badge
         update_public_level(badge,ply)
     end
-    y = y + 31
+    y = y + 35
 
     local teamConfig = HVM.Teams.GetConfig(teamID)
     if not teamConfig and teamID==TEAM_SPECTATOR and HVM.Round and HVM.Round.GetSpectatorConfig then
@@ -988,12 +1014,13 @@ function scoreboard.BuildProfile(ply)
             local tint=enabled and C.BlueText or C.MutedText
             draw.RoundedBox(6,0,0,w,h,opacity(tint,enabled and (self:IsHovered() and 84 or 55) or 15))
             local icon=enabled and w>=78
-            if icon then draw_icon("score",6,(h-15)/2,15,tint) end
+            if icon then draw_profile_chart(6,(h-15)/2,15,tint) end
             local left=icon and 25 or 6
             draw.SimpleText(ui.FitText(caption,"HVM.Scoreboard.Meta",math.max(1,w-left-6)),"HVM.Scoreboard.Meta",(w+left-6)/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         end
         statsButton.OnCursorEntered=function()if statsButton:IsEnabled() then play_ui_sound("ScoreboardPlayerHover") end end
         statsButton:SetTooltip(ply:IsBot() and "У ботов нет постоянной статистики" or "Посмотреть полную статистику игрока")
+        statsButton:SetCursor("hand")
         statsButton:SetPos(profile:GetWide()-16-buttonWidth,y);statsButton:SetSize(buttonWidth,27)
         statsButton:SetEnabled(available()==true)
         statsButton.Think=function(self)

@@ -17,6 +17,12 @@ return {
     ClassFontFamily = "PT Sans",
     -- HVM: Название фактически выбранной профессии/класса союзника.
     ShowClass = true,
+    -- Уровень союзника: компактная цифровая плашка рядом с надголовным именем.
+    -- Размеры в координатах 3D2D; скрытый/неизвестный уровень не рисуется.
+    ShowLevel = true,
+    LevelBadgeSize = 54,
+    LevelFontSize = 30,
+    LevelBadgeGap = 8,
     -- HVM: Маленькая жёлтая корона слева от ника администратора SAM.
     ShowAdminCrown = true,
     AdminCrownSize = 33,

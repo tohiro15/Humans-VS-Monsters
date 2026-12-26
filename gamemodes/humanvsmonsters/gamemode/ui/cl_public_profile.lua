@@ -5,10 +5,12 @@ local public=HVM.PublicProfile
 local ui=HVM.UI
 if IsValid(public.Frame) then public.Frame:Remove() end
 public.Frame=nil
-local pending,data,target,status,tab,headerLevel
+local pending,data,status,tab,headerLevel,nextPoll
 local sequence,nextRequest=0,0
 local cache={}
-local cacheSeconds=12
+local cacheSeconds,pollSeconds,requestTimeout=12,8,4
+local levelFont="HVM.PublicProfile.Level"
+surface.CreateFont(levelFont,{font="Roboto",size=32,weight=600,antialias=true,extended=true})
 local tabs={
     {name="Общая",prefix="overall",color=Color(164,190,224),cards={
         {"УБИЙСТВА","overall.kills"},{"СМЕРТИ","overall.deaths"},{"К/Д","overall.kd"},
@@ -39,7 +41,7 @@ function public.Close()
     local old=public.Frame
     -- Retire before Remove: VGUI can invoke child Paint/Think callbacks in
     -- the closing frame, or after a new profile has already been opened.
-    public.Frame,pending,data,target,status,tab,headerLevel=nil,nil,nil,nil,nil,nil,nil
+    public.Frame,pending,data,status,tab,headerLevel,nextPoll=nil,nil,nil,nil,nil,nil,nil
     if IsValid(old) then old:Remove() end
 end
 local function trim_cache()
@@ -58,10 +60,18 @@ end
 local function queue_request(ply,uid,id)
     sequence=sequence%65535+1
     pending={ply=ply,uid=uid,id=id,token=sequence,index=ply:EntIndex()}
-    status="Загрузка статистики…"
+    if not data then status="Загрузка статистики…" end
+end
+local function visibly_open()
+    local frame=public.Frame
+    local parent=HVM.Scoreboard and HVM.Scoreboard.Frame
+    return IsValid(frame) and IsValid(parent)
+        and (not frame.IsVisible or frame:IsVisible())
+        and (not parent.IsVisible or parent:IsVisible())
+        and not (gui and gui.IsGameUIVisible and gui.IsGameUIVisible())
 end
 local function maybe_send()
-    if not pending or pending.sent or RealTime()<nextRequest then return end
+    if not pending or pending.sent or RealTime()<nextRequest or not visibly_open() then return end
     if not valid_target(pending.ply,pending.uid,pending.id) then public.Close();return end
     nextRequest=RealTime()+1.05;pending.sent=RealTime()
     net.Start(public.Request);net.WriteUInt(pending.token,16);net.WriteUInt(pending.index,16)
@@ -73,14 +83,26 @@ net.Receive(public.Response,function(length)
     local level,ready=net.ReadUInt(7),net.ReadBool()
     if not pending or not IsValid(public.Frame) or pending.token~=token or pending.index~=index or pending.uid~=uid
         or not valid_target(pending.ply,uid,pending.id) or length~=(ready and 72+#public.Fields*32 or 72) then return end
-    if level<=100 then headerLevel=level else headerLevel=nil end
+    -- The public roster scalar may have updated while the request was in flight.
+    headerLevel=public.Level(pending.ply) or (level<=100 and level or nil)
+    local now=RealTime()
     if ready then
-        local values={}
-        for _,field in ipairs(public.Fields) do values[field]=net.ReadUInt(32) end
-        data=values;status=nil
+        local values,changed={},not data
+        for _,field in ipairs(public.Fields) do
+            local value=net.ReadUInt(32)
+            values[field]=value
+            if not changed and data[field]~=value then changed=true end
+        end
+        -- Repeated identical responses keep the existing grid layout and text
+        -- cache. Updating statistics does not replay the entrance animation.
+        if changed then data=values end
+        status=nil
         trim_cache()
-        cache[pending.id]={ply=pending.ply,uid=pending.uid,data=data,level=headerLevel,expires=RealTime()+cacheSeconds}
-    else data=nil;status="Статистика пока недоступна. Попробуйте обновить." end
+        cache[pending.id]={ply=pending.ply,uid=pending.uid,data=data,updated=now,expires=now+cacheSeconds}
+    else
+        status=data and "Данные временно не обновляются" or "Статистика пока недоступна"
+    end
+    nextPoll=now+pollSeconds
     pending=nil
 end)
 local function value_of(field,prefix)
@@ -112,10 +134,11 @@ function public.Open(ply)
     if not scoreboard or not IsValid(scoreboard.Frame) or not public.IsTarget(ply) then return false end
     local uid,id=ply:UserID(),ply:SteamID64()
     if type(id)~="string" or #id~=17 or not id:match("^%d+$") then return false end
-    public.Close();target=ply;tab=1;headerLevel=public.Level(ply)
+    public.Close();tab=1;headerLevel=public.Level(ply)
     local lastPublicLevel=headerLevel
     local entry=cached(ply,uid,id)
-    if entry then data=entry.data else queue_request(ply,uid,id) end
+    if entry then data=entry.data;nextPoll=math.max(RealTime(),entry.updated+pollSeconds)
+    else queue_request(ply,uid,id) end
     local parent=scoreboard.Frame
     local layer=vgui.Create("DPanel",parent)
     public.Frame=layer
@@ -127,34 +150,53 @@ function public.Open(ply)
     layer:SetPos(0,0);layer:SetSize(parent:GetWide(),parent:GetTall());layer:SetZPos(31000)
     layer:SetMouseInputEnabled(true);layer:SetKeyboardInputEnabled(false)
     layer.Paint=function(_,w,h)if owns() then draw.RoundedBox(12,0,0,w,h,Color(5,9,15,222)) end end
+    if layer.SetAlpha and layer.AlphaTo then layer:SetAlpha(0);layer:AlphaTo(255,.18,0) end
     local w,h=math.min(880,parent:GetWide()-20),parent:GetTall()-20
     local card=vgui.Create("DPanel",layer);card:SetPos((parent:GetWide()-w)/2,10);card:SetSize(w,h)
-    local displayName=fit(ply:Nick(),"HVM.Scoreboard.ProfileName",math.max(40,w-264))
+    local displayName=fit(ply:Nick(),"HVM.Scoreboard.ProfileName",math.max(40,w-250))
+    local art=ply:Team()==HVM.Constants.Team.MONSTERS and "faction_monsters" or "faction_humans"
+    local statusKey,statusCaption
     card.Paint=function(_,cw,ch)
         if not owns() then return end
         draw.RoundedBox(12,0,0,cw,ch,ui.Theme.Border)
         draw.RoundedBox(10,1,1,cw-2,ch-2,ui.Theme.Background)
-        draw.RoundedBox(2,14,9,cw-28,2,tabs[tab].color)
-        draw.SimpleText("СТАТИСТИКА ИГРОКА","HVM.Scoreboard.Section",76,23,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.SimpleText(displayName,"HVM.Scoreboard.ProfileName",76,44,ui.Theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        -- A dedicated level tile rather than a tiny line underneath the name.
-        local bx=cw-182
+        local accent=tabs[tab].color
+        draw.RoundedBox(8,12,12,cw-24,72,ui.Theme.Surface)
+        if ui.RoundedImage and ui.DrawArtwork then
+            -- Reuse the local team artwork; no browser, network or new asset.
+            ui.RoundedImage(8,12,12,cw-24,72,function()ui.DrawArtwork(art,12,12,cw-24,72,35)end)
+        end
+        draw.RoundedBox(2,12,12,3,72,accent)
+        draw.SimpleText("СТАТИСТИКА ИГРОКА","HVM.Scoreboard.Section",78,24,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.SimpleText(displayName,"HVM.Scoreboard.ProfileName",78,46,ui.Theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        local message=status or "Обновляется автоматически"
+        if statusKey~=message then
+            statusKey=message;statusCaption=fit(message,"HVM.Scoreboard.Meta",cw-250)
+        end
+        draw.SimpleText(statusCaption,"HVM.Scoreboard.Meta",78,68,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        -- The larger level tile has its own dark background and team accent.
+        local bx=cw-157
         local accent=headerLevel~=nil and tabs[tab].color or ui.Theme.Muted
-        draw.RoundedBox(7,bx,17,84,61,ui.Theme.Surface)
-        draw.RoundedBox(2,bx+7,27,2,41,accent)
-        draw.SimpleText("УРОВЕНЬ","HVM.Scoreboard.Section",bx+45,31,ui.Theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-        draw.SimpleText(headerLevel==nil and "—" or tostring(headerLevel),"HVM.Scoreboard.ProfileName",bx+45,54,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.RoundedBox(8,bx,17,89,61,Color(accent.r,accent.g,accent.b,95))
+        draw.RoundedBox(7,bx+1,18,87,59,ui.Theme.Background)
+        draw.SimpleText("УРОВЕНЬ","HVM.Scoreboard.Section",bx+44,30,ui.Theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(headerLevel==nil and "—" or tostring(headerLevel),levelFont,bx+44,55,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
-    local avatar=vgui.Create("AvatarImage",card);avatar:SetPos(17,19);avatar:SetSize(48,48);avatar:SetMouseInputEnabled(false)
+    local avatar=vgui.Create("AvatarImage",card);avatar:SetPos(21,24);avatar:SetSize(48,48);avatar:SetMouseInputEnabled(false)
     if avatar.SetPlayer then avatar:SetPlayer(ply,64) end
-    local close=button(card,"Закрыть",public.Close,nil,owns);close:SetPos(w-87,17);close:SetSize(72,28)
-    local refresh=button(card,"Обновить",function()
-        if not pending and valid_target(ply,uid,id) then queue_request(ply,uid,id);maybe_send() end
-    end,nil,owns);refresh:SetPos(w-87,50);refresh:SetSize(72,28)
-    local scroll=vgui.Create("DScrollPanel",card);scroll:SetPos(16,123);scroll:SetSize(w-32,math.max(1,h-139))
+    local close=button(card,"",public.Close,function(self,bw,bh)
+        local hover=self:IsHovered()
+        draw.RoundedBox(7,0,0,bw,bh,hover and ui.Theme.Raised or ui.Theme.Background)
+        surface.SetDrawColor(hover and tabs[tab].color or ui.Theme.Text)
+        local x,y=bw/2,bh/2
+        surface.DrawLine(x-6,y-6,x+6,y+6);surface.DrawLine(x-6,y-5,x+6,y+7)
+        surface.DrawLine(x-6,y+6,x+6,y-6);surface.DrawLine(x-6,y+7,x+6,y-5)
+    end,owns);close:SetPos(w-56,17);close:SetSize(36,36)
+    if close.SetTooltip then close:SetTooltip("Закрыть") end
+    local scroll=vgui.Create("DScrollPanel",card);scroll:SetPos(16,141);scroll:SetSize(w-32,math.max(1,h-157))
     local grid=vgui.Create("DPanel",scroll);grid:Dock(TOP)
     local columns= w>=520 and 3 or 2
-    local cardHeight,gap=66,7
+    local cardHeight,gap=70,9
     local paintCache={}
     local function resize_grid()
         if not owns() then return end
@@ -182,30 +224,47 @@ function public.Open(ply)
         end
         for i,item in ipairs(paintCache.cards) do
             local x=((i-1)%columns)*(each+gap);local y=math.floor((i-1)/columns)*(cardHeight+gap)
-            draw.RoundedBox(7,x,y,each,cardHeight,ui.Theme.Surface)
-            draw.RoundedBox(2,x+7,y+10,2,cardHeight-20,spec.color)
-            draw.SimpleText(item.title,"HVM.Scoreboard.Section",x+15,y+18,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-            draw.SimpleText(item.value,"HVM.Scoreboard.StatValue",x+15,y+43,ui.Theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+            draw.RoundedBox(8,x,y,each,cardHeight,ui.Theme.Border)
+            draw.RoundedBox(7,x+1,y+1,each-2,cardHeight-2,ui.Theme.Surface)
+            draw.RoundedBox(2,x+7,y+11,2,cardHeight-22,spec.color)
+            draw.SimpleText(item.title,"HVM.Scoreboard.Section",x+15,y+20,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+            draw.SimpleText(item.value,"HVM.Scoreboard.StatValue",x+15,y+46,ui.Theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         end
     end
-    local buttonWidth=(w-32-12)/3
+    local tabGap=10
+    local buttonWidth=(w-32-2*tabGap)/3
     for i,spec in ipairs(tabs) do
         local index=i
-        local b=button(card,spec.name,function()if tab~=index then tab=index;resize_grid() end end,function(self,bw,bh)
+        local b=button(card,spec.name,function()
+            if tab==index then return end
+            tab=index;resize_grid()
+            if grid.SetAlpha and grid.AlphaTo then grid:SetAlpha(155);grid:AlphaTo(255,.15,0) end
+        end,function(self,bw,bh)
             local selected=tab==index
-            draw.RoundedBox(6,0,0,bw,bh,(selected or self:IsHovered()) and ui.Theme.Raised or ui.Theme.Surface)
-            if selected then draw.RoundedBox(2,8,bh-3,bw-16,2,spec.color) end
+            draw.RoundedBox(7,0,0,bw,bh,selected and Color(spec.color.r,spec.color.g,spec.color.b,95) or ui.Theme.Border)
+            draw.RoundedBox(6,1,1,bw-2,bh-2,(selected or self:IsHovered()) and ui.Theme.Raised or ui.Theme.Surface)
+            if selected then draw.RoundedBox(2,8,bh-4,bw-16,3,spec.color) end
             draw.SimpleText(spec.name,"HVM.UI.ScoreboardRole",bw/2,bh/2,selected and spec.color or ui.Theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         end,owns)
-        b:SetPos(16+(i-1)*(buttonWidth+6),84);b:SetSize(buttonWidth,30)
+        b:SetPos(16+(i-1)*(buttonWidth+tabGap),94);b:SetSize(buttonWidth,36)
     end
     resize_grid()
+    local escapeHeld=input and input.IsKeyDown and KEY_ESCAPE and input.IsKeyDown(KEY_ESCAPE)
     layer.Think=function()
         if public.Frame~=layer then return end
         if not owns() or not valid_target(ply,uid,id) then public.Close();return end
+        local escape=input and input.IsKeyDown and KEY_ESCAPE and input.IsKeyDown(KEY_ESCAPE)
+        if escape and not escapeHeld then public.Close();return end
+        escapeHeld=escape
+        if not visibly_open() then return end
         local currentLevel=public.Level(ply)
         if currentLevel~=lastPublicLevel then lastPublicLevel=currentLevel;headerLevel=currentLevel end
-        if pending and pending.sent and RealTime()-pending.sent>4 then pending=nil;status="Ответ не получен. Нажмите «Обновить»." end
+        local now=RealTime()
+        if pending and pending.sent and now-pending.sent>requestTimeout then
+            pending=nil;nextPoll=now+pollSeconds
+            status=data and "Данные временно не обновляются" or "Ответ не получен. Повторим автоматически."
+        end
+        if not pending and nextPoll and now>=nextPoll then queue_request(ply,uid,id) end
         maybe_send()
     end
     maybe_send()

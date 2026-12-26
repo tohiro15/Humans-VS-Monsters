@@ -24,7 +24,7 @@ game={GetMap=function() return "current_map" end}
 local function makeply(id,name,team)
     return {valid=true,id=id,name=name,team=team,alive=true,
         SteamID64=function(self) return self.id end,Nick=function(self)return self.name end,
-        Team=function(self)return self.team end,Alive=function(self)return self.alive end,
+        Team=function(self)teamCalls=(teamCalls or 0)+1;return self.team end,Alive=function(self)return self.alive end,
         GetNW2Bool=function(self,k,default) if k=="HVM.Round.Participant" then return self.participant==true end return default end,
         GetNW2String=function(self,k,default) if k=="HVM.Round.Status" then return self.status or default end return default end}
 end
@@ -40,7 +40,7 @@ HVM.AdminDuty.IsSuspended=function() return suspended==true end
 fitCalls=0;HVM.UI.FitText=function(v) fitCalls=fitCalls+1;return v end
 HVM.UI.Artwork=function() return {IsError=function()return false end,Width=function()return 64 end,Height=function()return 64 end} end
 HVM.UI.PlayerModel=function()error("round portraits must not load a player model")end
-HVM.UI.ArtUV=function()return 0,0,1,1 end
+uvCalls=0;HVM.UI.ArtUV=function()uvCalls=uvCalls+1;return 0,0,1,1 end
 HVM.Classes.GetPortrait=function()error("round portraits must not load class art")end
 state={Phase="active",Round=3,HumanScore=1,MonsterScore=0,EndsAt=109}
 HVM.Round.GetState=function()return state end
@@ -64,7 +64,7 @@ surface={CreateFont=function(name,spec) fonts[name]=spec end,
     SetMaterial=function()end,DrawTexturedRect=function()end,DrawTexturedRectUV=function()end}
 draw={NoTexture=function()end,RoundedBox=function(_,x,y,w,h,c)checkcolor(c);assert(w>0 and h>0);rects[#rects+1]={x,y,w,h}end,SimpleText=function(v,f,x,y,c,...)checkcolor(c);labels[#labels+1]={v=v,c=c,x=x,y=y,font=f}end,
     SimpleTextOutlined=function(v,f,x,y,c,...)checkcolor(c);labels[#labels+1]={v=v,c=c,x=x,y=y,font=f}end}
-function Material(path) return {IsError=function()return path:find("maps/thumb")~=nil end,Width=function()return 64 end,Height=function()return 64 end} end
+function Material(path) return {IsError=function()return path:find("maps/thumb")~=nil and not path:find("gm_a",1,true) end,Width=function()return 64 end,Height=function()return 64 end} end
 -- Native AvatarImage, stencil and panel lifecycle are observed independently.
 local avatarBinds,avatarPaints,rectangleClears=0,0,0
 local stencilEnabled=false
@@ -117,6 +117,7 @@ function methods:GetWide() return self.w end
 function methods:GetTall() return self.h end
 function methods:SetVisible(v) self.visible=v end
 function methods:IsVisible() return self.visible end
+function methods:SetDoubleClickingEnabled(v) self.doubleClicking=v end
 function methods:SetMouseInputEnabled(v) self.mouse=v end
 function methods:SetKeyboardInputEnabled(v) self.keyboard=v end
 function methods:MakePopup() self.popup=(self.popup or 0)+1;self.mouse=true;self.keyboard=true end
@@ -223,7 +224,12 @@ local human,monster=label("01"),label("00");assert(human.font==HVM.RoundUI.Font(
 assert(#sends==0 and state.Phase=="finished","skip must be purely visual")
 local initialBinds,initialPaints,initialClears=AvatarCounts()
 assert(initialBinds==7 and initialPaints>=7 and initialClears==initialPaints*2)
+local timeCalls=0;local oldTime=HVM.RoundUI.Time
+HVM.RoundUI.Time=function(value)timeCalls=timeCalls+1;return oldTime(value)end
+local cachedFit=fitCalls
 for i=1,300 do render_frame(f) end
+assert(timeCalls==0 and fitCalls==cachedFit,"settled results paint reuses prepared texts and cached countdown")
+HVM.RoundUI.Time=oldTime
 local afterBinds,afterPaints=AvatarCounts()
 assert(afterBinds==initialBinds and afterPaints==initialPaints+7*300,"cached panels paint once per visible portrait")
 assert(f.SteamAvatars.mvp==ownMVP and f.SteamAvatars.humans2==offline)
@@ -251,6 +257,7 @@ result.MatchFinal=true;result.HumanScore=1;result.MonsterScore=2;result.MatchXP=
 state.EndsAt=state.EndsAt+1;result.EndsAt=state.EndsAt
 step(.12);render_frame(f)
 assert(HVM.RoundUI.ResultFrame==f and f.Opened==previousOpened and has("+90 XP за раунд   ·   +30 XP за матч") and has("Уровень 1 → 4"))
+assert(math.abs(f.CountdownDuration-(result.EndsAt-now))<.001,"promotion renews genuine deadline fraction, not animation")
 assert(has("МАТЧ · ЗАВЕРШЁН") and has("Монстры победили в матче") and has("ИТОГОВЫЙ СЧЁТ") and has("Последний раунд: Победа людей") and has("01") and has("02"))
 assert(not f.ClassButton.visible and f.SideButton==nil)
 assert(has("ГОЛОСОВАНИЕ ЗА КАРТУ") and has("Начнётся через"))
@@ -279,8 +286,9 @@ vote={VoteID=42,EndsAt=state.EndsAt,AllVoted=false,Eligible=3,OwnChoice=0,
 step(.12);f=HVM.RoundUI.VoteFrame
 assert(IsValid(f) and f.visible and not f.keyboard and f.Total==1 and #f.Cards==2)
 local c,d=f.Cards[1],f.Cards[2]
-render_frame(f);assert(has("Выберите карту") and has("Карта A") and has("Карта B"))
-local measured=fitCalls;for i=1,300 do render_frame(f) end;assert(fitCalls==measured,"stable vote Paint must not measure text")
+assert(c.doubleClicking==false and d.doubleClicking==false and c.ArtU1==0 and c.ArtU2==1 and not d.Art)
+render_frame(f);assert(has("Выберите карту") and has("Карта A") and has("Карта B") and has("Нет превью"))
+local measured,uvMeasured=fitCalls,uvCalls;for i=1,300 do render_frame(f) end;assert(fitCalls==measured and uvCalls==uvMeasured,"stable vote Paint must not measure text or recompute UV")
 local originalOther=mark(c,other.id);assert(IsValid(originalOther) and IsValid(originalOther.Avatar))
 local otherAvatar=originalOther.Avatar
 assert(otherAvatar.steam==other.id and otherAvatar.manual and not otherAvatar.mouse)
@@ -298,6 +306,7 @@ step(.25);assert(#sends==2 and sends[2].index==2 and math.abs(sends[2].x-.8)<.00
 vote.OwnChoice=2;vote.OwnX=.8;vote.OwnY=.4;vote.Options[2].Votes=1
 vote.Options[2].Stamps={{SteamID64=ply.id,Name="Люмен",Team="humans",X=.8,Y=.4}}
 step(.12);assert(f.Total==2 and d.Selected and active_stamps(f)==2 and mark(c,other.id)==originalOther)
+local oldTeamCalls=teamCalls;for i=1,300 do render_frame(f) end;assert(teamCalls==oldTeamCalls,"selected card Paint does not query player's current role")
 local own=mark(d,ply.id);assert(IsValid(own))
 d.cursorX,d.cursorY=d.w*.01,d.h*.99;d:DoClick()
 local x,y=own:GetPos();assert(x>=0 and y>=88*f.S-1 and x+own.w<=d.w+1 and y+own.h<=d.h-50*f.S+1)

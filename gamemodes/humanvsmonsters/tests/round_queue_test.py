@@ -822,3 +822,29 @@ local old=record.Pending.xp or 0;tick(now+.1)
 assert(record.Pending.human_rounds_won==1 and (record.Pending.xp or 0)==old)
 """)
 print("PASS: actual manual ACTIVE endround/endmatch/promotion settle once; earned XP only, no instant/forced risk XP")
+
+r=runtime()
+r.execute(r"""
+local round=HVM.Round
+local available=HVM.Classes.IsAvailable;local mounted=false;local checks=0
+HVM.Classes.IsAvailable=function(c)
+    if c and c.Team==2 then checks=checks+1;return mounted and available(c) end
+    return available(c)
+end
+local a,b=make(1,1,false),make(2,1,false)
+round.Driver.Initialize();tick(100)
+assert(round.GetState().Phase=="idle" and a:Alive() and b:Alive() and not a.picker and not b.picker)
+assert(a.notice and b.notice and checks==1)
+for i=1,9 do tick(100+i*.1) end
+assert(checks==1 and round.Driver.Attempted==0)
+mounted=true;tick(101);assert(round.GetState().Phase=="warmup")
+mounted=false;tick(101.9);tick(102);assert(round.GetState().Phase=="idle" and not selected())
+mounted=true;tick(103);assert(round.GetState().Phase=="warmup")
+-- Provider removed immediately before the lottery, even if cached ready.
+tick(104.9);mounted=false;tick(105)
+assert(round.GetState().Phase=="idle" and not selected() and a:Alive() and b:Alive())
+mounted=true;tick(106);tick(108);commit_all();tick(108.1)
+local p,rec=selected();assert(p and rec.Status=="selecting_monster")
+assert(accept_choose(p,rec.Nonce))
+""")
+print("PASS: missing Workshop provider never offers an impossible role, bounded checks and recovery; revalidate at actual draw")

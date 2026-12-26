@@ -10,13 +10,12 @@ local function final_spectator(ply)
     return rounds_enabled() and IsValid(ply) and TEAM_SPECTATOR~=nil and ply:Team()==TEAM_SPECTATOR
         and ply:GetNW2Bool("HVM.Round.Participant",false) and ply:GetNW2String("HVM.Round.Status","")=="dead"
 end
-local RULES=table.concat({
-    "• Фора: люди готовятся, монстры ждут.",
-    "• Охота: люди побеждают, если кто-то выжил до конца; монстры — если выбили всех.",
-    "• Удерживайте E, чтобы поднять раненого. Медик лечит эффективнее.",
-    "• После охоты — итоги; в конце матча — голосование за карту.",
-    "• F2 / M — класс человека. Если давно не играл за монстра, шанс назначения растёт."
-},"\n")
+local RULES={
+    {"01  ·  ФОРА","Люди готовят укрытия, монстры ждут выхода."},
+    {"02  ·  ОХОТА","Люди должны выжить до конца. Монстры побеждают, если уничтожат всех."},
+    {"03  ·  ПОМОЩЬ","Удерживайте E рядом с раненым союзником. Медик лечит эффективнее."},
+    {"04  ·  НОВЫЙ РАУНД","После охоты — итоги, в конце матча — выбор карты. F2 / M — класс человека. Шанс стать монстром растёт с ожиданием."},
+}
 
 local function play_open_sound()
     local settings=HVM.Config.UI.Sounds or {}
@@ -47,7 +46,11 @@ local function build(class,manual)
     local remaining=duration
     local binding=input.LookupBinding("gm_showhelp")
     local helpKey=binding and binding:upper() or "hvm_help"
-    local header=twoPages and 47 or 12
+    surface.SetFont("HVM.UI.Small")
+    local helpKeyWidth=math.max(32,surface.GetTextSize(helpKey)+14)
+    local footerNext=ui.FitText("Следующая: правила раунда","HVM.UI.Small",width-helpKeyWidth-38)
+    local footerClose=ui.FitText("Закрыть памятку","HVM.UI.Small",width-helpKeyWidth-38)
+    local header=twoPages and 55 or 12
     local pages={}
     local page=class and "class" or "rules"
     local function new_page(name)
@@ -89,9 +92,14 @@ local function build(class,manual)
     if showRules or not class then
         local rules=new_page("rules")
         fixed_label(rules,"Правила раунда","ClassHeading",theme.Text,16,3,width-32,30)
-        local wrapped,rh=ui.WrapText(RULES,"HVM.UI.Small",width-32)
-        fixed_label(rules,wrapped,"Small",theme.Muted,16,36,width-32,rh)
-        pages.rules.Height=40+rh
+        local y=36
+        for _,rule in ipairs(RULES) do
+            fixed_label(rules,rule[1],"Small",accent,16,y,width-32,18)
+            local wrapped,rh=ui.WrapText(rule[2],"HVM.UI.Small",width-32)
+            fixed_label(rules,wrapped,"Small",theme.Text,16,y+19,width-32,rh)
+            y=y+19+rh+9
+        end
+        pages.rules.Height=y
     end
     local height,top
     local function select_page(name)
@@ -110,14 +118,21 @@ local function build(class,manual)
         draw.RoundedBox(9,0,0,w,h,theme.Border);draw.RoundedBox(8,1,1,w-2,h-2,theme.Background)
         draw.RoundedBox(2,14,0,w-28,2,accent)
         if twoPages then
-            local tabWidth=(w-32)/2
-            draw.RoundedBox(4,page=="class" and 16 or 16+tabWidth,10,tabWidth,28,theme.Surface)
-            draw.SimpleText("Твой класс","HVM.UI.Small",16+tabWidth/2,24,page=="class" and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-            draw.SimpleText("Правила раунда","HVM.UI.Small",16+tabWidth*1.5,24,page=="rules" and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-            surface.SetDrawColor(accent);surface.DrawRect(page=="class" and 16 or 16+tabWidth,37,tabWidth,1)
+            local tabWidth=(w-36)/2
+            draw.SimpleText("ПАМЯТКА","HVM.UI.Small",16,13,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+            draw.SimpleText(page=="class" and "1 / 2" or "2 / 2","HVM.UI.Small",w-16,13,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+            draw.RoundedBox(4,16,25,tabWidth,24,page=="class" and theme.Surface or theme.Background)
+            draw.RoundedBox(4,20+tabWidth,25,tabWidth,24,page=="rules" and theme.Surface or theme.Background)
+            draw.SimpleText("Твой класс","HVM.UI.Small",16+tabWidth/2,37,page=="class" and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            draw.SimpleText("Правила раунда","HVM.UI.Small",20+tabWidth*1.5,37,page=="rules" and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            surface.SetDrawColor(accent);surface.DrawRect(page=="class" and 16 or 20+tabWidth,48,tabWidth,2)
         end
-        local footer=twoPages and ("← / → — страницы · "..helpKey.." — закрыть") or (helpKey.." — закрыть памятку")
-        draw.SimpleText(footer,"HVM.UI.Small",16,h-(manual and 13 or 29),theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        local footer=twoPages and manual and page=="class" and footerNext or footerClose
+        local fy=h-(manual and 15 or 29)
+        -- The keycap width is cached at construction.
+        draw.RoundedBox(4,16,fy-11,helpKeyWidth,22,theme.Surface)
+        draw.SimpleText(helpKey,"HVM.UI.Small",16+helpKeyWidth/2,fy,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(footer,"HVM.UI.Small",22+helpKeyWidth,fy,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         if not manual then
             draw.SimpleText(math.ceil(remaining).." с","HVM.UI.Small",w-16,h-18,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
             draw.RoundedBox(2,16,h-8,w-32,3,theme.Surface)
@@ -127,7 +142,6 @@ local function build(class,manual)
     select_page(page)
     local outsideX=-width-12
     frame:SetPos(outsideX,top)
-    local leftDown,rightDown,mouseDown=false,false,false
     local lastTime,slideTime=RealTime(),0
     local exiting,playPending,wasVisible=false,true,true
     -- The same eased timeline runs forward and backward. Reversing it at
@@ -150,6 +164,9 @@ local function build(class,manual)
             end
             exiting,manual,playPending=false,true,true;guide.ManualOpen=true
         else
+            -- First automatic visit still closes immediately. Manual F1 is
+            -- a simple page cycle: class → rules → close, no movement keys.
+            if twoPages and manual and page=="class" and wasVisible then select_page("rules");return end
             exiting,playPending=true,false
             if slideTime<=0 or not wasVisible then close() end
         end
@@ -167,7 +184,8 @@ local function build(class,manual)
         local tabOpen = HVM.Scoreboard and IsValid(HVM.Scoreboard.Frame)
         local overlay=HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive()
         local profileOpen=HVM.Profile and HVM.Profile.IsOpen and HVM.Profile.IsOpen()
-        local visible=not pickerOpen and not tabOpen and not profileOpen and (manual or not overlay) and GetConVar("cl_drawhud"):GetBool()
+        local revealing=ui.HumanRevealVisible and ui.HumanRevealVisible()
+        local visible=not pickerOpen and not tabOpen and not profileOpen and not revealing and (manual or not overlay) and GetConVar("cl_drawhud"):GetBool()
         local now=RealTime()
         local dt=math.max(0,now-lastTime);lastTime=now
         self:SetVisible(visible)
@@ -176,21 +194,6 @@ local function build(class,manual)
             -- A deliberately closed guide doesn't linger behind another UI.
             if exiting then close() end
             return
-        end
-        if twoPages and not exiting and input then
-            if input.IsKeyDown and KEY_LEFT and KEY_RIGHT and not (HVM.Chat and HVM.Chat.IsOpen) then
-                local l,r=input.IsKeyDown(KEY_LEFT),input.IsKeyDown(KEY_RIGHT)
-                if l and not leftDown then guide.ChangePage("class") elseif r and not rightDown then guide.ChangePage("rules") end
-                leftDown,rightDown=l,r
-            end
-            if input.IsMouseDown and MOUSE_LEFT and vgui.CursorVisible and vgui.CursorVisible() and gui.MousePos then
-                local down=input.IsMouseDown(MOUSE_LEFT)
-                if down and not mouseDown and self.GetPos then
-                    local fx,fy=self:GetPos();local mx,my=gui.MousePos();local localX,localY=mx-fx,my-fy
-                    if localY>=10 and localY<=38 and localX>=16 and localX<=width-16 then guide.ChangePage(localX<width/2 and "class" or "rules") end
-                end
-                mouseDown=down
-            else mouseDown=false end
         end
         if playPending and not exiting then playPending=false;play_open_sound() end
         if not wasVisible then dt=0 end

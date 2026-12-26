@@ -191,6 +191,22 @@ render(false,false,false)
 assert(#texts==3 and texts[1]=='Medic' and texts[3]=='Медик' and not in3d)
 assert(#icons==0)
 assert(lastTrace.start.z==90 and lastPosition.z==72+HVM.Config.UI.PlayerNames.HeightOffset)
+-- The public level uses the existing teammate render and LOS pass. Zero is
+-- a legitimate level; bots, enemies, hidden and downed allies get no digit.
+friend.IsBot=function()return false end;friend.publicLevel=0
+target.IsBot=function()return false end;target.publicLevel=99
+texts={};traceCalls=0;render(false,false,false)
+assert(#texts==4 and texts[4]=='0' and traceCalls==1)
+friend.publicLevel=100;texts={};render(false,false,false)
+assert(#texts==4 and texts[4]=='100' and traceCalls==2)
+HVM.Config.UI.PlayerNames.ShowLevel=false;texts={};render(false,false,false);assert(#texts==3)
+HVM.Config.UI.PlayerNames.ShowLevel=true
+occluded=true;texts={};render(false,false,false);assert(#texts==0)
+occluded=false;friend.downed=true;texts={};render(false,false,false);assert(#texts==3)
+friend.downed=false;friend.cloaked=true;texts={};render(false,false,false);assert(#texts==0)
+friend.cloaked=false;viewer.side=1002;texts={};render(false,false,false);assert(#texts==0)
+viewer.side=1;friend.IsBot=nil;target.IsBot=nil;friend.publicLevel=nil;target.publicLevel=nil
+texts={};render(false,false,false);assert(#texts==3)
 -- Known-behind camera is discarded before world tracing. As soon as that
 -- anchor is in front, a fresh trace on each frame controls visibility.
 friend.pos=Vector(-200,0,0);traceCalls=0;texts={};render(false,false,false)
@@ -588,12 +604,15 @@ humanMute:DoClick();humanMute:DoClick();assert(not far:IsMuted() and far.localMu
 assert(not HVM.Scoreboard.BotVoiceMuted[far])
  -- Public levels update in-place without rebuilding the row or its model.
  local realRow=rowFor(far);far.publicLevel=7;callbacks['HVM.Scoreboard.Refresh']()
- assert(rowFor(far)==realRow and realRow.LevelBadge.Caption=='УР. 7')
+ assert(rowFor(far)==realRow and realRow.LevelBadge.Caption=='7' and realRow.LevelBadge.HasLevel)
  far.publicLevel=3;callbacks['HVM.Scoreboard.Refresh']()
- assert(rowFor(far)==realRow and realRow.LevelBadge.Caption=='УР. 3')
- assert(rowFor(friend).LevelBadge.Caption=='БОТ')
+ assert(rowFor(far)==realRow and realRow.LevelBadge.Caption=='3')
+ assert(rowFor(friend).LevelBadge.Caption=='—' and not rowFor(friend).LevelBadge.HasLevel)
  realRow:PerformLayout(300,56)
- assert(realRow.RoleLabel.x+realRow.RoleLabel.w<=realRow.LevelBadge.x and realRow.LevelBadge.x+realRow.LevelBadge.w<=realRow.PingIcon.x)
+ assert(realRow.LevelBadge.w==realRow.LevelBadge.h and realRow.LevelBadge.w>0)
+ assert(realRow.LevelBadge.x+realRow.LevelBadge.w<realRow.NameLabel.x)
+ assert(realRow.RoleIcon.x==realRow.NameLabel.x and realRow.RoleLabel.x>realRow.RoleIcon.x)
+ assert(realRow.NameLabel.x+realRow.NameLabel.w<=realRow.RankBadge.x and realRow.RankBadge.x+realRow.RankBadge.w<=realRow.PingIcon.x)
  local opened
  HVM.PublicProfile.Open=function(p)opened=p end
  realRow.SelectButton:DoClick()
@@ -602,8 +621,8 @@ assert(not HVM.Scoreboard.BotVoiceMuted[far])
  end
  local detail=publicButton();assert(IsValid(detail) and detail.enabled);detail:DoClick();assert(opened==far)
  local profile=HVM.Scoreboard.Profile;local badge=profile.LevelBadge
- assert(IsValid(badge) and badge.Caption=='УР. 3' and profile.NameLabel.x+profile.NameLabel.w<badge.x)
- far.publicLevel=8;callbacks['HVM.Scoreboard.Refresh']();assert(profile.LevelBadge==badge and badge.Caption=='УР. 8')
+ assert(IsValid(badge) and badge.Caption=='3' and badge.w==badge.h and profile.NameLabel.x+profile.NameLabel.w<badge.x)
+ far.publicLevel=8;callbacks['HVM.Scoreboard.Refresh']();assert(profile.LevelBadge==badge and badge.Caption=='8')
  assert(profile.StatsHeader.y==detail.y and profile.StatsHeader.x+profile.StatsHeader.w<detail.x)
  assert(profile.KillsValue:GetParent().y>=detail.y+detail.h+8,"details action separated from stat cards")
  -- Actual small-screen TAB layout: detail action remains visible without
@@ -612,12 +631,12 @@ assert(not HVM.Scoreboard.BotVoiceMuted[far])
  HVM.Scoreboard.Close();ScrW=function()return 960 end;ScrH=function()return 540 end
  HVM.Scoreboard.Open();rowFor(far).SelectButton:DoClick()
  profile=HVM.Scoreboard.Profile;badge=profile.LevelBadge;detail=publicButton()
- assert(badge.Caption=='УР. 8' and profile.NameLabel.x+profile.NameLabel.w<badge.x and badge.x+badge.w<profile:GetWide())
+ assert(badge.Caption=='8' and badge.w==badge.h and profile.NameLabel.x+profile.NameLabel.w<badge.x and badge.x+badge.w<profile:GetWide())
  assert(detail.y+detail.h<=profile:GetTall() and profile.StatsHeader.y==detail.y and profile.StatsHeader.x+profile.StatsHeader.w<detail.x)
  assert(profile.KillsValue:GetParent().y>=detail.y+detail.h+8)
  HVM.Scoreboard.Close();ScrW,ScrH=oldW,oldH;HVM.Scoreboard.Open()
  rowFor(friend).SelectButton:DoClick();detail=publicButton();assert(IsValid(detail) and not detail.enabled)
- assert(HVM.Scoreboard.Profile.LevelBadge.Caption=='БОТ' and not HVM.Scoreboard.Profile.LevelBadge.HasLevel)
+ assert(HVM.Scoreboard.Profile.LevelBadge.Caption=='—' and not HVM.Scoreboard.Profile.LevelBadge.HasLevel)
  opened=nil;detail:DoClick();assert(not opened,"bot action cannot request persistent data")
  HVM.PublicProfile.Open=nil
 far.IsBot=nil;far.uid=nil;callbacks['HVM.Scoreboard.Refresh']()
