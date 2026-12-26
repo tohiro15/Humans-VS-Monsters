@@ -33,7 +33,7 @@ return {
         PingGood=Color(145,224,190),PingMedium=Color(255,201,125),PingPoor=Color(255,103,114)
     },
     -- HVM: Кортежи {размер, насыщенность[, семейство шрифта]}. При замене проверяйте наличие кириллицы и читаемость.
-    Fonts = {Title={30,800},Heading={23,700},Body={16,500},Small={13,600},
+    Fonts = {Title={30,800},RoleRevealTitle={34,400,"Russo One"},Heading={23,700},Body={16,500},Small={13,600},
         -- HVM: Названия карточек и сторон.
         CardTitle={18,400,"Russo One"},CardSideTitle={20,400,"Russo One"},
         -- HVM: Заголовок, описание и сводка класса.

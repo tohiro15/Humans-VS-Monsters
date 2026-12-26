@@ -17,8 +17,9 @@ local function revision(state)
 end
 local function update(state,changes)
     local nextState={Phase=state.Phase,Round=state.Round,EndsAt=state.EndsAt,
-        HumanScore=state.HumanScore,MonsterScore=state.MonsterScore,Revision=revision(state)}
+        HumanScore=state.HumanScore,MonsterScore=state.MonsterScore,Revision=revision(state),PlannedRounds=state.PlannedRounds or 0,PrepStage=round.GetPreparationStage(state)}
     for key,value in pairs(changes) do nextState[key]=value end
+    if nextState.Phase~=phase.PREPARATION then nextState.PrepStage="none" end
     return publish(nextState)
 end
 local function deadline(nextPhase,duration)
@@ -49,7 +50,7 @@ function round.Begin(duration,keepScores)
         HumanScore=keepScores and current.HumanScore or 0,MonsterScore=keepScores and current.MonsterScore or 0})
 end
 
-function round.SetPhase(nextPhase,duration)
+function round.SetPhase(nextPhase,duration,stage)
     if not enabled() then return false,"rounds disabled" end
     local current=round._State
     if not round.IsPhase(nextPhase) or allowed[current.Phase]~=nextPhase then return false,"invalid phase transition" end
@@ -57,7 +58,33 @@ function round.SetPhase(nextPhase,duration)
     if ends==nil then return false,"invalid duration" end
     -- A deadline is a display contract only. This module never advances when
     -- it expires; a later rules module explicitly selects the next phase.
-    return update(current,{Phase=nextPhase,EndsAt=ends})
+    if nextPhase==phase.PREPARATION and stage and not round.IsPreparationStage(stage) then return false,"invalid preparation stage" end
+    return update(current,{Phase=nextPhase,EndsAt=ends,PrepStage=nextPhase==phase.PREPARATION and (stage or "grace") or "none"})
+end
+
+-- Stage and deadline are one published revision. Only forward transitions
+-- are accepted; a duplicate identical request is harmless.
+function round.SetPreparationStage(stage,endsAt)
+    if not enabled() then return false end
+    local current=round._State
+    if current.Phase~=phase.PREPARATION or not round.IsPreparationStage(stage) or type(endsAt)~="number" or endsAt~=endsAt or endsAt<0 or endsAt>=math.huge then return false end
+    local prior=round.GetPreparationStage(current)
+    if prior==stage then return round.SetDeadline(endsAt) end
+    if ({selection="setup",setup="reveal",reveal="grace",grace="release"})[prior]~=stage then return false end
+    return update(current,{PrepStage=stage,EndsAt=endsAt})
+end
+
+-- The outcome, score and timer are one authoritative finish revision.
+-- The result packet can be sent against that exact snapshot immediately;
+-- no transient ACTIVE/updated-score frame is published.
+function round.Finish(duration,human,monster,planned)
+    if not enabled() then return false,"rounds disabled" end
+    local current=round._State
+    if current.Phase~=phase.ACTIVE then return false,"round is not active" end
+    local ends=deadline(phase.FINISHED,duration)
+    if ends==nil or human==nil or monster==nil then return false,"invalid result" end
+    if planned==nil then planned=current.PlannedRounds or 0 end
+    return update(current,{Phase=phase.FINISHED,EndsAt=ends,HumanScore=human,MonsterScore=monster,PlannedRounds=planned})
 end
 
 function round.SetScores(human,monster)
@@ -70,6 +97,12 @@ function round.SetScores(human,monster)
 end
 
 -- Driver may shorten/establish a deadline without changing phase.
+function round.SetPlannedRounds(value)
+    if not enabled() then return false end
+    local state=round._State
+    if state.PlannedRounds==value then return true end
+    return update(state,{PlannedRounds=value})
+end
 function round.SetDeadline(endsAt)
     if not enabled() then return false end
     local current=round._State
@@ -91,11 +124,11 @@ function round.Reset(keepScores)
 end
 function round.ResetMapCounters()
     if not enabled() then return false end
-    return update(round._State,{Phase=phase.IDLE,Round=0,EndsAt=0,HumanScore=0,MonsterScore=0})
+    return update(round._State,{Phase=phase.IDLE,Round=0,EndsAt=0,HumanScore=0,MonsterScore=0,PlannedRounds=0})
 end
 -- Explicit disabling/recovery may publish idle even when the edited config
 -- no longer enables gameplay. Never keep a stale live deadline on clients.
 function round.PublishIdle()
     local current=round._State or round.DefaultState()
-    return update(current,{Phase=phase.IDLE,Round=0,EndsAt=0,HumanScore=0,MonsterScore=0})
+    return update(current,{Phase=phase.IDLE,Round=0,EndsAt=0,HumanScore=0,MonsterScore=0,PlannedRounds=0})
 end

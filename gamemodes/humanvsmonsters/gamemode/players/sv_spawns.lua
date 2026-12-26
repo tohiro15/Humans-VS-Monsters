@@ -44,6 +44,31 @@ function HVM.Spawns.GetConfiguredPoints(teamKey)
     return points
 end
 
+-- One bounded canonical set for both warnings and actual monster releases.
+function HVM.Spawns.GetMonsterPoints(map)
+    local points={}
+    local function add(point,reserve)
+        if #points>=64 or type(point)~="table" or not isvector(point.Pos) or not util.IsInWorld(point.Pos) then return end
+        for _,old in ipairs(points) do if old.Pos:DistToSqr(point.Pos)<8*8 then return end end
+        points[#points+1]={Pos=point.Pos,Ang=point.Ang,Reserve=reserve==true}
+    end
+    local configured=map and map.MonsterExits
+    if type(configured)=="table" then for _,point in ipairs(configured) do add(point) end end
+    if #points==0 then
+        for _,point in ipairs(HVM.Spawns.GetConfiguredPoints("monsters") or {}) do add(point) end
+    end
+    local authored=#points>0
+    -- Native spawn entities are advertised as reserve even with authored exits.
+    do
+        for _,className in ipairs(SPAWN_CLASSES) do
+            for _,ent in ipairs(ents.FindByClass(className)) do
+                if IsValid(ent) then add({Pos=ent:GetPos(),Ang=ent:GetAngles()},authored) end
+            end
+        end
+    end
+    return points,authored
+end
+
 function HVM.Spawns.ApplyTeamSpawn(ply)
     if not IsValid(ply) or not ply:IsPlayer() then return false end
 
@@ -193,6 +218,6 @@ function GM:SetupPlayerVisibility(ply, viewEntity)
     if isfunction(baseSetupPlayerVisibility) then
         baseSetupPlayerVisibility(self, ply, viewEntity)
     end
-    if not IsValid(ply) or ply.HVM_TeamPickerOpen ~= true then return end
+    if not IsValid(ply) or ply.HVM_TeamPickerOpen ~= true or ply.HVM_PickerCamera~=true then return end
     for _,origin in ipairs(get_camera_cache().origins) do AddOriginToPVS(origin) end
 end

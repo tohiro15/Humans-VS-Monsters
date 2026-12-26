@@ -6,8 +6,15 @@ function HVM.Classes.ValidateLoadout(class, choices)
         local selected = choices and choices[index]
         if not selected or selected == "" then selected = ability.ID end
         local allowed = selected == ability.ID
-        for _, option in ipairs(ability.Options or {}) do
-            if option.ID == selected and not option.Locked and not ability.Locked then allowed = true end
+        -- Default loadouts dominate readiness checks. Only inspect alternatives
+        -- when the client actually chose a different action.
+        if not allowed and not ability.Locked and ability.Options then
+            for _, option in ipairs(ability.Options) do
+                if option.ID == selected and not option.Locked then
+                    allowed = true
+                    break
+                end
+            end
         end
         if not allowed then return nil end
         result[index] = selected

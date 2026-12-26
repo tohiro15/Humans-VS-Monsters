@@ -22,10 +22,11 @@ local PHASES = {
 }
 
 local scale,width,height
+local phaseLayout={}
 local fonts={
     Number={33,400,"Russo One"},
     Label={14,400,"Russo One"},
-    Phase={16,700,"PT Sans"},
+    Phase={16,400,"Russo One"}, PhaseCompact={13,400,"Russo One"},
 }
 
 local function refresh_layout()
@@ -34,7 +35,7 @@ local function refresh_layout()
     width,height=w,h
     local nextScale=math.Clamp(math.min(h/1080,w/560),.60,1.60)
     if nextScale==scale then return end
-    scale=nextScale
+    scale=nextScale;phaseLayout={}
     for name,font in pairs(fonts) do
         surface.CreateFont(HOOK.."."..name,{
             font=font[3],size=math.floor(font[1]*scale+.5),
@@ -98,12 +99,29 @@ function HVM.RoundHUD.GetBottomY()
     local state=snapshot()
     if not istable(state) or not ready(state) then return end
     refresh_layout()
-    return height*.032+66*scale
+    return height*.032+(state.Phase=="preparation" and state.PrepStage=="selection" and 82 or 66)*scale
 end
 
 local function text(value,kind,x,y,tint)
     draw.SimpleTextOutlined(value,HOOK.."."..kind,x,y,tint,
         TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER,1,OUTLINE)
+end
+
+-- Fit against the actual central dividers (±81s). Each fixed phase label is
+-- measured once per scale; never measure or allocate text per HUD frame.
+local function phase_text(value)
+    local cached=phaseLayout[value]
+    if cached then return cached.Text,cached.Kind end
+    local kind="Phase";local limit=150*scale
+    surface.SetFont(HOOK.."."..kind)
+    local measured=surface.GetTextSize(value)
+    if measured>limit then kind="PhaseCompact";surface.SetFont(HOOK.."."..kind);measured=surface.GetTextSize(value) end
+    local display=value
+    if measured>limit and HVM.UI and HVM.UI.FitText then
+        display=HVM.UI.FitText(display,HOOK.."."..kind,limit)
+    end
+    phaseLayout[value]={Text=display,Kind=kind}
+    return display,kind
 end
 
 local function blend(a,b,t)
@@ -154,9 +172,11 @@ local function paint()
     local left,right=cx-145*s,cx+145*s
     local phase=PHASES[state.Phase] or PHASES.idle
     if state.Phase=="preparation" or state.Phase=="prep" or state.Phase=="preparing" then
+        local stage=state.PrepStage or "grace"
+        phase=({selection="Выбор монстров",setup="Подготовка",reveal="Распределение",grace="Фора",release="Выход монстров"})[stage] or phase
         local ply=LocalPlayer()
         local teams=HVM.Constants and HVM.Constants.Team
-        if IsValid(ply) and ply.Team and teams and ply:Team()==teams.MONSTERS then phase="Логово" end
+        if stage=="grace" and IsValid(ply) and ply.Team and teams and ply:Team()==teams.MONSTERS then phase="Логово" end
     end
     if preview then phase=phase.." · ТЕСТ" end
 
@@ -184,9 +204,16 @@ local function paint()
     score_text("Human",nonnegative(state.HumanScore),left,numberY,HUMAN,now,animate)
     text("ЛЮДИ","Label",left,labelY,HUMAN)
     local roundNumber=nonnegative(state.Round)
-    if roundNumber>0 then text("РАУНД "..roundNumber,"Label",cx,y,MUTED) end
+    if roundNumber>0 then text("РАУНД "..roundNumber..((state.PlannedRounds or 0)>0 and " / "..state.PlannedRounds or ""),"Label",cx,y,MUTED) end
     text(timer,"Number",cx,numberY,timeTint)
-    text(phase,"Phase",cx,labelY,MUTED)
+    local phaseLabel,phaseKind=phase_text(phase)
+    text(phaseLabel,phaseKind,cx,labelY,MUTED)
+    if state.Phase=="preparation" and state.PrepStage=="selection" then
+        local ply=LocalPlayer()
+        if IsValid(ply) and ply:Team()==HVM.Constants.Team.HUMANS then
+            text("Тренировочные постройки исчезнут перед форой","Label",cx,labelY+16*s,MUTED)
+        end
+    end
     score_text("Monster",nonnegative(state.MonsterScore),right,numberY,MONSTER,now,animate)
     text("МОНСТРЫ","Label",right,labelY,MONSTER)
 
@@ -278,6 +305,7 @@ local overlayFonts={
     Metric={48,400,"Russo One"}, MapTitle={30,400,"Russo One"},
     Subhead={23,400,"Russo One"}, Body={18,600,"PT Sans"},
     Small={15,500,"PT Sans"}, Tiny={13,700,"PT Sans"}, Button={17,700,"PT Sans"},
+    ResultMeta={18,700,"PT Sans"}, ResultLabel={17,700,"PT Sans"},
 }
 function ui.Font(kind) return "HVM.RoundOverlay."..kind end
 function ui.LayoutScale()
@@ -317,6 +345,7 @@ function ui.IsOverlayActive()
     overlayActive=IsValid(f) and f.HVMRoundVisible==true and f.Data
         and type(f.Data.EndsAt)=="number" and CurTime()<f.Data.EndsAt
         and not ui.Blocked() and ui.CanUse(phase) or false
+    if not overlayActive and ui.ResultPendingVisible then overlayActive=ui.ResultPendingVisible()==true end
     return overlayActive
 end
 local HIDDEN_STOCK={CHudHealth=true,CHudBattery=true,CHudAmmo=true,CHudSecondaryAmmo=true,

@@ -36,6 +36,7 @@ util = {
 }
 local entity = {}
 function entity:SetNW2Entity(k,v) self[k]=v end
+function entity:SetNW2Int(k,v) self[k]=v end
 function entity:GetNW2Entity(k) return self[k] or NULL end
 function entity:IsPlayer() return self.player end
 function entity:Team() return self.side or 1 end
@@ -234,3 +235,27 @@ assert(ply.deaths==4 and ply.killer==ordinary)
 assert(events.OnNPCKilled(ordinary,killer,killer)==nil) -- don't affect ordinary NPC notices
 """)
 print("DrG adapter mocks passed, including pending faction state and relationship lifecycle")
+
+# Provider-only and adapter-only reinclude must preserve live ownership/credit.
+lua.execute(r"""
+ply.alive=true;assert(HVM.Monsters.SpawnBody(ply,class))
+assert(HVM.Monsters.SetManagedArmor(ply,17))
+oldSession=ply.HVM_BodySession; oldBody=oldSession.body; oldProvider=oldSession.provider
+player={GetAll=function() return {ply} end}
+HVM.Monsters.ManagedBodies=nil -- simulate upgrade from the previous local registry
+""")
+lua.execute((root / "sv_providers.lua").read_text(encoding="utf-8"))
+lua.execute((root / "sv_drg.lua").read_text(encoding="utf-8"))
+lua.execute(r"""
+local m=HVM.Monsters
+assert(ply.HVM_BodySession==oldSession and oldSession.provider==oldProvider and oldProvider~=m.DrG)
+assert(m.GetManagedArmor(ply)==17 and m.ManagedBodies[oldBody].session==oldSession)
+oldBody:Remove()
+assert(events.OnNPCKilled(oldBody,killer,killer)==true)
+flush()
+assert(ply.deaths==5 and ply.killer==killer and not ply.HVM_BodySession)
+ply.alive=true;assert(m.SpawnBody(ply,class))
+assert(ply.HVM_BodySession.provider==m.DrG and m.GetManagedArmor(ply)==0)
+m.Cleanup(ply)
+""")
+print("Provider reload preserved live armor/session and exactly one death; new sessions use refreshed adapter")

@@ -49,6 +49,32 @@ local function layout_for(target,name,role,admin,key)
     end
     return row.layout
 end
+-- The full label (including role/crown/communication icons) is enclosed by
+-- a deliberately oversized world cube. Only project corners when the anchor
+-- itself is off-screen, and never cull a near-plane or uncertain projection.
+local function outside_view(position,view,depth)
+    if depth<=view.frustumRadius*1.75 or not position.ToScreen then return false end
+    local anchor=position:ToScreen()
+    if not anchor or not anchor.visible then return false end
+    local left,right,above,below=anchor.x<0,anchor.x>view.screenW,anchor.y<0,anchor.y>view.screenH
+    if not (left or right or above or below) then return false end
+    local radius=view.frustumRadius
+    for x=-1,1,2 do
+        for y=-1,1,2 do
+            for z=-1,1,2 do
+                local corner=Vector(position.x+x*radius,position.y+y*radius,position.z+z*radius):ToScreen()
+                if not corner or not corner.visible then return false end
+                left=left and corner.x<0
+                right=right and corner.x>view.screenW
+                above=above and corner.y<0
+                below=below and corner.y>view.screenH
+                if not (left or right or above or below) then return false end
+            end
+        end
+    end
+    return left or right or above or below
+end
+
 local function draw_target(viewer, viewerEntity, target, view, testMode, viewerDuty)
     if not IsValid(target) or target==viewer or not target:Alive() then return end
     local side=HVM.Teams.GetConfig(target:Team())
@@ -72,7 +98,7 @@ local function draw_target(viewer, viewerEntity, target, view, testMode, viewerD
     -- the near plane, with generous vertical/scale margin for the full label.
     local eye,forward=view.eye,view.forward
     local depth=(position.x-eye.x)*forward.x+(position.y-eye.y)*forward.y+(position.z-eye.z)*forward.z
-    if depth < -view.behindMargin then return end
+    if depth < -view.behindMargin or outside_view(position,view,depth) then return end
     -- Keep fresh LOS for every potentially visible target each render pass.
     local trace=util.TraceLine({start=eye,endpos=position,
         filter={viewer,viewerEntity,target,entity},mask=MASK_VISIBLE})
@@ -109,7 +135,12 @@ hook.Add("PostDrawTranslucentRenderables",HOOK_ID..".DrawFriendlyNames",function
     local angles=EyeAngles()
     local view={maxDistance=maxDistance,maxDistanceSqr=maxDistance*maxDistance,
         fadeStart=math.min(config.FadeStart,maxDistance-1),bodyPos=entity:GetPos(),eye=EyePos(),forward=angles:Forward(),
-        angle=Angle(0,angles.y-90,90),
+        angle=Angle(0,angles.y-90,90),screenW=ScrW(),screenH=ScrH(),
+        frustumRadius=math.max(64,math.abs(tonumber(config.Scale) or .05)*
+            (math.max(1024,math.abs(config.MaxWidth or 420))+2*math.abs(config.PaddingX or 20)
+            +2*math.abs(config.PaddingY or 10)+math.abs(config.LineGap or 6)
+            +2*math.abs(config.CommunicationSize or 48)+math.abs(config.CommunicationPadding or 8)
+            +math.abs(config.AdminCrownSize or 33)+math.abs(config.AdminCrownGap or 9))),
         behindMargin=math.max(64,math.abs(tonumber(config.Scale) or .05)
             *(768+2*math.abs(config.PaddingY)+math.abs(config.LineGap))),
         layoutKey=table.concat({config.MaxWidth,config.PaddingX,config.PaddingY,config.LineGap,

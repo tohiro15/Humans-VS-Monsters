@@ -240,6 +240,19 @@ assert(hook.Run('CanProperty',builder,'remove',saved)==false)
 hook.Run('EntityTakeDamage',saved,damage(monster.body,99));assert(saved.removed)
 builder.side=1
 hook.Run('PostCleanupMap');assert(b.CanSpawn(builder) and not b.IsProtectedProp(props[5]))
+-- Practice boundary removes exactly managed constructions, including locked
+-- damage, and invalidates recovery slots. No map/admin objects are removed.
+local practice=entity('Practice',false,nil,0);b.Register(builder,practice.model,practice)
+GM:OnPhysgunFreeze(nil,physics(),practice,builder);hook.Run('EntityTakeDamage',practice,damage(monster.body,1))
+local recovering=entity('Recovering',false,nil,0);b.Register(builder,recovering.model,recovering)
+GM:OnPhysgunFreeze(nil,physics(),recovering,builder);hook.Run('EntityTakeDamage',recovering,damage(monster.body,100))
+local service=entity('AdminProp',false,nil,0);local mapProp=entity('MapProp',false,nil,0)
+assert(b.IsRemovalLocked(practice) and recovering.removed)
+b.ClearRoundProps();assert(practice.removed and not service.removed and not mapProp.removed)
+assert(not next(b.Entities) and b.CanSpawn(builder) and not next(b.States[builder].slots))
+local fresh=entity('GraceProp',false,nil,0);b.Register(builder,fresh.model,fresh)
+advance(HVM.Config.Building.RecoverySeconds+1);assert(b.IsOwnedProp(builder,fresh) and not fresh.removed)
+
 ''')
 print("PASS: ten slots, freeze and HP, locked damaged props including tiny damage, remover/undo/cleanup, recovery and reset")
 
@@ -358,6 +371,7 @@ HVM.Config.Chat=cfg
 print("PASS: local distance, global/announce/admin recipients, trusted sender IDs, unique sequence on refresh, exact SAM grant and aliases, literal nested commands, native reports, mute/rate and typing")
 
 load("players/sv_killcredit.lua")
+load("storage/sv_storage.lua")
 load("players/sv_stats.lua")
 lua.execute(r'''
 -- DrG_RagdollDeath runs KillSilent then a synthetic PlayerDeath with the

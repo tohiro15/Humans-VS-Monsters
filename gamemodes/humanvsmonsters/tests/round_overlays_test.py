@@ -37,7 +37,7 @@ HVM={Config={Rounds={Enabled=true,HUD={WarnSeconds=10,ScoreAnimation=true,TimerP
     Round={},UI={},Classes={},AdminDuty={},TeamPicker={},Scoreboard={},Chat={}}
 HVM.AdminDuty.IsAdministrative=function() return administrative==true end
 HVM.AdminDuty.IsSuspended=function() return suspended==true end
-HVM.UI.FitText=function(v) return v end
+fitCalls=0;HVM.UI.FitText=function(v) fitCalls=fitCalls+1;return v end
 HVM.UI.Artwork=function() return {IsError=function()return false end,Width=function()return 64 end,Height=function()return 64 end} end
 HVM.UI.PlayerModel=function(p)return "models/player/sample.mdl" end
 HVM.UI.ArtUV=function()return 0,0,1,1 end
@@ -58,11 +58,12 @@ function step(amount) now=now+amount;run("Think") end
 labels,rects,fonts,panels,created={}, {}, {}, {},0
 local function checkcolor(c) assert(type(c)=="table" and type(c.r)=="number","invalid color") end
 surface={CreateFont=function(name,spec) fonts[name]=spec end,
+    SetFont=function()end,GetTextSize=function(text)return #text*4,15 end,
     SetDrawColor=function(a,...) if type(a)=="table" then checkcolor(a) elseif type(a)~="number" then error("bad color") end end,
     DrawRect=function(...) rects[#rects+1]={...} end,DrawOutlinedRect=function()end,DrawPoly=function(poly)assert(#poly>=3)end,
     SetMaterial=function()end,DrawTexturedRect=function()end,DrawTexturedRectUV=function()end}
-draw={NoTexture=function()end,SimpleText=function(v,f,x,y,c,...)checkcolor(c);labels[#labels+1]={v=v,c=c,x=x,y=y}end,
-    SimpleTextOutlined=function(v,f,x,y,c,...)checkcolor(c);labels[#labels+1]={v=v,c=c,x=x,y=y}end}
+draw={NoTexture=function()end,RoundedBox=function(_,x,y,w,h,c)checkcolor(c);assert(w>0 and h>0);rects[#rects+1]={x,y,w,h}end,SimpleText=function(v,f,x,y,c,...)checkcolor(c);labels[#labels+1]={v=v,c=c,x=x,y=y,font=f}end,
+    SimpleTextOutlined=function(v,f,x,y,c,...)checkcolor(c);labels[#labels+1]={v=v,c=c,x=x,y=y,font=f}end}
 function Material(path) return {IsError=function()return path:find("maps/thumb")~=nil end,Width=function()return 64 end,Height=function()return 64 end} end
 local methods={}
 for _,name in ipairs({"SetTitle","ShowCloseButton","SetDraggable","SetSizable","SetDeleteOnClose","SetText","SetZPos"}) do
@@ -115,7 +116,8 @@ for module in ("cl_round_hud.lua", "cl_round_results.lua", "cl_round_vote.lua"):
     lua.execute((ROOT / module).read_text("utf-8-sig"))
 lua.execute(r"""
 -- Real HUD score and timer, no fake counters; pulse uses red only in final seconds.
-drawhud();assert(has("01") and has("00:09"));local c1=label("00:09").c
+state.PlannedRounds=5
+drawhud();assert(has("01") and has("00:09") and has("РАУНД 3 / 5"));local c1=label("00:09").c
 assert(c1.r>230 and c1.g<180 and tickCalls==nil)
 now=100.25;drawhud();local c2=label("00:08").c;assert(c2.r~=c1.r or c2.g~=c1.g)
 state.HumanScore=2;drawhud();assert(label("02"),"new actual score must display immediately")
@@ -131,9 +133,11 @@ ply.status="withdrawn";drawhud();assert(#labels==0)
 ply.alive=true;ply.team=1;ply.participant=nil;ply.status=nil
 state.Phase="preparation";ply.team=2;drawhud();assert(has("Логово"))
 ply.team=1;drawhud();assert(has("Фора"))
-state.Phase="finished";state.EndsAt=now+15
+state.Phase="finished";state.EndsAt=now+15;ply.participant=true
 step(.11);assert(not HVM.RoundUI.ResultFrame)
-result={Round=3,EndsAt=state.EndsAt,Winner="humans",Personal={
+labels={};run("PostDrawHUD");assert(has("Раунд завершён") and not has("Победа людей") and HVM.RoundUI.IsOverlayActive())
+ply.participant=false;now=now+.001;labels={};run("PostDrawHUD");assert(not has("Раунд завершён") and not HVM.RoundUI.IsOverlayActive());ply.participant=true
+result={Round=3,EndsAt=state.EndsAt,Winner="humans",HumanScore=1,MonsterScore=0,Personal={
     Survival=240,Points=125,Kills=2,Damage=77,Healing=35,Revives=4,Repairs=8,Deaths=1},
     MVP={Name="Люмен",Team="humans",SteamID64=ply.id,Points=125,Survival=240,Kills=2},
     Top={{Name="Люмен",Team="humans",SteamID64=ply.id,Points=125,Survival=240,Kills=2},
@@ -144,19 +148,23 @@ result={Round=3,EndsAt=state.EndsAt,Winner="humans",Personal={
 ply.alive=false -- participant may be already in spectator mode
 step(.11);local f=HVM.RoundUI.ResultFrame
 assert(IsValid(f) and f.visible and f.mouse and not f.keyboard)
+render(f);assert(has("Победа людей"),"winner title immediately visible, no blank fade")
 local made=created;step(.11);assert(HVM.RoundUI.ResultFrame==f and created==made)
 step(.5);render(f);assert(has("Победа людей") and not has("ТВОИ РЕЗУЛЬТАТЫ"))
 step(1.3);render(f);assert(has("ТВОИ РЕЗУЛЬТАТЫ"))
 f.SkipButton:DoClick();render(f);assert(has("ТВОИ РЕЗУЛЬТАТЫ") and has("125") and has("04:00") and has("ИГРОК РАУНДА") and has("Лидеры команд") and has("Это ты!") and has("Люмен (ты)"))
 assert(has("Номинации раунда") and has("Стойкий выживший") and has("77 HP"))
+assert(label("СЛЕДУЮЩИЙ ЭТАП").x>f.Left+f.ContentW*.5 and f.ClassButton.x==f.Left, "timer right, action left")
+local human,monster=label("01"),label("00");assert(human.font==HVM.RoundUI.Font("Heading") and monster.font==HVM.RoundUI.Font("Heading") and human.c.b>human.c.r and monster.c.r>monster.c.b and human.y<f.PersonalY and monster.y<f.PersonalY)
 assert(#sends==0 and state.Phase=="finished","skip must be purely visual")
 result.Personal=nil;step(.12);render(f);assert(has("Личные данные раунда недоступны."))
 result.Personal={Survival=240,Points=125,Kills=2,Damage=77};step(.12);render(f)
 assert(has("Номинации раунда"))
 result.MatchFinal=true;result.HumanScore=1;result.MonsterScore=2
 step(.12);render(f)
-assert(has("МАТЧ · ЗАВЕРШЁН") and has("Монстры победили в матче") and has("Итоговый счёт: 01 : 02  ·  Последний раунд: Победа людей"))
-assert(not f.ClassButton.visible and not f.SideButton.visible)
+assert(has("МАТЧ · ЗАВЕРШЁН") and has("Монстры победили в матче") and has("ИТОГОВЫЙ СЧЁТ") and has("Последний раунд: Победа людей") and has("01") and has("02"))
+assert(not f.ClassButton.visible and f.SideButton==nil)
+assert(has("ГОЛОСОВАНИЕ ЗА КАРТУ") and has("Начнётся через"))
 result.MatchFinal=false;step(.12)
 screenW,screenH=960,540;step(.12);assert(f.w==960 and f.h==540 and f.SkipVisual and HVM.RoundUI.ResultFrame==f)
 HVM.Chat.IsOpen=true;step(.12);assert(f.visible==false and f.mouse==false)
@@ -174,6 +182,7 @@ step(.12);f=HVM.RoundUI.VoteFrame
 assert(IsValid(f) and f.visible and not f.keyboard and f.Total==1 and #f.Cards==2)
 local c,d=f.Cards[1],f.Cards[2]
 render(f);assert(has("Выберите карту") and has("Карта A") and has("Карта B"))
+local measured=fitCalls;for i=1,300 do render(f) end;assert(fitCalls==measured,"stable vote Paint must not measure text")
 local originalOther=mark(c,other.id);assert(IsValid(originalOther))
 c.cursorX,c.cursorY=c.w*.25,c.h*.65;c:DoClick()
 assert(#sends==1 and sends[1].index==1 and math.abs(sends[1].x-.25)<.001 and math.abs(sends[1].y-.65)<.001)

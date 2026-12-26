@@ -114,7 +114,7 @@ hook.Add("HUDPaint", HOOK_ID .. ".Paint", function()
         health = math.max(0,ply:GetNW2Int("HVM.BodyHealth",0))
         maxHealth = math.max(1,ply:GetNW2Int("HVM.BodyMaxHealth",1))
     end
-    local armor = IsValid(body) and 0 or math.max(0, tonumber(ply:Armor()) or 0)
+    local armor = IsValid(body) and math.max(0,ply:GetNW2Int("HVM.BodyArmor",0)) or math.max(0, tonumber(ply:Armor()) or 0)
     local maxArmor = math.max(1, tonumber(config.ArmorMax) or 100)
 
     local now = RealTime()

@@ -204,6 +204,7 @@ g.HVM.Config.Chat=lua.execute((ROOT/"config/gameplay/chat.lua").read_text("utf-8
 g.HVM.Config.UI.Sounds=lua.execute((ROOT/"config/ui/sounds.lua").read_text("utf-8-sig"))
 lua.execute((ROOT/"chat/sh_chat.lua").read_text("utf-8-sig"))
 lua.execute((ROOT/"chat/cl_typing_motion.lua").read_text("utf-8-sig"))
+lua.execute((ROOT/"chat/cl_preferences.lua").read_text("utf-8-sig"))
 lua.execute((ROOT/"chat/cl_chat.lua").read_text("utf-8-sig"))
 lua.execute(r'''
 assert(hook.Run('PlayerBindPress',ply,'messagemode',true)==true)

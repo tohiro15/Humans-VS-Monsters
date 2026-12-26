@@ -1,6 +1,27 @@
 local monsters = HVM.Monsters
-local providers = { drgbase = monsters.DrG, vjbase = monsters.VJ }
-local managedBodies=setmetatable({},{__mode="k"})
+-- Retain registrations across Lua AutoRefresh. Reconcile sessions created
+-- before the persistent registry was introduced; dying bodies may already be
+-- invalid but still require their explicit OnNPCKilled notice to be suppressed.
+local managedBodies=monsters.ManagedBodies or setmetatable({},{__mode="k"})
+monsters.ManagedBodies=managedBodies
+if player and player.GetAll then
+    for _,ply in ipairs(player.GetAll()) do
+        local session=IsValid(ply) and ply.HVM_BodySession
+        local body=session and session.body
+        if body and (IsValid(body) and body.HVM_BodyOwner==ply or session.dying) then
+            managedBodies[body]={ply=ply,session=session}
+        end
+    end
+end
+local function provider_for(backend)
+    if backend=="drgbase" then return monsters.DrG end
+    if backend=="vjbase" then return monsters.VJ end
+end
+
+function monsters.IsRestrictedOwner(ply)
+    local duty=HVM.AdminDuty
+    return IsValid(ply) and duty and duty.IsRestricted and duty.IsRestricted(ply) or false
+end
 
 local function collision_mask(body,ply)
     return body==ply and MASK_PLAYERSOLID or MASK_NPCSOLID
@@ -47,11 +68,48 @@ function monsters.FindSpawn(body, ply, mins, maxs, destination, targetBody)
     end
 end
 
+-- Administrative armor belongs to the current linked physical body only.
+-- It is neither the invisible player's armor nor persistent player progress.
+local function armor_session(ply,body)
+    local session=IsValid(ply) and ply.HVM_BodySession
+    if not session or not session.linked or session.dying then return end
+    local actual=session.body
+    if not IsValid(actual) or actual:IsMarkedForDeletion() or actual.HVM_BodyOwner~=ply
+        or (body~=nil and body~=actual) then return end
+    return session
+end
+local function publish_armor(ply,amount)
+    ply:SetNW2Int("HVM.BodyArmor",math.ceil(amount))
+end
+function monsters.GetManagedArmor(ply,body)
+    local session=armor_session(ply,body)
+    return session and session.Armor or 0
+end
+function monsters.SetManagedArmor(ply,amount)
+    local session=armor_session(ply)
+    if not session or type(amount)~="number" or amount~=amount or math.abs(amount)==math.huge then return false end
+    session.Armor=math.floor(math.max(0,math.min(65535,amount)))
+    publish_armor(ply,session.Armor)
+    return true,session.Armor
+end
+function monsters.AbsorbManagedArmor(ply,body,damage)
+    local session=armor_session(ply,body)
+    if not session or (session.Armor or 0)<=0 then return false end
+    local incoming=damage:GetDamage()
+    if incoming~=incoming or incoming<=0 or incoming==math.huge then return false end
+    local absorbed=math.min(session.Armor,incoming)
+    session.Armor=session.Armor-absorbed
+    publish_armor(ply,session.Armor)
+    damage:SetDamage(incoming-absorbed)
+    return incoming==absorbed
+end
+
 function monsters.Cleanup(ply)
     if not IsValid(ply) then return end
     local session = ply.HVM_BodySession
     if not session then return end
     ply.HVM_BodySession = nil
+    publish_armor(ply,0)
     ply:SetNW2Entity("HVM.Body", NULL)
     local body = session.body
     managedBodies[body]=nil
@@ -77,6 +135,8 @@ function monsters.BodyDied(ply, session, damage)
     if HVM.Round and HVM.Round.NoteBodyFatal then HVM.Round.NoteBodyFatal(ply,session) end
     if session.dying then return end
     session.dying=true
+    session.Armor=0
+    publish_armor(ply,0)
     timer.Simple(0, function()
         if not IsValid(ply) or ply.HVM_BodySession ~= session then return end
         local credit=session.deathCredit or {}
@@ -131,7 +191,7 @@ hook.Add("OnNPCKilled","HVM.Monsters.ManagedNPCDeath",function(npc,attacker,infl
 end)
 
 function monsters.SpawnBody(ply, class)
-    if not IsValid(ply) or not ply:IsPlayer() or not ply:Alive() or not class
+    if not IsValid(ply) or not ply:IsPlayer() or not ply:Alive() or not class or monsters.IsRestrictedOwner(ply)
         or HVM.Classes.ForPlayer(ply) ~= class or (class.Team and class.Team ~= ply:Team())
         or not monsters.IsAvailable(class) then
         return false, "Класс монстра недоступен."
@@ -139,7 +199,7 @@ function monsters.SpawnBody(ply, class)
     monsters.Cleanup(ply)
     -- Player model and SWEPs belong to the Sandbox lifecycle.
     if (class.Backend or "player") == "player" then return true end
-    local provider = providers[class.Backend]
+    local provider = provider_for(class.Backend)
     if not provider then return false, "Модуль управления не загружен." end
     if ply.VJ_Controlling then return false, "Сначала выйдите из управления VJ Base." end
     if ply.DrG_IsPossessing and ply:DrG_IsPossessing() then
@@ -151,7 +211,8 @@ function monsters.SpawnBody(ply, class)
     -- Establish any provider-specific pending state before checking room,
     -- possession compatibility or anything else that can reject the body.
     if provider.PrepareBody then provider.PrepareBody(body) end
-    local session = { body = body, provider = provider }
+    local session = { body = body, provider = provider, Armor = 0 }
+    publish_armor(ply,0)
     ply.HVM_BodySession = session
     managedBodies[body]={ply=ply,session=session}
     body.HVM_BodyOwner = ply

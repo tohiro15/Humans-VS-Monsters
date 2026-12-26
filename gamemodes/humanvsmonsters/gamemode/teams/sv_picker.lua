@@ -1,4 +1,26 @@
 local messages = HVM.Teams.Messages
+local HUMAN,MONSTER=HVM.Constants.Team.HUMANS,HVM.Constants.Team.MONSTERS
+local function lottery()
+    local round=HVM.Round
+    return round and round.UsesRoleLottery and round.UsesRoleLottery()==true
+end
+local function restricted(ply)
+    return HVM.AdminDuty and HVM.AdminDuty.IsRestricted and HVM.AdminDuty.IsRestricted(ply)
+end
+local function assignment(ply)
+    if not lottery() then return end
+    local round=HVM.Round
+    return round and round.GetMonsterAssignment and round.GetMonsterAssignment(ply)
+end
+local function context(ply)
+    if not lottery() then return 0,0,0,false end
+    local rec=assignment(ply)
+    return rec and rec.Status=="selecting_monster" and MONSTER or HUMAN,rec and rec.Nonce or 0,rec and rec.SelectionEnds or 0,rec and rec.SelectionReady==true
+end
+local function write_state(ply,state)
+    local side,nonce,deadline,ready=context(ply)
+    HVM.Teams.WritePickerState(state,side,nonce,deadline,ready)
+end
 
 function HVM.Teams.BroadcastPickerState()
     local state
@@ -10,7 +32,7 @@ function HVM.Teams.BroadcastPickerState()
             state.CanJoinMonsters = state.MonsterAvailable > 0
                 or ply:Team() == HVM.Config.Teams.Monsters.ID
             net.Start(messages.UPDATE)
-            HVM.Teams.WritePickerState(state)
+            write_state(ply,state)
             net.Send(ply)
         end
     end
@@ -18,17 +40,18 @@ end
 
 function HVM.Teams.OpenPicker(ply)
     if not IsValid(ply) or not ply:IsPlayer() or ply.HVM_PendingSelection
-        or HVM.Teams.IsAdministrativeTeam(ply:Team()) or ply.HVM_DutyRestrictedReturn then return false end
-    if HVM.Round and HVM.Round.CanChoose and not HVM.Round.CanChoose(ply) then
-        local round=HVM.Round
-        -- Finished-round M opens an intent-only panel, never the native
-        -- selection/camera state or a real class/spawn transaction.
-        local phase=round.GetState().Phase
-        if round.Queue and (phase=="finished" or phase=="active" or phase=="preparation") then return round.Queue.Open(ply) end
-        return false
+        or HVM.Teams.IsAdministrativeTeam(ply:Team()) or ply.HVM_DutyRestrictedReturn or ply.HVM_RoundRestrictedReturn or restricted(ply) then return false end
+    local round=HVM.Round
+    local assigned=assignment(ply)
+    if lottery() then
+        local state=round.GetState()
+        if state.Phase=="mapvote" or state.Phase=="preparation" and state.PrepStage=="reveal" then return false end
     end
+    if assigned and assigned.Status~="selecting_monster" then return false end
+    if not lottery() and round and round.CanChoose and not round.CanChoose(ply) then return false end
 
     ply.HVM_TeamPickerOpen = true
+    ply.HVM_PickerCamera=not assigned and not ply.HVM_HasChosenTeam and not ply.HVM_RoundQueuedJoin
     ply.HVM_ChoosingTeam = not ply.HVM_HasChosenTeam
 
     local state = HVM.Teams.GetPickerState(ply)
@@ -36,7 +59,7 @@ function HVM.Teams.OpenPicker(ply)
 
     net.Start(messages.OPEN)
     HVM.Classes.WriteManifest()
-    net.WriteBool(ply.HVM_HasChosenTeam == true) -- existing players may close with Escape / M
+    net.WriteBool(not assigned and (ply.HVM_HasChosenTeam == true or ply.HVM_RoundQueuedJoin == true))
     net.WriteBool(camera.Custom == true)
 
     if camera.Custom then
@@ -48,16 +71,17 @@ function HVM.Teams.OpenPicker(ply)
         net.WriteVector(camera.Anchor)
     end
 
-    HVM.Teams.WritePickerState(state)
+    write_state(ply,state)
     net.Send(ply)
 
     return true
 end
 
 local function close_picker(ply)
-    if not IsValid(ply) or ply.HVM_HasChosenTeam ~= true or ply.HVM_PendingSelection then return false end
+    if not IsValid(ply) or assignment(ply) or (ply.HVM_HasChosenTeam ~= true and not ply.HVM_RoundQueuedJoin) or ply.HVM_PendingSelection then return false end
     if ply.HVM_TeamPickerOpen ~= true then return false end
 
+    ply.HVM_PickerCamera=false
     ply.HVM_TeamPickerOpen = false
     ply.HVM_ChoosingTeam = false
 
@@ -71,7 +95,7 @@ local function reject_selection(ply, reason)
     local state = HVM.Teams.GetPickerState(ply)
     net.Start(messages.REJECTED)
     net.WriteString(reason or "Не удалось выбрать команду.")
-    HVM.Teams.WritePickerState(state)
+    write_state(ply,state)
     net.Send(ply)
 end
 
@@ -79,6 +103,7 @@ local function finish_selection(ply, teamID, previousTeam, returning)
     ply.HVM_PendingSelection = nil
     ply.HVM_HasChosenTeam = true
     ply.HVM_ChoosingTeam = false
+    ply.HVM_PickerCamera=false
     ply.HVM_TeamPickerOpen = false
     -- Duty return isn't a new class selection/first-visit onboarding.
     net.Start(returning and messages.CLOSED or messages.CHOSEN)
@@ -92,31 +117,10 @@ end
 -- NPC possession happens in PlayerSpawn's deferred callback. A reservation
 -- occupies its team slot, but no success, statistics or team-change cleanup
 -- may occur until the actual body exists.
-local function queue_settled(ply,ticket,ok)
-    local queue=HVM.Round and HVM.Round.Queue
-    if ticket and queue and queue.OnSelectionSettled then queue.OnSelectionSettled(ply,ticket,ok) end
-end
-local function equal_loadout(a,b)
-    if type(a)~="table" or type(b)~="table" or #a~=#b then return false end
-    for i,value in ipairs(a) do if b[i]~=value then return false end end
-    return true
-end
 function HVM.Teams.CompletePendingSelection(ply, pending)
     if not pending or ply.HVM_PendingSelection ~= pending or ply:Team() ~= pending.teamID
         or ply.HVM_ClassID ~= pending.classID then return false end
-    if pending.queueTicket then
-        if not ply:Alive() or not equal_loadout(pending.queueTicket.desired.loadout,ply.HVM_ActiveAbilities) then
-            return HVM.Teams.FailPendingSelection(ply,pending,"Фактические способности не совпали с выбором.")
-        end
-        local class=HVM.Classes.Get(pending.classID)
-        if class and (class.Backend or "player")=="player" then
-            -- A queued human switch also reserves the transaction until its
-            -- actual deferred loadout exists. Remove the pending proxy guard.
-            ply:SetNoDraw(false);ply:DrawShadow(true);ply:SetNotSolid(false);ply:GodDisable()
-        end
-    end
     finish_selection(ply, pending.teamID, pending.dutyReturn and pending.teamID or pending.previousTeam,pending.dutyReturn)
-    queue_settled(ply,pending.queueTicket,true)
     return true
 end
 
@@ -127,7 +131,6 @@ function HVM.Teams.FailPendingSelection(ply, pending, reason)
     local previous = HVM.Classes.Get(pending.previousClass)
     local restore = pending.previousTeam and previous and previous.Team == pending.previousTeam
         and HVM.Classes.IsAvailable(previous)
-    if pending.queueTicket and restore and not HVM.Teams.CanJoin(ply,pending.previousTeam) then restore=false end
     ply.HVM_HasChosenTeam = restore == true
     ply.HVM_ClassID = restore and pending.previousClass or nil
     ply.HVM_AbilityLoadout = restore and pending.previousLoadout or nil
@@ -135,29 +138,15 @@ function HVM.Teams.FailPendingSelection(ply, pending, reason)
     ply:SetTeam(restore and pending.previousTeam or TEAM_UNASSIGNED)
     -- Restore through the normal spawn path, rather than leaving a hidden
     -- player with the failed controlled body or an invalid movement mode.
-    if pending.queueTicket then
-        local ok,err=pcall(ply.Spawn,ply)
-        if not ok then
-            HVM.Log.Warn("[Round Queue] Role rollback failed: "..tostring(err))
-            ply.HVM_HasChosenTeam=false;ply.HVM_ClassID=nil;ply.HVM_AbilityLoadout=nil
-            ply:SetTeam(TEAM_UNASSIGNED)
-            ply:StripWeapons();ply:SetNoDraw(true);ply:SetNotSolid(true);ply:GodEnable()
-            restore=false
-        end
-        if not restore and not ply:IsBot() then HVM.Teams.OpenPicker(ply) end
-        queue_settled(ply,pending.queueTicket,false)
-    else
-        ply:Spawn()
-        HVM.Teams.OpenPicker(ply)
-        reject_selection(ply, reason)
-    end
+    ply:Spawn()
+    HVM.Teams.OpenPicker(ply)
+    reject_selection(ply, reason)
     HVM.Teams.BroadcastPickerState()
     return true
 end
 
--- Shared commit path: the queue may request a server-validated selection
--- without a native picker-open flag, but never outside editable phases.
-local function apply_selection(ply,teamID,class,loadout,queueTicket)
+-- Shared commit path for the human picker and internal provider transactions.
+local function apply_selection(ply,teamID,class,loadout)
     local classID=class.ID
     local previousTeam=ply.HVM_HasChosenTeam and ply:Team() or nil
     local sameTeam=previousTeam==teamID
@@ -166,21 +155,17 @@ local function apply_selection(ply,teamID,class,loadout,queueTicket)
     for index,value in ipairs(loadout) do
         if not ply.HVM_AbilityLoadout or ply.HVM_AbilityLoadout[index]~=value then changedLoadout=true end
     end
-    if queueTicket and (not equal_loadout(loadout,ply.HVM_AbilityLoadout)
-        or not equal_loadout(loadout,ply.HVM_ActiveAbilities)) then changedLoadout=true end
-    local needsSpawn=not sameTeam or changedClass or changedLoadout or (queueTicket and not ply:Alive())
-    local deferred=needsSpawn and ((class.Backend or "player")~="player" or queueTicket~=nil)
-    local queue=HVM.Round and HVM.Round.Queue
-    if queue and queue.RememberHuman then queue.RememberHuman(ply) end
+    if #loadout~=#(ply.HVM_AbilityLoadout or {}) then changedLoadout=true end
+    local needsSpawn=not sameTeam or changedClass or changedLoadout
+    local deferred=needsSpawn and (class.Backend or "player")~="player"
     if deferred then
         ply.HVM_PendingSelection={
             teamID=teamID,classID=classID,previousTeam=previousTeam,
-            previousClass=ply.HVM_ClassID,previousLoadout=ply.HVM_AbilityLoadout,
-            queueTicket=queueTicket
+            previousClass=ply.HVM_ClassID,previousLoadout=ply.HVM_AbilityLoadout
         }
         ply.HVM_ChoosingTeam=true
     else
-        ply.HVM_TeamPickerOpen=false
+        ply.HVM_PickerCamera=false;ply.HVM_TeamPickerOpen=false
         ply.HVM_ChoosingTeam=false
         ply.HVM_HasChosenTeam=true
     end
@@ -195,37 +180,31 @@ local function apply_selection(ply,teamID,class,loadout,queueTicket)
         return true
     end
     finish_selection(ply,teamID,previousTeam)
-    queue_settled(ply,queueTicket,true)
     return true
 end
-function HVM.Teams.ApplyQueuedSelection(ply,teamID,classID,abilityChoices,ticket)
-    local round=HVM.Round
-    if not ticket or not IsValid(ply) or not ply:IsPlayer() or ply.HVM_PendingSelection
-        or ply.HVM_DutyRestrictedReturn or HVM.Teams.IsAdministrativeTeam(ply:Team())
-        or not round or not round.IsDriving() or not round.CanChoose(ply)
-        or (HVM.AdminDuty and HVM.AdminDuty.IsNonCombatant(ply)) then return false end
-    local class=HVM.Classes.Get(classID)
-    if not class or class.Team~=teamID or not HVM.Classes.IsAvailable(class)
-        or not HVM.Teams.CanJoin(ply,teamID) then return false end
-    local loadout=HVM.Classes.ValidateLoadout(class,abilityChoices)
-    if not loadout then return false end
-    return apply_selection(ply,teamID,class,loadout,ticket)
-end
-
-function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
+function HVM.Teams.Choose(ply, teamID, classID, abilityChoices, nonce)
     if not IsValid(ply) or not ply:IsPlayer() then return end
     if ply.HVM_TeamPickerOpen ~= true or ply.HVM_PendingSelection
-        or HVM.Teams.IsAdministrativeTeam(ply:Team()) or ply.HVM_DutyRestrictedReturn then return end
+        or HVM.Teams.IsAdministrativeTeam(ply:Team()) or ply.HVM_DutyRestrictedReturn or ply.HVM_RoundRestrictedReturn or restricted(ply) then return end
 
-    if HVM.Round and HVM.Round.CanChoose and not HVM.Round.CanChoose(ply) then
-        reject_selection(ply,"Выбор команды доступен перед следующим раундом.")
-        return
+    local round=HVM.Round
+    local assigned=assignment(ply)
+    if lottery() then
+        local side,expected=context(ply)
+        teamID=side
+        local state=round.GetState()
+        if (nonce or 0)~=expected or assigned and assigned.Status~="selecting_monster" or state.Phase=="mapvote" or state.Phase=="preparation" and state.PrepStage=="reveal" then
+            reject_selection(ply,"Выбор класса устарел.");return
+        end
+    elseif (nonce or 0)~=0 or round and round.CanChoose and not round.CanChoose(ply) then
+        reject_selection(ply,"Выбор класса доступен перед следующим раундом.");return
     end
     local now = CurTime()
-    if (ply.HVM_NextChoice or 0) > now then return end
+    if (ply.HVM_NextChoice or 0) > now then reject_selection(ply,"Подождите немного и повторите выбор.");return end
     ply.HVM_NextChoice = now + 0.75
     local class = HVM.Classes.Get(classID)
-    if not class or class.Team ~= teamID or not HVM.Classes.IsAvailable(class) then
+    if not lottery() and class and teamID==nil then teamID=class.Team end
+    if not class or teamID~=HUMAN and teamID~=MONSTER or class.Team ~= teamID or not HVM.Classes.IsAvailable(class) then
         reject_selection(ply, "Выберите доступный класс этой стороны.")
         return
     end
@@ -235,26 +214,48 @@ function HVM.Teams.Choose(ply, teamID, classID, abilityChoices)
         return
     end
 
-    -- Recheck capacity on the server even when the displayed state is stale.
-    local queue=HVM.Round and HVM.Round.Queue
-    if queue and teamID==HVM.Constants.Team.MONSTERS and ply:Team()~=teamID
-        and queue.HasWaitingMonster() then
-        reject_selection(ply,"Есть очередь монстров. Сохраните выбор следующего раунда.")
-        return
+    if lottery() then
+        if assigned then
+            if not round.ChooseAssignedMonster(ply,classID,loadout,nonce) then reject_selection(ply,"Выбор монстра уже закрыт.");return end
+            ply.HVM_PickerCamera=false;ply.HVM_TeamPickerOpen=false;ply.HVM_ChoosingTeam=false
+            net.Start(messages.ASSIGN_ACCEPTED);net.WriteUInt(nonce,32);net.WriteString(classID);net.Send(ply)
+            return true
+        end
+        ply.HVM_HumanPreference={Team=HUMAN,ClassID=class.ID,Loadout=loadout}
+        if round.CanChoose and not round.CanChoose(ply) then
+            if ply.HVM_RoundQueuedJoin then ply.HVM_RoundQueuedSelection=ply.HVM_HumanPreference end
+            ply.HVM_PickerCamera=false;ply.HVM_TeamPickerOpen=false;ply.HVM_ChoosingTeam=false
+            net.Start(messages.CLOSED);net.Send(ply)
+            return true
+        end
     end
-    local allowed, reason = HVM.Teams.CanJoin(ply, teamID)
-    if not allowed then
-        reject_selection(ply, reason)
-        return
+    local allowed,reason=HVM.Teams.CanJoin(ply,teamID)
+    if not allowed then reject_selection(ply,reason);return end
+    if teamID==HUMAN then
+        ply.HVM_HumanPreference={Team=HUMAN,ClassID=class.ID,Loadout=loadout}
+        if lottery() then round.Roles.ConfirmHumanReady(ply) end
     end
+    return apply_selection(ply,teamID,class,loadout)
+end
 
-    return apply_selection(ply,teamID,class,loadout,nil)
+-- Terminal fallback only. Pending transactions must try their original
+-- class first, and the round driver handles its own committed spawn failures.
+function HVM.Teams.ResetToPicker(ply)
+    ply.HVM_DutyReturnSnapshot=nil
+    ply.HVM_HasChosenTeam=false
+    ply.HVM_ChoosingTeam=true
+    ply.HVM_ClassID=nil
+    ply.HVM_AbilityLoadout=nil
+    ply:SetTeam(TEAM_UNASSIGNED)
+    ply:Spawn()
+    HVM.Teams.OpenPicker(ply)
+    HVM.Teams.BroadcastPickerState()
 end
 
 -- Only the server-side SAM duty transaction calls these helpers. A stale
 -- client picker cannot choose an administrative team or leave duty.
 function HVM.Teams.CloseForDuty(ply)
-    ply.HVM_TeamPickerOpen=false
+    ply.HVM_PickerCamera=false;ply.HVM_TeamPickerOpen=false
     ply.HVM_ChoosingTeam=false
     net.Start(messages.CLOSED)
     net.Send(ply)
@@ -265,21 +266,23 @@ function HVM.Teams.RestoreDutySelection(ply,snapshot)
         HVM.Teams.BroadcastPickerState()
         return false
     end
+    if lottery() then
+        local pref=ply.HVM_HumanPreference
+        local same=snapshot and snapshot.teamID==HUMAN and pref and snapshot.classID==pref.ClassID
+        if same then
+            local old,new=snapshot.loadout or {},pref.Loadout or {}
+            same=#old==#new
+            for i,v in ipairs(old) do if new[i]~=v then same=false;break end end
+        end
+        if not same then snapshot=pref and {teamID=HUMAN,classID=pref.ClassID,loadout=pref.Loadout} end
+    end
     local side=snapshot and snapshot.teamID
     local class=snapshot and HVM.Classes.Get(snapshot.classID)
     local allowed=class and class.Team==side and HVM.Teams.IsPlayableTeam(side)
         and HVM.Classes.IsAvailable(class) and HVM.Teams.CanJoin(ply,side)
     local loadout=allowed and HVM.Classes.ValidateLoadout(class,snapshot.loadout)
     if not loadout then
-        ply.HVM_DutyReturnSnapshot=nil
-        ply.HVM_HasChosenTeam=false
-        ply.HVM_ChoosingTeam=true
-        ply.HVM_ClassID=nil
-        ply.HVM_AbilityLoadout=nil
-        ply:SetTeam(TEAM_UNASSIGNED)
-        ply:Spawn()
-        HVM.Teams.OpenPicker(ply)
-        HVM.Teams.BroadcastPickerState()
+        HVM.Teams.ResetToPicker(ply)
         return false
     end
     ply.HVM_DutyReturnSnapshot=snapshot
@@ -304,18 +307,68 @@ function HVM.Teams.RestoreDutySelection(ply,snapshot)
     return true
 end
 
-net.Receive(messages.CHOOSE, function(_, ply)
-    local teamID = net.ReadUInt(8)
-    local classID = net.ReadString()
-    if #classID > 32 then return end
-    local count = net.ReadUInt(3)
-    if count > 3 then return end
-    local choices = {}
-    for index = 1, count do
-        choices[index] = net.ReadString()
-        if #choices[index] > 32 then return end
+net.Receive(messages.READY,function(len,ply)
+    if len~=32 or not IsValid(ply) or not ply.HVM_TeamPickerOpen or restricted(ply) then return end
+    local nonce=net.ReadUInt(32)
+    local round=HVM.Round
+    if not round or not round.MonsterPickerReady then return end
+    local rec=assignment(ply)
+    -- READY packets are reliable; a replay after the first accept is an
+    -- idempotent no-op. Opening the picker again sends the current state.
+    -- Invalid/stale packets are dropped without a roster scan or reply.
+    if not rec or rec.Status~="selecting_monster" or rec.Nonce~=nonce or rec.SelectionReady then return end
+    local at=CurTime()
+    if at>=(rec.EntryEnds or rec.SelectionEnds or 0) or (ply.HVM_NextReady or 0)>at then return end
+    ply.HVM_NextReady=at+.75
+    round.MonsterPickerReady(ply,nonce)
+end)
+
+net.Receive(messages.DECLINE,function(_,ply)
+    local nonce=net.ReadUInt(32)
+    local round=HVM.Round
+    if not IsValid(ply) or not ply.HVM_TeamPickerOpen or restricted(ply) or not round or not round.DeclineMonsterAssignment then return end
+    local assigned=assignment(ply)
+    if not assigned or assigned.Status~="selecting_monster" or assigned.Nonce~=nonce then return end
+    if (ply.HVM_NextDecline or 0)>CurTime() then return end
+    ply.HVM_NextDecline=CurTime()+.75
+    if not round.DeclineMonsterAssignment(ply,nonce) then reject_selection(ply,"Назначение уже изменилось.") end
+end)
+
+net.Receive(messages.CHOOSE, function(len, ply)
+    -- UInt32 nonce + NUL-terminated class + UInt3 count + at most
+    -- three NUL-terminated ability IDs (32 bytes each).
+    if len<51 or len>1091 or not IsValid(ply) or not ply:IsPlayer()
+        or not ply.HVM_TeamPickerOpen or ply.HVM_PendingSelection
+        or HVM.Teams.IsAdministrativeTeam(ply:Team()) or ply.HVM_DutyRestrictedReturn or ply.HVM_RoundRestrictedReturn or restricted(ply) then return end
+    local at=CurTime()
+    if (ply.HVM_NextChoosePacket or 0)>at or (ply.HVM_NextChoice or 0)>at then return end
+    local nonce=net.ReadUInt(32)
+    -- Old assignments can be ignored without any rejection packet. A
+    -- current nonce may receive one useful response per cooldown at most.
+    local round=HVM.Round
+    if lottery() then
+        local rec=assignment(ply)
+        if nonce~=(rec and rec.Nonce or 0) or rec and rec.Status~="selecting_monster" then return end
+    elseif nonce~=0 then return end
+    ply.HVM_NextChoosePacket=at+.75
+    local classID=net.ReadString()
+    if type(classID)~="string" or #classID<1 or #classID>32 then return end
+    local consumed=32+(#classID+1)*8
+    if consumed+3>len then return end
+    local count=net.ReadUInt(3)
+    consumed=consumed+3
+    if count>3 or consumed+count*8>len then return end
+    local choices={}
+    for index=1,count do
+        if consumed+8>len then return end
+        local choice=net.ReadString()
+        if type(choice)~="string" or #choice>32 then return end
+        consumed=consumed+(#choice+1)*8
+        if consumed>len then return end
+        choices[index]=choice
     end
-    HVM.Teams.Choose(ply, teamID, classID, choices)
+    if consumed~=len then return end
+    HVM.Teams.Choose(ply,nil,classID,choices,nonce)
 end)
 
 local function request_picker(ply)
@@ -328,6 +381,8 @@ end
 net.Receive(messages.OPEN_REQUEST, function(_, ply)
     request_picker(ply)
 end)
+-- Native gameplay F2 / gm_showteam, sharing the request throttle.
+function GM:ShowTeam(ply) request_picker(ply) end
 
 net.Receive(messages.CLOSE_REQUEST, function(_, ply)
     if not IsValid(ply) then return end

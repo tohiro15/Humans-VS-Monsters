@@ -18,6 +18,10 @@ for key,path in pairs({General="general.lua",Teams="gameplay/teams.lua",
     config[key] = read(path,true)
 end
 HVM.TeamConfig.Build(config.Teams) -- validate identities before Config publication
+local playersPerMonster=tonumber(config.MonsterSlots.PlayersPerMonster)
+assert(playersPerMonster and playersPerMonster>0 and playersPerMonster<math.huge,
+    "HVM: MonsterSlots.PlayersPerMonster must be finite and positive")
+config.MonsterSlots.PlayersPerMonster=playersPerMonster
 local qmenuTabs=read("qmenu/tabs.lua",true)
 config.QMenu.CreationTabs,config.QMenu.ToolTabs=qmenuTabs.CreationTabs,qmenuTabs.ToolTabs
 config.QMenu.BlockedModels=read("qmenu/blocked_models.lua",true)
@@ -31,6 +35,26 @@ assert(istable(visual.Theme) and istable(visual.Fonts),"HVM: theme must contain 
 config.UI.Theme,config.UI.Fonts = visual.Theme,visual.Fonts
 if SERVER then
     config.Storage = read("server/storage.lua",false)
+    -- A deployment-local server-only override is never sent with AddCSLuaFile
+    -- and is gitignored. Errors are sanitized and force local storage.
+    local privatePath=HVM.LuaRoot.."config/server/storage.local.lua"
+    if file.Exists(privatePath,"LUA") then
+        local ok,localConfig=pcall(include,privatePath)
+        if ok and istable(localConfig) and (localConfig.MySQL==nil or istable(localConfig.MySQL)) then
+            if localConfig.Backend=="auto" or localConfig.Backend=="sqlite" then config.Storage.Backend=localConfig.Backend end
+            if localConfig.MySQL then
+                local mysql=config.Storage.MySQL or {}
+                config.Storage.MySQL=mysql
+                for _,key in ipairs({"Host","Port","Database","User","Password","Adapter","ServerId","TLSCA"}) do
+                    local value=localConfig.MySQL[key]
+                    if value~=nil then mysql[key]=value end
+                end
+            end
+        else
+            config.Storage.Backend="sqlite"
+            ErrorNoHalt("[HVM] Local storage override rejected; using SQLite.\n")
+        end
+    end
     local name = game.GetMap()
     assert(name:match("^[%w_%-]+$"), "Invalid map name")
     local path = "maps/"..name..".lua"

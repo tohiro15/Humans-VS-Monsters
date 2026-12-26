@@ -73,7 +73,9 @@ local function rounded_fallback(w,h,alpha)
     if fallbackW~=w or fallbackH~=h or not fallbackBands then
         fallbackW,fallbackH,fallbackBands=w,h,{}
         local inner,outer,extent=0.53,1.17,1.50
-        local bands,sectors=24,40
+        -- This emergency fallback is used only when the packaged texture is
+        -- missing. Keep its curved, disjoint rings without ~1k DrawPoly calls.
+        local bands,sectors=10,24
         local function vertex(r,theta)
             return {x=w*(0.5+0.5*r*math.cos(theta)),y=h*(0.5+0.5*r*math.sin(theta))}
         end

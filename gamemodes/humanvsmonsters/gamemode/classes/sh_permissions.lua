@@ -11,14 +11,16 @@ local function round_blocked(ply)
     return false
 end
 
-local function can_build(ply)
-    if not IsValid(ply) or not ply:Alive() or round_blocked(ply) then return false end
-    local class = HVM.Classes.ForPlayer(ply)
-    return class and class.CanBuild == true and not ply.HVM_ChoosingTeam
+-- Call only after the round and duty gates. Keep their decision local
+-- to this hook invocation so changes in restrictions take effect immediately.
+local function builder_class(ply)
+    if not IsValid(ply) or not ply:Alive() or ply.HVM_ChoosingTeam then return end
+    local class=HVM.Classes.ForPlayer(ply)
+    if class and class.CanBuild==true then return class end
 end
 
 function access.CanOpenMenu(ply)
-    return not suspended(ply) and not round_blocked(ply) and (access.HasSpawnMenuOverride(ply) or can_build(ply))
+    return not suspended(ply) and not round_blocked(ply) and (access.HasSpawnMenuOverride(ply) or builder_class(ply)~=nil)
 end
 
 -- For ordinary players the only entity property is removing their own
@@ -29,7 +31,7 @@ function access.CanContextProperty(ply,property,ent)
     if access.HasContextMenu(ply) then return true end
     if HVM.Config.QMenu.ContextOwnPropRemove==false
         or (property~="remover" and property~="remove")
-        or not can_build(ply) or not IsValid(ent) or ent:IsPlayer() then return false end
+        or not builder_class(ply) or not IsValid(ent) or ent:IsPlayer() then return false end
     if CLIENT then
         return ent:GetNW2Entity("HVM.PropOwner")==ply
             and not ent:GetNW2Bool("HVM.PropRemovalLocked",false)
@@ -90,10 +92,9 @@ local function can_tool(ply, tool)
     if suspended(ply) or round_blocked(ply) or access.IsToolBlocked(ply,tool) then return false end
     if not access.HasSection(ply, "tools") then return false end
     if tool == "duplicator" and not access.HasSection(ply, "dupes") then return false end
-    if access.HasSpawnMenuOverride(ply) then return true end
-    if not can_build(ply) then return false end
-    local class = HVM.Classes.ForPlayer(ply)
-    return class.Tools and class.Tools[tool]
+    if access.HasSpawnMenuOverride(ply) then return true,true end
+    local class=builder_class(ply)
+    return class and class.Tools and class.Tools[tool],false
 end
 
 hook.Add("CanArmDupe", "HVM.Classes.Dupes", function(ply)
@@ -101,8 +102,9 @@ hook.Add("CanArmDupe", "HVM.Classes.Dupes", function(ply)
 end)
 
 hook.Add("CanTool", "HVM.Classes.Tools", function(ply, trace, tool)
-    if not can_tool(ply, tool) then return false end
-    if access.HasSpawnMenuOverride(ply) then return end
+    local allowed,override=can_tool(ply,tool)
+    if not allowed then return false end
+    if override then return end
     local ent = trace.Entity
     if IsValid(ent) and not ent:IsWorld() and ent:GetCreator() ~= ply then return false end
 end)
@@ -110,7 +112,7 @@ end)
 hook.Add("PhysgunPickup", "HVM.Classes.Physgun", function(ply, ent)
     if suspended(ply) or round_blocked(ply) then return false end
     if access.HasSpawnMenuOverride(ply) then return end
-    if not can_build(ply) or ent:GetCreator() ~= ply then return false end
+    if not builder_class(ply) or ent:GetCreator() ~= ply then return false end
 end)
 
 hook.Add("CanPlayerSuicide", "HVM.Access.Suicide", function(ply)

@@ -39,9 +39,9 @@ vgui={Create=function(kind,parent)
  panels[#panels+1]=p
  return p
 end}
-surface={SetFont=noop,GetTextSize=function(text) return #text*7,18 end}
+surface={SetFont=noop,GetTextSize=function(text) return #text*7,18 end,SetDrawColor=noop,DrawRect=noop}
 input={LookupBinding=function() return 'f1' end}
-draw={}
+drawn={};draw={RoundedBox=noop,SimpleText=function(text)drawn[#drawn+1]=text end}
 drawHUD=true
 function GetConVar() return {GetBool=function() return drawHUD end} end
 p={alive=false,classID='',state=0,IsPlayer=function() return true end}
@@ -94,9 +94,7 @@ for _,panel in ipairs(panels) do if panel.parent==first and panel.kind=='DPanel'
 end end
 assert(rows==1) -- locked placeholders do not appear in the first-spawn guide
 now=1;tick();assert(first.visible and first.alpha==255)
-local footer
-for _,panel in ipairs(panels) do if panel.parent==first and type(rawget(panel,'text'))=='string' and panel.text:find('Нажмите F1',1,true) then footer=panel end end
-assert(footer)
+first:Paint(first.w,first.h);local footer=false;for _,text in ipairs(drawn)do if text:find("F1",1,true) then footer=true end end;assert(footer)
 HVM.Scoreboard.Frame={};tick();assert(not first.visible)
 now=60;tick();assert(not first.visible and not rawget(first,'invalid'))
 HVM.Scoreboard.Frame=nil;now=90;tick();assert(first.visible and not rawget(first,'invalid') and sounds==1) -- pause while hidden
@@ -156,9 +154,17 @@ receivers['HVM.Onboarding.Help']();tick()
 assert(oldAuto.invalid and guide.Frame~=oldAuto and guide.ManualOpen)
 local hasRules=false
 for _,panel in ipairs(panels) do
- if panel.parent==guide.Frame and rawget(panel,"text")=="Правила раунда" then hasRules=true end
+ if type(rawget(panel,"parent"))=="table" and panel.parent.parent==guide.Frame and rawget(panel,"text")=="Правила раунда" then hasRules=true end
 end
-assert(hasRules)
+assert(hasRules and guide.Page=='class' and guide.Frame.w<=340)
+local roleFrame=guide.Frame;local h1=roleFrame.h
+commands.hvm_help_page();assert(guide.Page=='rules' and guide.Frame==roleFrame and roleFrame.w<=340)
+commands.hvm_help_page();assert(guide.Page=='class' and roleFrame.h==h1)
+KEY_LEFT=1;KEY_RIGHT=2;local pressed=KEY_RIGHT;input.IsKeyDown=function(key)return pressed==key end
+tick();assert(guide.Page=='rules');pressed=nil;tick();pressed=KEY_LEFT;tick();assert(guide.Page=='class');pressed=nil;input.IsKeyDown=nil
+-- Both pages are present exactly once but only one is visible.
+local visiblePages=0;for _,panel in ipairs(panels) do if panel.parent==roleFrame and panel.kind=='DPanel' and panel.visible then visiblePages=visiblePages+1 end end
+assert(visiblePages==1)
 receivers['HVM.Onboarding.Help']();assert(not guide.Frame)
 HVM.Config.Rounds=nil
 guide.Seen=nil;p.state=0

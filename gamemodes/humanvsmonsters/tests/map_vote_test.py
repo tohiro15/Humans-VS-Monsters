@@ -13,7 +13,8 @@ function CurTime()return now end
 function IsValid(p)return type(p)=='table' and p.valid~=false end
 HVM={LuaRoot='hvm/',Config={Rounds={Vote={Seconds=30,AllVotedSeconds=5,SubmitCooldown=.2,MaxChoices=3}}},Round={}}
 function HVM.Round.GetState()return {Phase=phase}end
-function HVM.Round.IsVoteEligible(p)return p.eligible==true and not p.duty end
+eligibilityCalls=0
+function HVM.Round.IsVoteEligible(p)eligibilityCalls=eligibilityCalls+1;return p.eligible==true and not p.duty end
 function HVM.Round.GetVoteTeam(p)return p.side end
 game={GetMap=function()return current end}
 maps={here=true,large=true,small=true,neutral=true,broken=true,badtitle=true}
@@ -47,13 +48,17 @@ hook={events={}}
 function hook.Add(event,key,fn)hook.events[event]=hook.events[event] or {};hook.events[event][key]=fn end
 function hook.Run(event,...)for _,f in pairs(hook.events[event] or {}) do f(...) end end
 util={AddNetworkString=function()end}
-net={receivers={},sent={},read={},writes={}}
+net={receivers={},sent={},read={},writes={},messages=0}
 function net.Start(k)net.writes={k}end
 function net.WriteUInt(v,b)assert(type(v)=='number' and v>=0 and v<2^b and v==math.floor(v));net.writes[#net.writes+1]=v end
 function net.WriteBool(v)assert(type(v)=='boolean');net.writes[#net.writes+1]=v end
 function net.WriteFloat(v)net.writes[#net.writes+1]=v end
 function net.WriteString(v)net.writes[#net.writes+1]=v end
-function net.Send(p)net.sent[#net.sent+1]={p=p,values=net.writes}end
+function net.Send(p)
+ net.messages=net.messages+1
+ if p[1] then for _,recipient in ipairs(p) do net.sent[#net.sent+1]={p=recipient,values=net.writes} end
+ else net.sent[#net.sent+1]={p=p,values=net.writes} end
+end
 function net.Broadcast()error('not eligible broadcast')end
 function net.Receive(k,f)net.receivers[k]=f end
 function net.ReadUInt(b)return table.remove(net.read,1)end
@@ -77,13 +82,15 @@ assert(not v.Begin(11,30))
 local sent=#net.sent
 choose(a,9,1,1,2);choose(bot,10,1);choose(duty,10,1);choose(a,10,0);choose(a,10,1,1,2,34)
 assert(#net.sent==sent)
-choose(a,10,2,25,200);assert(last(a)[6]==2 and last(b)[6]==0 and v.GetEndsAt()==130)
+choose(a,10,2,25,200);assert(#net.sent==sent and v._State.options[2].Votes==1 and v.GetEndsAt()==130)
+choose(a,10,1);assert(#net.sent==sent and v._State.options[2].Votes==1)
+now=100.21;assert(v.Tick()==nil and last(a)[6]==2 and last(b)[6]==0)
 local p=last(a)
 assert(p[12]=='neutral' and p[14]==1 and p[15]==1 and p[16]==a:SteamID64()
  and p[17]=='Player 1' and p[18]==false and p[19]==25 and p[20]==200)
-sent=#net.sent;choose(a,10,1);assert(#net.sent==sent)
 now=101;choose(b,10,1,100,255);choose(c,10,1,10,20)
-assert(v.GetEndsAt()==106 and last(a)[4]==true)
+assert(v.GetEndsAt()==106) -- shortened immediately, independent of packet timing
+now=101.21;assert(v.Tick()==nil and last(a)[4]==true)
 now=102;choose(a,10,1,0,255);assert(v.GetEndsAt()==106 and last(a)[6]==1)
 clientPacket=last(a)
 -- Same option with changed coordinate replaces, never duplicates.
@@ -103,7 +110,11 @@ assert(not v.Begin(10,30))
 players={}
 for i=1,130 do make(i,'humans',true) end
 now=200;assert(v.Begin(11,30))
-for _,p in ipairs(players) do net.sent={};choose(p,11,1,1,255) end
+net.sent={};local messages=net.messages
+for _,p in ipairs(players) do choose(p,11,1,1,255) end
+assert(net.messages==messages and v.GetEndsAt()==205 and v._State.options[1].Votes==130)
+now=200.21;assert(v.Tick()==nil)
+assert(net.messages-messages==1 and #net.sent==130)
 local p=last(players[1]);assert(p[5]==130 and p[10]==130 and p[11]==128 and v.GetEndsAt()==205)
 ''')
 # Keep authoritative vote state across script AutoRefresh; no timer reset.
@@ -121,6 +132,65 @@ now=400;assert(v.Begin(13,30))
 choose(a,13,2);choose(b,13,1);now=405
 assert(v.Tick()=='small') -- deterministic option-order tie
 now=500;assert(v.Begin(14,30));phase='active';choose(a,14,1);assert(v.Tick()==false)
+
+-- Global coalescing, including many real players moving their stamp each
+-- allowed input. A storm cannot serialize or send one full roster per click.
+phase='mapvote'
+for _,population in ipairs({32,128}) do
+ players={}
+ for i=1,population do make(i,i%2==0 and 'monsters' or 'humans',true) end
+ now=600+population
+ local id=20+population
+ assert(v.Begin(id,30))
+ local initialNow=now
+ local order=v._State.order
+ local outsiders=make(population+1,'humans',true)
+ local calls,messages=eligibilityCalls,net.messages
+ for i=1,500 do choose(outsiders,id,1,i%256,1);choose(players[1],id-1,2,i%256,1) end
+ assert(eligibilityCalls==calls and net.messages==messages, 'nonvoter/stale spam must not scan the roster')
+ for tick=1,4 do
+  -- Arrive just before the next flush, then batch accepted choices.
+  now=initialNow+tick*.21-.011
+  for i,p in ipairs(players) do choose(p,id,(i%3)+1,(i+tick)%256,tick) end
+  local committed=v._State
+  assert(committed.cast==population and committed.eligible==population and committed.order==order)
+  local callsBefore,sendsBefore=eligibilityCalls,net.messages
+  for i=1,500 do choose(players[1],id,1,123,200) end
+  assert(eligibilityCalls-callsBefore<=500 and net.messages==sendsBefore)
+  assert(committed.voters[players[1]].choice==2 and committed.voters[players[1]].x==1+tick)
+  local delivered=#net.sent
+  now=initialNow+tick*.21
+  assert(v.Tick()==nil)
+  -- Only three distinct choices in this fixture; serialize exactly three
+  -- packets, each delivered to the corresponding group. Check real wire
+  -- positions and private OwnChoice for *every* recipient.
+  assert(net.messages-sendsBefore==3 and #net.sent-delivered==population)
+  for i=1,population do
+   local p=players[i];local snapshot=last(p)
+   assert(snapshot[6]==(i%3)+1 and snapshot[5]==population)
+   local offset=8;local found=false
+   for choice=1,snapshot[7] do
+    local stampN=snapshot[offset+3];offset=offset+4
+    for _=1,stampN do
+     if snapshot[offset]==p:SteamID64() then
+      assert(choice==snapshot[6] and snapshot[offset+3]==(i+tick)%256 and snapshot[offset+4]==tick)
+      found=true
+     end
+     offset=offset+5
+    end
+   end
+   assert(found)
+  end
+ end
+ assert(net.messages-messages<=16)
+ local pending=v._State
+ now=initialNow+1.01
+ choose(players[1],id,1,123,200)
+ phase='active';assert(v.Tick()==false and not v._State)
+ local cleared=net.messages;now=initialNow+2;assert(v.Tick()==nil and net.messages==cleared)
+ assert(last(players[1])[7]==0 and not last(outsiders))
+ phase='mapvote'
+end
 ''')
 print("PASS: approved installed maps only, population order, eligibility/late join, cooldown, stale ID, re-vote, early deadline, disconnect/duty/reuse, capped stamps, reload, deterministic tie, no maps/phase invalidation")
 

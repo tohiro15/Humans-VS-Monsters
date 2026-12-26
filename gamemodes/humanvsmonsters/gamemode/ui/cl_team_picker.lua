@@ -1,6 +1,7 @@
 if not CLIENT then return end
 HVM.TeamPicker = HVM.TeamPicker or {}
 local picker = HVM.TeamPicker
+local pickerSteps={"Класс","Способности"}
 local messages, theme = HVM.Teams.Messages, HVM.UI.Theme
 -- Close old panels when this file is refreshed.
 if IsValid(picker.Frame) then picker.Frame:Remove() end
@@ -9,21 +10,6 @@ if IsValid(picker.QueueFrame) then picker.QueueFrame:Remove() end
 picker.QueueFrame,picker.QueueOpen=nil,false
 
 local label = HVM.UI.Label
--- Stock VGUI downward alpha gradient (also used by DColorCube). One
--- bilinearly filtered quad replaces the visibly stepped rows of rectangles.
-local cardShade = Material("vgui/gradient-d","smooth noclamp")
-local function shade_side_card(w,h)
-    if cardShade and not cardShade:IsError() then
-        local y=1+(h-2)*0.46
-        surface.SetMaterial(cardShade)
-        surface.SetDrawColor(19,32,45,220)
-        surface.DrawTexturedRect(1,y,w-2,h-1-y)
-    else
-        -- Missing stock resource: a single uniform tint, never striped.
-        surface.SetDrawColor(13,23,33,125)
-        surface.DrawRect(1,1,w-2,h-2)
-    end
-end
 local function play_sound(key)
     -- Avoid holding a stale shared helper across client AutoRefresh.
     if HVM.UI.PlaySound then HVM.UI.PlaySound(key) end
@@ -40,7 +26,7 @@ local function sounded_button(button)
     hover_sound(button)
     local click=button.DoClick
     button.DoClick=function(self,...)
-        if not IsValid(self) or self:IsEnabled()==false then return end
+        if not IsValid(self) or self:IsEnabled()==false or picker.Submitting then return end
         play_sound("TeamPickerSelect")
         if click then return click(self,...) end
     end
@@ -61,9 +47,7 @@ local function remove_frame()
     dismiss_confirmation()
     if IsValid(picker.Frame) then picker.Frame:Remove() end
     picker.Frame, picker.IsOpen = nil, false
-    if IsValid(picker.QueueFrame) then
-        gui.EnableScreenClicker(false);picker.QueueFrame:MakePopup();picker.QueueFrame:SetKeyboardInputEnabled(false)
-    else gui.EnableScreenClicker(false) end
+    gui.EnableScreenClicker(false)
     for event, id in pairs({
         CalcView = "HVM.TeamPicker.Camera", HUDShouldDraw = "HVM.TeamPicker.HideGameplayHUD",
         OnPauseMenuShow = "HVM.TeamPicker.BlockPauseMenu", OnScreenSizeChanged = "HVM.TeamPicker.Resize"
@@ -241,7 +225,9 @@ local function portrait(parent, side, class, material, interactive)
 end
 local function create_frame()
     remove_frame()
-    picker.IsOpen, picker.Stage = true, "sides"
+    picker.AllowedSide=picker.AllowedSide or HVM.Constants.Team.HUMANS or 1
+    picker.IsOpen, picker.Stage = true, "classes"
+    picker.Submitting=false;picker.SubmitAt=nil;picker.AcceptedClass=nil
     picker.SelectedTeam, picker.SelectedClass, picker.SelectedAbilities, picker.AbilityClass = nil, nil, {}, nil
     local frame = vgui.Create("DFrame")
     picker.Frame = frame
@@ -250,27 +236,99 @@ local function create_frame()
     frame:SetTitle("")
     frame:ShowCloseButton(false)
     frame:SetDraggable(false)
+    local free=picker.AllowedSide==0
+    local assigned=not free and picker.AllowedSide==HVM.Constants.Team.MONSTERS
+    -- Capture the OPEN context, not mutable picker-state updates. The frame
+    -- stays an assigned-role panel until its actual close acknowledgement.
+    frame.HVMAssignedMonster=assigned
+    frame.HVMFreeMode=free
+    frame.HVMPreparationSeen=assigned and HVM.Round and HVM.Round.GetState().Phase=="preparation" or false
+    frame.HVMPhaseGraceUntil=RealTime()+45
+    frame.HVMLastSelectionEnds=tonumber(picker.SelectionEnds) or 0
+    local revealSeconds=math.max(0,math.min(3,tonumber(((HVM.Config.Rounds or {}).Roles or {}).RevealSeconds) or 3))
+    local readyGrace=math.max(0,math.min(8,tonumber(((HVM.Config.Rounds or {}).Roles or {}).ReadyGraceSeconds) or 8))
+    local revealUntil,revealStarted,revealPanel
+    if assigned and not picker.SelectionReady then
+        local now=RealTime()
+        if picker.RevealSeenNonce~=picker.Nonce then picker.RevealSeenNonce=picker.Nonce;picker.RevealStarted=now end
+        revealStarted=picker.RevealStarted or now;revealUntil=revealStarted+revealSeconds+readyGrace
+    end
     local introConfig = HVM.Config.UI.TeamPicker.Intro or {}
-    local introStarted = not picker.HasSeenIntro and not picker.CanClose and introConfig.Enabled ~= false and RealTime() or nil
+    local introStarted = not assigned and not picker.HasSeenIntro and not picker.CanClose and introConfig.Enabled ~= false and RealTime() or nil
     picker.HasSeenIntro = true
     local headingProgress, contentProgress = introStarted and 0 or 1, introStarted and 0 or 1
     picker.IntroUntil = introStarted and introStarted+(introConfig.CardsDelay or 0.48)+(introConfig.CardsDuration or 0.40) or 0
     frame.Paint = function(_, w, h)
-        surface.SetDrawColor(11, 18, 27, 218)
+        surface.SetDrawColor(11, 18, 27, assigned and 255 or 218)
         surface.DrawRect(0, 0, w, h)
+        if revealUntil then
+            local elapsed=math.max(0,RealTime()-revealStarted)
+            if HVM.UI.DrawRoleReveal then HVM.UI.DrawRoleReveal(true,w,h,elapsed,revealSeconds) end
+            if elapsed>=revealSeconds then
+                local compact=math.min(1,h/780)
+                draw.SimpleText("Выбери класс → способности → Вступить в игру","HVM.UI.Body",w/2,h*.57+78*compact,theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+                draw.SimpleText("Успей принять роль · осталось "..math.max(0,math.ceil((tonumber(picker.SelectionEnds) or CurTime())-CurTime())).." с","HVM.UI.Small",w/2,h*.57+105*compact,theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            end
+            return
+        end
         HVM.UI.DrawBrand(w/2,Lerp(headingProgress,h/2-34,23),"HVM.UI.IntroBrand",HVM.UI.BrandScale(headingProgress))
-        local title = picker.Stage == "sides" and "НА ЧЬЕЙ ТЫ СТОРОНЕ?" or (picker.Stage == "classes" and "НАЙДИ СВОЮ РОЛЬ" or "ТВОЯ РОЛЬ В КОМАНДЕ")
+        local title = picker.Stage=="classes" and (assigned and "КЕМ ТЫ СТАНЕШЬ?" or "ВЫБЕРИ КЛАСС") or "СПОСОБНОСТИ"
         draw.SimpleText(title,"HVM.UI.Title",w/2,Lerp(headingProgress,h/2+12,64),theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         if contentProgress>0 then
-            local color=HVM.UI.Accent(picker.SelectedTeam)
-            HVM.UI.DrawPickerSteps(picker.Stage,w/2,98,math.max(160,w-320),contentProgress,color)
+            HVM.UI.DrawPickerSteps(picker.Stage,w/2,98,math.max(180,w-320),contentProgress,HVM.UI.Accent(picker.SelectedTeam or (free and HVM.Constants.Team.HUMANS or picker.AllowedSide)),pickerSteps)
+        end
+        if assigned and (tonumber(picker.SelectionEnds) or 0)>0 then
+            local remaining=math.max(0,math.ceil(picker.SelectionEnds-CurTime()))
+            local label=remaining<=0 and "ОЖИДАЕМ СЕРВЕР…" or w<900 and (remaining.." с") or (remaining.." с до передачи роли")
+            draw.SimpleText(label,"HVM.UI.Small",w-24,24,Color(240,110,110),TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
         end
     end
     local content = vgui.Create("DPanel", frame)
     content:SetSize(ScrW(), ScrH())
     content.Paint = nil
     content:SetAlpha(255*contentProgress)
+    if revealUntil then content:SetVisible(false) end
+    local function acknowledge_ready()
+        if not assigned or picker.SelectionReady or picker.Submitting or not messages.READY or CurTime()>=(tonumber(picker.SelectionEnds) or 0) then return end
+        picker.ReadySentNonce=picker.Nonce;picker.Submitting=true;picker.SubmitAt=RealTime();picker.StatusText="Принимаем назначение…"
+        net.Start(messages.READY);net.WriteUInt(picker.Nonce or 0,32);net.SendToServer()
+    end
+    local function decline()
+        if picker.Submitting or not messages.DECLINE then return end
+        picker.Submitting=true;picker.SubmitAt=RealTime();picker.StatusText="Передаём назначение…"
+        net.Start(messages.DECLINE);net.WriteUInt(picker.Nonce or 0,32);net.SendToServer()
+    end
+    local function open_classes()
+        if not revealUntil then return end
+        revealUntil=nil
+        if IsValid(revealPanel) then revealPanel:Remove() end
+        content:SetVisible(true);picker.Submitting=false;picker.SubmitAt=nil;picker.StatusText=""
+    end
+    if revealUntil then
+        revealPanel=vgui.Create("DPanel",frame);revealPanel.Paint=nil
+        revealPanel:SetSize(ScrW(),ScrH());revealPanel:SetZPos(50)
+        local accept=action(revealPanel,"СТАТЬ МОНСТРОМ",acknowledge_ready,true);accept.HVMRevealAccept=true;accept.HVMAccent=Color(159,39,51);accept.HVMTextColor=Color(242,245,249);accept.HVMDisabledTextColor=Color(242,245,249)
+        local reject=action(revealPanel,"НЕ ХОЧУ",decline);reject.HVMRevealDecline=true
+        revealPanel.Think=function(self)
+            local w,h=ScrW(),ScrH()
+            local elapsed=RealTime()-revealStarted
+            local opacity=math.Clamp((elapsed-revealSeconds+1.0)/1.0,0,1)
+            opacity=opacity*opacity*(3-2*opacity)
+            local compact=math.min(1,h/780)
+            local top=math.min(h-106*compact, h*.57+130*compact)+(1-opacity)*22*compact
+            accept:SetPos(w/2-145,top);accept:SetSize(290,54*compact)
+            reject:SetPos(w/2-85,top+62*compact);reject:SetSize(170,38*compact)
+            accept:SetAlpha(255*opacity);reject:SetAlpha(255*opacity)
+            local available=CurTime()<(tonumber(picker.SelectionEnds) or 0)
+            accept:SetEnabled(opacity>=1 and not picker.Submitting and available);reject:SetEnabled(opacity>=1 and not picker.Submitting and available)
+            accept.HVMText=picker.Submitting and "ПРИНИМАЕМ…" or not available and "ОЖИДАЕМ СЕРВЕР…" or "СТАТЬ МОНСТРОМ"
+        end
+    end
     frame.Think = function()
+        if revealUntil and picker.SelectionReady then open_classes() end
+        if picker.Submitting and picker.SubmitAt and RealTime()-picker.SubmitAt>3 then
+            picker.Submitting=false;picker.StatusText="Сервер не подтвердил действие. Повторите выбор, если время осталось."
+        end
         if not introStarted then return end
         local elapsed=RealTime()-introStarted
         headingProgress=HVM.UI.EntranceProgress(elapsed,introConfig.Hold or 0.20,introConfig.MoveDuration or 0.65)
@@ -285,12 +343,12 @@ local function create_frame()
     local move_class
     local carouselLayer
     local function unavailable(side)
-        return side.Joinable == false or (side.ID == HVM.Constants.Team.MONSTERS and not picker.CanJoinMonsters)
-    end
-    local function can_queue(side)
-        local state=HVM.Round and HVM.Round.GetState and HVM.Round.GetState()
-        return picker.CanClose and side.ID==HVM.Constants.Team.MONSTERS and unavailable(side)
-            and state and (state.Phase=="idle" or state.Phase=="warmup") and HVM.Round.Queue~=nil
+        if not side then return true end
+        if free then
+            return picker.AllowedSide~=0 or (picker.Nonce or 0)~=0 or side.ID~=HVM.Constants.Team.HUMANS and side.ID~=HVM.Constants.Team.MONSTERS
+                or side.ID==HVM.Constants.Team.MONSTERS and not picker.CanJoinMonsters
+        end
+        return side.ID~=picker.AllowedSide
     end
     local function area()
         return math.min(1120, ScrW()-40), math.max(210, math.min(680,ScrH()-176))
@@ -304,6 +362,11 @@ local function create_frame()
             back:SetSize(126, 38)
             back:SetZPos(20)
             back.HVMBack = true
+        end
+        if assigned then
+            local refuse=action(content,"НЕ ХОЧУ",decline)
+            refuse:SetPos(left+width-126,74);refuse:SetSize(126,38);refuse:SetZPos(20)
+            refuse.Think=function(self) self:SetEnabled(not picker.Submitting) end
         end
         if picker.CanClose then
             local close = action(content, "ЗАКРЫТЬ  ×", close_request)
@@ -381,9 +444,11 @@ local function create_frame()
         back.HVMBack = true
         local function submit()
             if unavailable(side) or not class_available(class) or picker.SelectedClass ~= class.ID then return end
-            if not picker.IsOpen or not IsValid(frame) then return end
+            if not picker.IsOpen or not IsValid(frame) or picker.Submitting then return end
+            if assigned and (not picker.SelectionReady or CurTime()>=(tonumber(picker.SelectionEnds) or 0)) then return end
+            if assigned or free then picker.SubmittedClass=class.ID;picker.SubmittedNonce=picker.Nonce;picker.Submitting=true;picker.SubmitAt=RealTime();picker.StatusText="Подтверждаем…" end
             net.Start(messages.CHOOSE)
-            net.WriteUInt(side.ID, 8)
+            net.WriteUInt(picker.Nonce or 0,32)
             net.WriteString(class.ID)
             net.WriteUInt(3, 3)
             for i = 1, 3 do net.WriteString(picker.SelectedAbilities[i] or "") end
@@ -392,7 +457,7 @@ local function create_frame()
         local deploy = action(footer, "ВСТУПИТЬ В ИГРУ  →", function()
             if IsValid(picker.Confirmation) then return end
             local ply = LocalPlayer()
-            local changed = picker.CanClose and (ply:Team() ~= side.ID or ply:GetNW2String("HVM.Class","") ~= class.ID)
+            local changed = not assigned and picker.CanClose and (ply:Team() ~= side.ID or ply:GetNW2String("HVM.Class","") ~= class.ID)
             if picker.CanClose and not changed then
                 for i,ability in ipairs(class.Abilities or {}) do
                     local choice = picker.SelectedAbilities[i] or ability.ID
@@ -400,19 +465,22 @@ local function create_frame()
                 end
             end
             if changed then
-                local warning="Вы уверены, что хотите поменять набор и класс?"
-                if ply:Team()==HVM.Constants.Team.HUMANS and side.ID==HVM.Constants.Team.MONSTERS then
-                    warning="Перейти за монстров? Целые постройки исчезнут, повреждённые останутся до разрушения."
-                end
+                local warning=free and "Сменить класс и команду?" or "Сохранить новый класс человека?"
                 picker.Confirmation = HVM.UI.Confirm(frame,warning,submit,accent,sounded_button)
             else submit() end
         end, true)
         deploy.HVMDeploy = true
         deploy.HVMAccent = accent
+        if assigned then deploy.HVMTextColor=Color(242,245,249);deploy.HVMDisabledTextColor=Color(242,245,249) end
         deploy:Dock(BOTTOM)
         deploy:SetTall(46)
         deploy:DockMargin(0, 0, 0, 8)
-        deploy.Think = function(self) self:SetEnabled(not unavailable(side) and class_available(class)) end
+        deploy.Think = function(self)
+            local left=math.max(0,(tonumber(picker.SelectionEnds) or 0)-CurTime())
+            self:SetEnabled(not unavailable(side) and class_available(class) and not picker.Submitting and (not assigned or left>0))
+            self.HVMText=picker.Submitting and "ПОДТВЕРЖДАЕМ…" or assigned and left<=0 and "ОЖИДАЕМ СЕРВЕР…" or "ВСТУПИТЬ В ИГРУ  →"
+            if assigned then self.HVMAccent=left>0 and left<=10 and Color(230,85+math.sin(RealTime()*5)*25,88) or accent end
+        end
         local scroll = vgui.Create("DScrollPanel", right)
         scroll:Dock(FILL)
         HVM.UI.FlowLabel(scroll, class.Name, "ClassHeading", theme.Text)
@@ -456,16 +524,16 @@ local function create_frame()
             if #choices <= 1 then
                 local only = choices[1]
                 local locked = not ability or ability.Locked or (only and only.Locked)
-                local extraDescription = only and only.Description and only.Description~=(ability and ability.Description)
+                local extraDescription = only and type(only.Description)=="string" and #only.Description>0 and only.Description~=(ability and ability.Description)
                 if extraDescription then
                     local _, extraHeight = HVM.UI.WrapText(only.Description,"HVM.UI.Body",textWidth)
                     extraHeight=extraHeight+12
                     label(options,only.Description,"Body",theme.Muted,extraHeight)
                     panelHeight=panelHeight+extraHeight
                 end
-                local statusText = locked and "Способность пока недоступна."
-                    or (hints[slot] and not hints[slot].Slot and "Управление задаётся аддоном NPC.")
-                    or "Варианты замены для этого слота не настроены."
+                local statusText = locked and "В разработке · способность пока не действует."
+                    or (hints[slot] and not hints[slot].Slot and "Управление фиксировано аддоном NPC.")
+                    or "Встроенная способность · доступна автоматически. Менять пока нечего."
                 local _, statusHeight = HVM.UI.WrapText(statusText,"HVM.UI.Small",textWidth)
                 label(options,statusText,"Small",locked and theme.Muted or accent,statusHeight+12)
                 options:SetTall(panelHeight+statusHeight+12)
@@ -528,7 +596,7 @@ local function create_frame()
                 local textX = keyWidth+20
                 draw.SimpleText(HVM.UI.FitText(self.HVMChoice or (ability and ability.Name or "Слот недоступен"),"HVM.UI.Small",math.max(8,sw-textX-48)), "HVM.UI.Small", textX, 9, theme.Text)
                 local multiple = hint.Slot and #(ability.Options or {})>1
-                draw.SimpleText(ability and not ability.Locked and (multiple and "ВЫБРАТЬ ПРИЁМ  ›" or "ПОДРОБНЕЕ  ›") or "В РАЗРАБОТКЕ", "HVM.UI.Small", textX, 27, theme.Muted)
+                draw.SimpleText(ability and not ability.Locked and (multiple and "ВЫБРАТЬ ПРИЁМ  ›" or hint.Slot and "ВСТРОЕНО  ›" or "УПРАВЛЕНИЕ  ›") or "В РАЗРАБОТКЕ", "HVM.UI.Small", textX, 27, theme.Muted)
                 if ability and sw >= 320 then
                     HVM.UI.DrawAbilityIcon(ability.Locked and "locked" or (hint.Slot and picker.SelectedAbilities[hint.Slot]) or ability.ID,
                         sw-40, sh/2-14, 28, ability.Locked and theme.Muted or accent)
@@ -540,14 +608,36 @@ local function create_frame()
     end
     show_classes = function(side)
         move_class = nil
+        if unavailable(side) then
+            if free and picker.AllowedSide==0 and (picker.Nonce or 0)==0 then side=HVM.Teams.GetConfig(HVM.Constants.Team.HUMANS) end
+            if unavailable(side) then return end
+        end
         local accent = HVM.UI.Accent(side.ID)
-        if unavailable(side) then picker.ShowSides() return end
         local entering = currentSide ~= side
         currentSide = side
         picker.Stage, picker.SelectedTeam, picker.SelectedClass = "classes", side.ID, nil
         picker.StatusText, picker.SlideUntil = "", 0
         content:Clear()
-        navigation(picker.ShowSides)
+        navigation(nil)
+        if free then
+            local human=HVM.Teams.GetConfig(HVM.Constants.Team.HUMANS)
+            local monster=HVM.Teams.GetConfig(HVM.Constants.Team.MONSTERS)
+            local width=math.min(1120,ScrW()-40)
+            local left=(ScrW()-width)/2
+            local hbtn=action(content,"ЛЮДИ",function() if human then show_classes(human) end end)
+            hbtn:SetPos(left,74);hbtn:SetSize(102,38);hbtn:SetZPos(20);hbtn.HVMFreeHumans=true;hbtn.HVMOutlined=true;hbtn.HVMDisabledTextColor=side.ID==HVM.Constants.Team.HUMANS and HVM.UI.Accent(HVM.Constants.Team.HUMANS) or nil
+            local mbtn=action(content,"МОНСТРЫ",function() if monster and not unavailable(monster) then show_classes(monster) end end)
+            mbtn:SetPos(left+108,74);mbtn:SetSize(118,38);mbtn:SetZPos(20);mbtn.HVMFreeMonsters=true;mbtn.HVMOutlined=true;mbtn.HVMDisabledTextColor=side.ID==HVM.Constants.Team.MONSTERS and HVM.UI.Accent(HVM.Constants.Team.MONSTERS) or nil
+            hbtn:SetEnabled(side.ID~=HVM.Constants.Team.HUMANS)
+            mbtn.Think=function(self)
+                local permitted=not unavailable(monster)
+                self:SetEnabled(side.ID~=HVM.Constants.Team.MONSTERS and permitted and not picker.Submitting)
+                if self.HVMFreeSlotAvailable~=permitted then
+                    self.HVMFreeSlotAvailable=permitted
+                    self:SetTooltip(permitted and "Выбрать класс монстра" or "Нет свободного места для монстра")
+                end
+            end
+        end
         carouselLayer = vgui.Create("DPanel",content)
         carouselLayer:SetSize(ScrW(),ScrH())
         carouselLayer:SetZPos(0)
@@ -591,7 +681,7 @@ local function create_frame()
         end
         local function move(amount)
             if picker.Stage~="classes" or not IsValid(layer) then return end
-            if (picker.SlideUntil or 0)>RealTime() then return end
+            if (picker.SlideUntil or 0)>RealTime() or (picker.IntroUntil or 0)>RealTime() or revealUntil then return end
             local nextCursor = cursor+amount
             if nextCursor<1 or nextCursor>#classes then return end
             cursor = nextCursor
@@ -641,7 +731,7 @@ local function create_frame()
             blurb:Dock(NODOCK)
             blurb:SetWrap(false)
             blurb:SetContentAlignment(7)
-            local cta = label(body,class_available(class) and "О КЛАССЕ  →" or "НЕДОСТУПНО  ×","Small",accent,24)
+            local cta = label(body,class_available(class) and (assigned and "ВЫБРАТЬ  →" or "О КЛАССЕ  →") or "НЕДОСТУПНО  ×","Small",accent,24)
             cta:Dock(NODOCK)
             -- One transparent hit surface covers portrait, description and CTA.
             -- It avoids child panels ambiguously taking the parent's mouse input.
@@ -723,7 +813,7 @@ local function create_frame()
                 end
             end
             card.DoClick = function()
-                if not IsValid(card) or picker.Stage~="classes" or currentSide~=side then return end
+                if picker.Submitting or not IsValid(card) or picker.Stage~="classes" or currentSide~=side or (picker.IntroUntil or 0)>RealTime() or revealUntil then return end
                 -- A second click on the chosen card is an explicit request
                 -- for details, even before its 0.30s slide has finished.
                 if index==cursor then
@@ -752,84 +842,28 @@ local function create_frame()
         end
     end
     picker.ShowSides = function()
-        picker.SlideUntil=0
-        picker.Stage, picker.SelectedClass, picker.SelectedTeam, picker.StatusText = "sides",nil,nil,""
-        picker.SelectedAbilities, picker.AbilityClass = {}, nil
-        currentSide, cursor = nil, 1
-        content:Clear()
-        navigation()
-        local sides = {}
-        for _,side in ipairs(HVM.Teams.List()) do
-        if side.Joinable ~= false and side.IsAdministrative~=true then sides[#sides+1]=side end
+        local id=picker.AllowedSide or HVM.Constants.Team.HUMANS
+        if free then
+            local ply=LocalPlayer()
+            id=picker.SelectedTeam or (IsValid(ply) and ply:Team()==HVM.Constants.Team.MONSTERS and picker.CanJoinMonsters
+                and HVM.Constants.Team.MONSTERS or HVM.Constants.Team.HUMANS)
+        end
+        local side=HVM.Teams.GetConfig(id)
+        if free and unavailable(side) then side=HVM.Teams.GetConfig(HVM.Constants.Team.HUMANS) end
+        if side then show_classes(side) end
     end
-        local w,h = area()
-        local columns = math.min(2,math.max(1,#sides))
-        local rows = math.ceil(#sides/columns)
-        local gap = 22
-        local cw,ch = (w-gap*(columns-1))/columns,math.min(520,(h-gap*(rows-1))/math.max(1,rows))
-        for index,side in ipairs(sides) do
-            local button = vgui.Create("DButton",content)
-            button.HVMSideID = side.ID
-            button:SetText("")
-            local x = (ScrW()-w)/2+((index-1)%columns)*(cw+gap)
-            local y = 124+math.floor((index-1)/columns)*(ch+gap)
-            button:SetSize(cw,ch)
-            button:SetPos(x,y)
-            button.HoverAmount = 0
-            local material = artwork(art_key(side))
-            local model = portrait(button,side,nil,material)
-            local objective = vgui.Create("DLabel",button)
-            objective:SetFont("HVM.UI.Body")
-            objective:SetText(side.Objective or "")
-            objective:SetTextColor(theme.Muted)
-            objective:SetWrap(true)
-            objective:SetMouseInputEnabled(false)
-            button.Think = function(self)
-                self.HoverAmount = Lerp(1-math.exp(-FrameTime()*10),self.HoverAmount,self:IsHovered() and (not unavailable(side) or can_queue(side)) and 1 or 0)
-                local amount = self.HoverAmount
-                local grow = 1+amount*0.018
-                self:SetSize(cw*grow,ch*grow)
-                self:SetPos(x-cw*(grow-1)/2,y-ch*(grow-1)/2)
-                objective:SetPos(22,self:GetTall()*0.64+38)
-                objective:SetSize(self:GetWide()-44,math.max(30,self:GetTall()*0.25-40))
-                if IsValid(model) then
-                    model:SetAlpha(255*contentProgress)
-                    model:SetPos(0,0)
-                    model:SetSize(self:GetWide(),self:GetTall()*0.63)
-                end
-            end
-            button.Paint = function(self,aw,ah)
-                draw.RoundedBox(12,0,0,aw,ah,self:IsHovered() and HVM.UI.Accent(side.ID) or theme.Border)
-                HVM.UI.RoundedImage(11,1,1,aw-2,ah-2,function()
-                    image(material,1,1,aw-2,ah-2,175+self.HoverAmount*65,1+self.HoverAmount*0.055)
-                    surface.SetDrawColor(13,23,33,42-self.HoverAmount*24)
-                    surface.DrawRect(1,1,aw-2,ah-2)
-                    shade_side_card(aw,ah)
-                end)
-            end
-            button.PaintOver = function(self,aw,ah)
-                draw.SimpleText(side.Name:upper(),"HVM.UI.Title",22,ah*0.64,theme.Text)
-                local text = side.Unlimited and "МЕСТА: ∞" or "МЕСТА: СВОБОДНО"
-                if side.ID == HVM.Constants.Team.MONSTERS then
-                    text = unavailable(side) and (can_queue(side) and "МЕСТ НЕТ · ОЧЕРЕДЬ  →" or "МЕСТ НЕТ  ×") or ("МЕСТА: " .. math.max(0,(picker.MonsterLimit or 0)-(picker.MonsterOccupied or 0)) .. " / " .. (picker.MonsterLimit or 0) .. "  →")
-                end
-                draw.SimpleText(text,"HVM.UI.Small",22,ah-24,unavailable(side) and theme.Muted or HVM.UI.Accent(side.ID))
-            end
-            hover_sound(button)
-            button.DoClick = function()
-                if (picker.IntroUntil or 0)>RealTime() then return end
-                if unavailable(side) then
-                    if can_queue(side) and picker.OpenFreeQueue then picker.OpenFreeQueue() end
-                    return
-                end
-                show_classes(side)
-                play_sound("TeamPickerSelect")
-            end
+    frame.HVMRefreshFreeContext=function()
+        if not free or not IsValid(frame) then return end
+        if picker.AllowedSide~=0 or (picker.Nonce or 0)~=0 then remove_frame();return end
+        if currentSide and currentSide.ID==HVM.Constants.Team.MONSTERS and unavailable(currentSide) and not picker.Submitting then
+            dismiss_confirmation();show_classes(HVM.Teams.GetConfig(HVM.Constants.Team.HUMANS))
+            picker.StatusText="Свободных мест для монстров больше нет."
         end
     end
     frame.OnKeyCodePressed = function(_,key)
+        if picker.Submitting or revealUntil then return true end
         if IsValid(picker.Confirmation) then
-            if key == KEY_ESCAPE or key == KEY_M then dismiss_confirmation() end
+            if key == KEY_ESCAPE or key == KEY_M or KEY_F2 and key==KEY_F2 then dismiss_confirmation() end
             return true
         end
         if picker.Stage=="classes" and move_class then
@@ -837,19 +871,20 @@ local function create_frame()
             if key==KEY_RIGHT then if move_class(1) then play_sound("TeamPickerSelect") end return true end
         end
         if key == KEY_ESCAPE and picker.Stage == "details" then show_classes(currentSide) return true end
-        if key == KEY_ESCAPE and picker.Stage == "classes" then picker.ShowSides() return true end
-        if key == KEY_M or key == KEY_ESCAPE then close_request() return true end
+        if key == KEY_ESCAPE and picker.Stage == "classes" then close_request() return true end
+        if key == KEY_M or key == KEY_ESCAPE or KEY_F2 and key==KEY_F2 then close_request() return true end
     end
     picker.ShowSides()
     frame:MakePopup()
     gui.EnableScreenClicker(true)
     play_sound("TeamPickerOpen")
-    attach_camera()
+    if not assigned and not picker.CanClose then attach_camera() end
     hook.Add("OnPauseMenuShow","HVM.TeamPicker.BlockPauseMenu",function() if picker.IsOpen then return false end end)
     hook.Add("OnScreenSizeChanged","HVM.TeamPicker.Resize",function()
         if not IsValid(frame) then return end
         dismiss_confirmation()
         frame:SetSize(ScrW(),ScrH())
+        if IsValid(revealPanel) then revealPanel:SetSize(ScrW(),ScrH()) end
         content:SetSize(ScrW(),ScrH())
         status:SetPos(20,ScrH()-44)
         status:SetSize(ScrW()-40,36)
@@ -863,381 +898,46 @@ local function create_frame()
     end)
     hook.Add("HUDShouldDraw","HVM.TeamPicker.HideGameplayHUD",function() if picker.IsOpen then return false end end)
 end
--- During real round results, M opens a server-authorized deferred choice.
--- It is intentionally separate from the live picker/camera and never spawns.
-local function queue_api() return HVM.Round and HVM.Round.Queue end
-local function queue_phase(free)
-    local state=HVM.Round and HVM.Round.GetState and HVM.Round.GetState()
-    if not state then return false end
-    if free then return (state.Phase=="idle" or state.Phase=="warmup"),state.Phase,state.Round end
-    return (state.Phase=="active" or state.Phase=="preparation" or state.Phase=="finished")
-        and state.EndsAt>CurTime(),state.Phase,state.Round
+-- One server-owned class picker for initial, deferred and assigned roles.
+function picker.IsAssignedOpen()
+    return picker.IsOpen==true and IsValid(picker.Frame) and picker.Frame.HVMAssignedMonster==true
 end
-local function prior_team()
-    local ply=LocalPlayer()
-    if not IsValid(ply) then return end
-    local id=ply.GetNW2Int and ply:GetNW2Int("HVM.Round.Team",0) or 0
-    if not HVM.Teams.IsPlayableTeam(id) then id=ply:Team() end
-    if HVM.Teams.IsPlayableTeam(id) then return id end
+function picker.OpenDeferred()
+    net.Start(messages.OPEN_REQUEST);net.SendToServer()
 end
-local function queue_duty()
-    local ply=LocalPlayer();local duty=HVM.AdminDuty
-    return not IsValid(ply) or duty and duty.IsNonCombatant and duty.IsNonCombatant(ply)
+-- Cancel obsolete client hooks after AutoRefresh.
+hook.Remove("HVM.Round.QueueState","HVM.TeamPicker.Deferred")
+hook.Remove("Think","HVM.TeamPicker.QueueLifetime")
+hook.Remove("OnScreenSizeChanged","HVM.TeamPicker.QueueResize")
+hook.Remove("ShutDown","HVM.TeamPicker.QueueClose")
+local function input_blocked()
+    if HVM.UI.HumanRevealVisible and HVM.UI.HumanRevealVisible() then return true end
+    if HVM.Chat and HVM.Chat.IsOpen then return true end
+    if gui.IsGameUIVisible and gui.IsGameUIVisible() then return true end
+    local panel=sam and sam.menu and sam.menu.get and sam.menu.get()
+    if IsValid(panel) and panel:IsVisible() then return true end
+    local focus=vgui.GetKeyboardFocus and vgui.GetKeyboardFocus()
+    if IsValid(focus) and (focus.IsTextEntry and focus:IsTextEntry() or focus.GetClassName and focus:GetClassName()=="DTextEntry") then return true end
+    return false
 end
-local function close_queue()
-    if IsValid(picker.QueueFrame) then picker.QueueFrame:Remove() end
-    picker.QueueFrame,picker.QueueOpen=nil,false
-end
-local function queue_blocked()
-    local menu=sam and sam.menu
-    local panel=menu and type(menu.get)=="function" and menu.get()
-    return (IsValid(panel) and panel:IsVisible()) or (HVM.Chat and HVM.Chat.IsOpen)
-        or (HVM.Scoreboard and IsValid(HVM.Scoreboard.Frame))
-        or (HVM.Onboarding and HVM.Onboarding.ManualOpen and IsValid(HVM.Onboarding.Frame))
-        or (gui.IsGameUIVisible and gui.IsGameUIVisible()) or false
-end
-
-function picker.OpenDeferred(mode)
-    if not queue_phase() or queue_duty() or not queue_api() then return end
-    picker.QueuePreferred=mode=="class" and "class" or "side"
-    picker.QueuePreferredUntil=RealTime()+3
-    RunConsoleCommand("hvm_team")
-end
-
-local function queue_status(state)
-    if not state then return "Ожидаем состояние сервера…" end
-    local actual=type(state.Status)=="string" and state.Status or ""
-    local lines={}
-    if tonumber(state.Position) and state.Position>0 then
-        local total=tonumber(state.Total)
-        lines[#lines+1]="Очередь монстров: место "..math.floor(state.Position)..
-            (total and total>0 and (" из "..math.floor(total)) or "")
-    elseif tonumber(state.Team) and state.Team>0 then
-        local side=HVM.Teams.GetConfig(state.Team)
-        local class=HVM.Classes.Get(state.ClassID)
-        lines[#lines+1]="Запланировано: "..(side and side.Name or "Сторона")..
-            (class and (" / "..class.Name) or "")
-    else lines[#lines+1]="Запрос пока не сохранён." end
-    if actual~="" then lines[#lines+1]=actual end
-    return table.concat(lines,"\n")
-end
-
--- The queue is a lightweight text UI, not the live model picker. Its
--- diagnostics are bounded per Lua session and contain no player data.
-local queueTraceCount=0
-local queueTraceLines={}
-local function queue_trace(label,started,always)
-    local elapsed=SysTime()-started
-    if not always and elapsed<.025 then return end
-    if queueTraceCount>=80 then return end
-    queueTraceCount=queueTraceCount+1
-    local line=string.format("[HVM Queue] %s: %.2f ms",label,elapsed*1000)
-    if elapsed>=.05 then print(line) end
-    if file and file.Append and timer and timer.Create then
-        queueTraceLines[#queueTraceLines+1]=line
-        -- Keep diagnostic disk writes out of the measured click/paint.
-        timer.Create("HVM.Round.QueueTraceFlush",.35,1,function()
-            local lines=table.concat(queueTraceLines,"\n").."\n"
-            queueTraceLines={}
-            pcall(file.Append,"hvm_queue_perf.txt",lines)
-        end)
-    end
-end
-local function queue_class_eligible(class)
-    -- The server validates the chosen class/provider when accepting the
-    -- request. Do not load Workshop model files merely to display the list.
-    return class and class.Enabled~=false and not class.Locked
-end
-local function queue_fit(text,font,width)
-    surface.SetFont(font)
-    if surface.GetTextSize(text)<=width then return text end
-    local low,high,best=1,(utf8.len(text) or 0)-1,"…"
-    -- Binary search instead of scanning one Unicode prefix at a time.
-    while low<=high do
-        local n=math.floor((low+high)/2)
-        local prefix=utf8.sub(text,1,n).."…"
-        if surface.GetTextSize(prefix)<=width then best=prefix;low=n+1 else high=n-1 end
-    end
-    return best
-end
-local function queue_button(parent,title,callback,highlight)
-    local button=vgui.Create("DButton",parent)
-    button:SetText("")
-    button.Paint=function(self,w,h)
-        local selected=highlight and highlight() or false
-        local accent=selected and theme.Text or theme.Muted
-        local enabled=self:IsEnabled()
-        draw.RoundedBox(5,0,0,w,h,self:IsHovered() and theme.Raised or theme.Surface)
-        draw.RoundedBox(5,1,1,w-2,h-2,selected and theme.Raised or theme.Background)
-        draw.SimpleText(type(title)=="function" and title() or title,"HVM.UI.Body",
-            w/2,h/2,enabled and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-    end
-    button.DoClick=callback
-    -- Avoid synchronous custom sound loading on this diagnostic menu.
-    return button
-end
-
-local function open_queue(initial,free)
-    local openedAt=SysTime()
-    local allowed,phase,round=queue_phase(free)
-    if not allowed or queue_duty() then return end
-    close_queue()
-    local frame=vgui.Create("DFrame")
-    picker.QueueFrame,picker.QueueOpen=frame,true
-    frame.QueueFree,frame.QueuePhase,frame.QueueRound=free==true,phase,round
-    frame:SetTitle("");frame:ShowCloseButton(false);frame:SetDraggable(false)
-    frame:SetSizable(false);frame:SetDeleteOnClose(true)
-    local mode=picker.QueuePreferredUntil and RealTime()<=picker.QueuePreferredUntil and picker.QueuePreferred or "side"
-    picker.QueuePreferred,picker.QueuePreferredUntil=nil,nil
-    local selected=free and HVM.Constants.Team.MONSTERS or mode=="class" and prior_team() or (initial and (tonumber(initial.Team) or 0)>0 and initial.Team or nil)
-    if selected and not HVM.Teams.IsPlayableTeam(selected) then selected=nil end
-    local classID
-    local ply=LocalPlayer()
-    if initial and selected==initial.Team and initial.ClassID~="" then classID=initial.ClassID
-    elseif selected and IsValid(ply) and selected==prior_team() then classID=ply:GetNW2String("HVM.Class","") end
-    frame.Paint=function(self,w,h)
-        draw.RoundedBox(8,0,0,w,h,theme.Border)
-        draw.RoundedBox(7,1,1,w-2,h-2,theme.Background)
-        draw.SimpleText("ВЫБОР НА СЛЕДУЮЩИЙ РАУНД","HVM.UI.Title",20,14,theme.Text)
-        draw.SimpleText("На этой карте. При смене карты очередь сбрасывается.",
-            "HVM.UI.Small",20,50,theme.Muted)
-    end
-    frame.OnRemove=function(self)
-        if picker.QueueFrame==self then picker.QueueFrame,picker.QueueOpen=nil,false end
-    end
-    local header=vgui.Create("DLabel",frame)
-    header:SetFont("HVM.UI.Small");header:SetTextColor(theme.Muted);header:SetWrap(false)
-    local status=vgui.Create("DLabel",frame)
-    status:SetFont("HVM.UI.Body");status:SetTextColor(theme.Text);status:SetWrap(true)
-    status:SetContentAlignment(4)
-    local buttons={}
-    local list=vgui.Create("DPanel",frame)
-    local catalogs,rows={},{}
-    local page,pageSize=1,1
-    local refresh_classes
-    local current=prior_team()
-    local choiceAvailable=false
-    local statusText
-    local function valid_choice()
-        local class=classID and HVM.Classes.Get(classID)
-        return selected and class and class.Team==selected and queue_class_eligible(class)
-    end
-    local function caption()
-        if not selected then return "Выберите сторону" end
-        if selected==HVM.Constants.Team.MONSTERS and selected~=current then return "Встать в очередь монстров" end
-        return "Сохранить на следующий раунд"
-    end
-    local submit=queue_button(frame,caption,function()
-        if not queue_phase(frame.QueueFree) or queue_duty() or not valid_choice() then return end
-        local api=queue_api();local data=api and api.GetState and api.GetState()
-        if not data or data.Enabled~=true or not api.SetIntent then return end
-        local choices={}
-        -- Existing choice survives a same-class selection; a newly selected
-        -- class receives server defaults instead of invented option IDs.
-        if data.Team==selected and data.ClassID==classID and type(data.Loadout)=="table" then
-            for i=1,3 do choices[i]=data.Loadout[i] or "" end
-        elseif IsValid(ply) and current==selected and ply:GetNW2String("HVM.Class","")==classID then
-            for i=1,3 do choices[i]=ply:GetNW2String("HVM.Ability."..i,"") end
-        end
-        api.SetIntent(selected,classID,choices)
-    end,function() return choiceAvailable end)
-    local cancel=queue_button(frame,function()
-        local st=picker.QueueState
-        return st and (tonumber(st.Position) or 0)>0 and "Выйти из очереди" or "Отменить запрос"
-    end,function()
-        local api=queue_api();local st=api and api.GetState and api.GetState()
-        if queue_phase(frame.QueueFree) and st and st.Enabled==true and (tonumber(st.Team) or 0)>0 and api.Cancel then api.Cancel() end
-    end)
-    local dismiss=queue_button(frame,"Закрыть",close_queue)
-
-    local function refresh_status()
-        local state=picker.QueueState
-        local nextText=queue_status(state)
-        if statusText~=nextText then statusText=nextText;status:SetText(nextText) end
-        -- Provider/model availability can touch scripted entity registries
-        -- and model files. Never perform it from a per-frame Paint callback.
-        choiceAvailable=valid_choice() and true or false
-        local canSubmit=state and state.Enabled==true and choiceAvailable or false
-        local canCancel=state and state.Enabled==true and (tonumber(state.Team) or 0)>0 or false
-        if submit.HVMEnabled~=canSubmit then submit.HVMEnabled=canSubmit;submit:SetEnabled(canSubmit) end
-        if cancel.HVMEnabled~=canCancel then cancel.HVMEnabled=canCancel;cancel:SetEnabled(canCancel) end
-    end
-    -- Build a small, fixed panel hierarchy once. Switching between sides
-    -- only rebinds visible rows; no DScrollPanel/dock-layout churn and no
-    -- model lookups, materials, model panels or per-row sound effects.
-    local previous=queue_button(list,"‹",function()
-        if page>1 then page=page-1;refresh_classes() end
-    end)
-    local following=queue_button(list,"›",function()
-        page=page+1;refresh_classes()
-    end)
-    list.Paint=function(self,w,h)
-        local data=selected and catalogs[selected] or nil
-        local count=data and #data or 0
-        if not selected then
-            draw.SimpleText("Выбери Людей или Монстров, затем класс.","HVM.UI.Body",4,10,theme.Muted)
-        elseif count==0 then
-            draw.SimpleText("Нет классов этой стороны.","HVM.UI.Body",4,10,theme.Muted)
-        end
-        local pages=math.max(1,math.ceil(count/pageSize))
-        if pages>1 then
-            draw.SimpleText(page.." / "..pages,"HVM.UI.Small",w/2,h-15,theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-        end
-    end
-    local function create_row(i)
-        local option=vgui.Create("DButton",list)
-        option.HVMQueueRow=true
-        option:SetText("")
-        option.Paint=function(self,ow,oh)
-            local data=self.HVMQueueClass
-            if not data then return end
-            local width=math.max(1,math.floor(ow-24))
-            local revision=HVM.UI.TextLayoutRevision
-            if self.HVMFitData~=data or self.HVMFitWidth~=width or self.HVMFitRevision~=revision then
-                local started=SysTime()
-                self.HVMFitData,self.HVMFitWidth,self.HVMFitRevision=data,width,revision
-                self.HVMFitName=queue_fit(data.Name,"HVM.UI.ClassHeading",width)
-                self.HVMFitNote=queue_fit(data.Note,"HVM.UI.Small",width)
-                queue_trace("fit row",started,false)
-            end
-            local tint=classID==data.ID and data.Accent or theme.Border
-            draw.RoundedBox(5,0,0,ow,oh,tint)
-            draw.RoundedBox(4,1,1,ow-2,oh-2,self:IsHovered() and theme.Raised or theme.Background)
-            draw.SimpleText(self.HVMFitName,"HVM.UI.ClassHeading",12,5,theme.Text)
-            draw.SimpleText(self.HVMFitNote,"HVM.UI.Small",12,35,theme.Muted)
-        end
-        option.DoClick=function(self)
-            self=self or option
-            local data=self.HVMQueueClass
-            if data and data.Enabled then
-                classID=data.ID;refresh_status()
-            end
-        end
-        rows[i]=option
-        return option
-    end
-    refresh_classes=function()
-        local started=SysTime()
-        local data=selected and catalogs[selected] or {}
-        local pages=math.max(1,math.ceil(#data/pageSize))
-        page=math.Clamp(page,1,pages)
-        for i,option in ipairs(rows) do
-            local entry=data[(page-1)*pageSize+i]
-            option.HVMQueueClass=entry
-            option:SetVisible(entry~=nil)
-            option:SetEnabled(entry and entry.Enabled or false)
-        end
-        previous:SetVisible(pages>1);following:SetVisible(pages>1)
-        previous:SetEnabled(page>1);following:SetEnabled(page<pages)
-        refresh_status()
-        queue_trace("bind rows",started,true)
-    end
-    for _,id in ipairs({HVM.Constants.Team.HUMANS,HVM.Constants.Team.MONSTERS}) do
-        local side=HVM.Teams.GetConfig(id)
-        if side and side.Joinable~=false then
-            local started=SysTime()
-            local classes={}
-            local accent=HVM.UI.Accent(id)
-            for _,class in ipairs(HVM.Classes.List(id)) do
-                local available=queue_class_eligible(class) and true or false
-                classes[#classes+1]={ID=class.ID,Name=class.Name or "",Enabled=available,Accent=accent,
-                    Note=available and (class.Description or "") or "Класс недоступен"}
-            end
-            catalogs[id]=classes
-            queue_trace("catalog",started,true)
-            local button=queue_button(frame,side.Name,function()
-                if selected~=id then
-                    local clickedAt=SysTime()
-                    selected=id;classID=nil;page=1;refresh_classes()
-                    queue_trace("side click",clickedAt,true)
-                end
-            end,function() return selected==id end)
-            button.HVMQueueTeam=id
-            buttons[#buttons+1]=button
-        end
-    end
-    local function layout()
-        local w,h=math.min(850,ScrW()-32),math.min(560,ScrH()-32)
-        frame:SetSize(w,h);frame:Center()
-        local bw=(w-50)/math.max(1,#buttons)
-        for i,button in ipairs(buttons) do button:SetPos(20+(i-1)*(bw+10),81);button:SetSize(bw,42) end
-        header:SetPos(20,125);header:SetSize(w-40,16)
-        header:SetText("Способности сохраняются для текущего класса; для нового — по умолчанию.")
-        local listHeight=math.max(76,h-263)
-        list:SetPos(20,141);list:SetSize(w-40,listHeight)
-        pageSize=math.max(1,math.floor((listHeight-26)/62))
-        for i=1,pageSize do
-            local option=rows[i] or create_row(i)
-            option:SetPos(0,(i-1)*62);option:SetSize(w-40,56)
-        end
-        previous:SetPos((w-40)/2-88,listHeight-24);previous:SetSize(46,24)
-        following:SetPos((w-40)/2+42,listHeight-24);following:SetSize(46,24)
-        status:SetPos(20,h-116);status:SetSize(w-40,65)
-        submit:SetPos(20,h-43);submit:SetSize(w*.50-20,34)
-        cancel:SetPos(w*.50+8,h-43);cancel:SetSize(w*.31-12,34)
-        dismiss:SetPos(w*.81+4,h-43);dismiss:SetSize(w*.19-24,34)
-        refresh_classes()
-    end
-    frame.HVMRefreshStatus=refresh_status
-    frame.OnKeyCodePressed=function(_,key)
-        if key==KEY_ESCAPE or key==KEY_M then close_queue() end
-    end
-    layout();frame:MakePopup();frame:SetKeyboardInputEnabled(false)
-    frame.HVMQueueOpenedAt=openedAt
-    queue_trace("open",openedAt,true)
-end
-
-function picker.OpenFreeQueue()
-    if not picker.IsOpen or not picker.CanClose or not queue_phase(true) or queue_duty() then return end
-    local api=queue_api();if not api or not api.Open then return end
-    picker.QueueFreeUntil=RealTime()+3
-    api.Open() -- the server supplies a fresh manifest and explicit Open state
-end
-hook.Add("HVM.Round.QueueState","HVM.TeamPicker.Deferred",function(state,open)
-    picker.QueueState=state
-    if open==true and picker.QueueFreeUntil and RealTime()<=picker.QueueFreeUntil and queue_phase(true) then
-        picker.QueueFreeUntil=nil
-        if picker.IsOpen then close_request() end
-        open_queue(state,true)
-    elseif open==true and queue_phase() and not queue_duty() then open_queue(state,false)
-    elseif IsValid(picker.QueueFrame) and picker.QueueFrame.HVMRefreshStatus then picker.QueueFrame.HVMRefreshStatus() end
-end)
-hook.Add("OnScreenSizeChanged","HVM.TeamPicker.QueueResize",function()
-    if IsValid(picker.QueueFrame) then close_queue() end
-end)
--- A non-visible DFrame's Think is not reliable. Restore/close from global Think.
-local nextQueueCheck=0
-hook.Add("Think","HVM.TeamPicker.QueueLifetime",function()
-    if not IsValid(picker.QueueFrame) or RealTime()<nextQueueCheck then return end
-    nextQueueCheck=RealTime()+.10
-    local f=picker.QueueFrame
-    if f.HVMQueueOpenedAt then
-        queue_trace("first think",f.HVMQueueOpenedAt,true);f.HVMQueueOpenedAt=nil
-    end
-    local allowed,phase,round=queue_phase(f.QueueFree)
-    if not allowed or queue_duty() or round~=f.QueueRound then close_queue();return end
-    -- Preparation -> hunt -> results of the same round remains editable.
-    -- Do not destroy an in-progress selection just because the phase changed.
-    f.QueuePhase=phase
-    local show=not queue_blocked()
-    if f:IsVisible()~=show then
-        f:SetVisible(show);f:SetMouseInputEnabled(show)
-        if show then f:MakePopup() end
-        f:SetKeyboardInputEnabled(false)
-    end
-end)
-hook.Add("ShutDown","HVM.TeamPicker.QueueClose",close_queue)
 concommand.Add("hvm_team", function()
-    if IsValid(picker.QueueFrame) then close_queue() return end
+    if input_blocked() then return end
     if picker.IsOpen then close_request() return end
     net.Start(messages.OPEN_REQUEST)
     net.SendToServer()
 end)
 hook.Add("PlayerButtonDown", "HVM.TeamPicker.OpenWithM", function(ply, button)
-    if ply == LocalPlayer() and button == KEY_M then
+    if ply == LocalPlayer() and button == KEY_M and not input_blocked() then
         RunConsoleCommand("hvm_team")
         return true
     end
+end)
+-- Default native F2 bind. Suppress gm_showteam in text/modal contexts so
+-- the chat's own F2 settings shortcut is not doubled by a gameplay request.
+hook.Add("PlayerBindPress","HVM.TeamPicker.F2",function(ply,bind,pressed)
+    if bind~="gm_showteam" then return end
+    if pressed and not input_blocked() then RunConsoleCommand("hvm_team") end
+    return true
 end)
 
 net.Receive(messages.OPEN, function()
@@ -1258,14 +958,49 @@ net.Receive(messages.OPEN, function()
     picker.StatusText = ""
     create_frame()
 end)
-net.Receive(messages.UPDATE, function() HVM.Teams.ReadPickerState(picker) end)
+local function refresh_picker_context()
+    local frame=picker.Frame
+    if picker.IsOpen and IsValid(frame) and frame.HVMRefreshFreeContext then frame.HVMRefreshFreeContext() end
+end
+net.Receive(messages.UPDATE, function() HVM.Teams.ReadPickerState(picker);refresh_picker_context() end)
 net.Receive(messages.REJECTED, function()
+    picker.Submitting=false;picker.SubmitAt=nil;picker.SubmittedClass=nil;picker.SubmittedNonce=nil
     picker.StatusText = net.ReadString()
-    HVM.Teams.ReadPickerState(picker)
+    HVM.Teams.ReadPickerState(picker);refresh_picker_context()
 end)
 net.Receive(messages.CHOSEN, function()
-    local first,classID = not picker.CanClose,picker.SelectedClass
+    local first,classID = not picker.CanClose and (picker.AllowedSide==HVM.Constants.Team.HUMANS or picker.IsOpen and IsValid(picker.Frame) and picker.Frame.HVMFreeMode),picker.SubmittedClass or picker.SelectedClass
     remove_frame()
     if first and HVM.Onboarding then HVM.Onboarding.Show(classID) end
 end)
+if messages.ASSIGN_ACCEPTED then net.Receive(messages.ASSIGN_ACCEPTED,function()
+    local nonce,classID=net.ReadUInt(32),net.ReadString()
+    if not picker.IsAssignedOpen() or nonce~=picker.Nonce then return end
+    picker.AcceptedClass=classID;picker.AcceptedAt=RealTime();remove_frame()
+end) end
 net.Receive(messages.CLOSED, remove_frame)
+
+-- A stale open packet or missed close acknowledgement cannot hide the hunt
+-- or map vote. Allow the initial OPEN to arrive before preparation replicates.
+hook.Add("Think","HVM.TeamPicker.PhaseClose",function()
+    if not picker.IsOpen or not HVM.Round then return end
+    local phase=HVM.Round.GetState().Phase
+    if IsValid(picker.Frame) and picker.Frame.HVMFreeMode then
+        -- A disabled round driver may retain an old phase snapshot. The free
+        -- wire context remains authoritative until a new picker-state update.
+        local cfg=HVM.Config.Rounds or {}
+        if cfg.Enabled==true and (phase=="active" or phase=="preparation" or phase=="finished" or phase=="mapvote") then remove_frame() end
+        return
+    end
+    if phase=="mapvote" or not picker.IsAssignedOpen() and HVM.UI.HumanRevealVisible and HVM.UI.HumanRevealVisible() then remove_frame();return end
+    if not picker.IsAssignedOpen() then return end
+    local frame=picker.Frame
+    local deadline=tonumber(picker.SelectionEnds) or 0
+    if deadline>0 then frame.HVMLastSelectionEnds=deadline end
+    if frame.HVMLastSelectionEnds>0 and CurTime()>frame.HVMLastSelectionEnds+3 then remove_frame();return end
+    local ply=LocalPlayer()
+    local status=IsValid(ply) and ply:GetNW2String("HVM.Round.Status","") or ""
+    local selecting=status=="selecting_monster" or status=="waiting_monster"
+    if phase=="preparation" then frame.HVMPreparationSeen=true
+    elseif frame.HVMPreparationSeen or not selecting and (phase=="active" or phase=="finished" or RealTime()>=frame.HVMPhaseGraceUntil) then remove_frame() end
+end)

@@ -39,21 +39,29 @@ local function admin_test_source(ent)
     end
     return false
 end
+-- A denied hit must never apply knockback, even if another hook observes
+-- the damage object after the gamemode's veto.
+local function deny_hit(damage)
+    damage:SetDamage(0)
+    damage:SetDamageForce(Vector(0,0,0))
+    return true
+end
 hook.Add("EntityTakeDamage", "HVM.Combat.MonsterFriendlyFire", function(victim, damage)
     local target = combatant(victim)
-    local attacker = monsters.ResolveDamageOwner(damage:GetAttacker()) or monsters.ResolveDamageOwner(damage:GetInflictor())
+    local source,inflictor=damage:GetAttacker(),damage:GetInflictor()
+    local attacker=monsters.ResolveDamageOwner(source)
+    if not attacker and inflictor~=source then attacker=monsters.ResolveDamageOwner(inflictor) end
     local duty=HVM.AdminDuty
     -- Duty cannot damage gameplay players, NPCs or props; protect staff
     -- even if another addon removes godmode, including projectile owners.
-    if admin_test_source(damage:GetAttacker()) or admin_test_source(damage:GetInflictor())
-        or duty and (duty.IsNonCombatant(attacker) or duty.IsNonCombatant(target)) then
-        damage:SetDamage(0);damage:SetDamageForce(Vector(0,0,0))
-        return true
+    if admin_test_source(source) or (source~=inflictor and admin_test_source(inflictor))
+        or duty and (duty.IsNonCombatant(attacker) or duty.IsNonCombatant(target))
+        or monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(attacker) then
+        return deny_hit(damage)
     end
     local round=HVM.Round
     if round and round.BlockDamage and round.BlockDamage(target,attacker) then
-        damage:SetDamage(0);damage:SetDamageForce(Vector(0,0,0))
-        return true
+        return deny_hit(damage)
     end
     if not target then return end
     -- A selected NPC proxy is not a playable combatant before possession.
@@ -62,7 +70,11 @@ hook.Add("EntityTakeDamage", "HVM.Combat.MonsterFriendlyFire", function(victim, 
     if (victim==target and target.HVM_PendingSelection)
         or (attacker and attacker.HVM_PendingSelection)
         or monsters.IsFriendlyFire(attacker, target) then
-        damage:SetDamage(0)
+        return deny_hit(damage)
+    end
+    -- Only admitted damage to the real, linked managed body may spend its armor.
+    -- No armor is added to ordinary players or during the hidden proxy lifecycle.
+    if victim~=target and monsters.AbsorbManagedArmor and monsters.AbsorbManagedArmor(target,victim,damage) then
         damage:SetDamageForce(Vector(0,0,0))
         return true
     end
@@ -87,14 +99,16 @@ function monsters.ProtectTargetActions(body)
         if isfunction(original) then
             body[name] = function(self, target, ...)
                 if self.HVM_AdminTestBody or target and target.HVM_PendingSelection then return end
+                local owner,victim=combatant(self),combatant(target)
                 local duty=HVM.AdminDuty
-                if duty and (duty.IsNonCombatant(combatant(self)) or duty.IsNonCombatant(combatant(target))) then return end
+                if duty and (duty.IsNonCombatant(owner) or duty.IsNonCombatant(victim)) then return end
+                if monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(owner) then return end
                 if monsters.IsFriendlyFire(self, target) then return end
                 -- Grab/Jumpscare may remove props directly without DamageInfo.
                 -- Frozen constructions must instead be damaged by real hits.
                 if HVM.Building and HVM.Building.IsProtectedProp(target) then return end
                 local round=HVM.Round
-                if round and round.DirectAction and round.DirectAction(combatant(self),combatant(target)) then return end
+                if round and round.DirectAction and round.DirectAction(owner,victim) then return end
                 return original(self, target, ...)
             end
         end

@@ -82,25 +82,30 @@ body=entity('real body',2,100,'drgbase')
 monster.HVM_BodySession={linked=true,body=body}
 other=entity('player-backed monster',2,500,'player',true);other.dead=true
 players={human,far,bot,dead,monster,other}
-player={GetAll=function() return players end}
+rosterScans=0
+player={GetAll=function() return players end,Iterator=function()rosterScans=rosterScans+1;return ipairs(players) end}
 HVM={Config={},Constants={Team={HUMANS=1,MONSTERS=2}},Classes={ForPlayer=function(p) return p.class end}}
 blocked={};traceCount=0
 util={AddNetworkString=function(name) assert(name=='HVM.Fear.Intensity') end,
  TraceLine=function(data)
-  assert(data.mask==MASK_SOLID and data.start.owner==human)
+  assert(data.mask==MASK_SOLID and (data.start.owner==human or data.start.owner.perfHuman))
   local seen={};for _,e in ipairs(data.filter) do seen[e]=true end
   assert(seen[human] and seen[monster])
   if data.endpos.owner==body then assert(seen[body]) end
   traceCount=traceCount+1
   return {Hit=blocked[data.endpos.owner]==true,StartSolid=false}
  end}
-timer={Create=function(name,interval,_,f) assert(name=='HVM.Fear.Update' and interval==0.2);update=f end}
+timer={Create=function(name,interval,_,f) assert(name=='HVM.Fear.Update' and math.abs(interval-0.05)<0.001);update=f end}
 hook={Add=function() end}
 packets={}
 net={Start=function(name) assert(name=='HVM.Fear.Intensity') end,
  WriteUInt=function(value,bits) assert(bits==8 and value>=0 and value<=255);amount=value end,
  Send=function(p) packets[#packets+1]={ply=p,amount=amount} end}
-function tick(delta) now=now+(delta or 0.2);update() end
+function tick(delta)
+ delta=delta or 0.2
+ local n=math.floor(delta/0.05+0.5)
+ for i=1,n do now=now+delta/n;update() end
+end
 ''')
 server.globals().HVM.Config.Fear=server.execute((GM/"config/gameplay/fear.lua").read_text("utf-8-sig"))
 # Exercise representative tuning independent of the user's live settings.
@@ -129,6 +134,46 @@ blocked[other]=true;traces=traceCount;tick();assert(traceCount==traces+2 and pac
 other.dead=true;body.position=pos(100);tick()
 human.side=2;human.class.Backend='drgbase';tick();assert(packets[#packets].amount==0)
 for _,p in ipairs(packets) do assert(p.ply==human) end
+-- The complete 0.2s cycle still samples all 32 humans, but no subcycle
+-- may trace them all together. Fresh phase-off state clears in 0.05s.
+human.side=1;human.class.Backend='player'
+local basePlayers=players
+players={human,monster}
+for i=1,31 do
+ local p=entity('perf'..i,1,0,'player')
+ p.perfHuman=true;players[#players+1]=p
+end
+body.position=pos(100);monster.HVM_BodySession.linked=true;blocked[body]=false
+local total,peak=0,0
+-- One warm cycle distributes newly joined players.
+tick()
+for i=1,4 do
+ local before=traceCount
+ now=now+0.05;update()
+ local work=traceCount-before
+ total=total+work;peak=math.max(peak,work)
+end
+assert(total==32 and peak<=9, "Fear must stagger the real LOS work without reducing sample frequency")
+local phase=true
+HVM.Round={IsDriving=function() return true end,IsHuntOpen=function()return phase end}
+phase=false
+local before=#packets;now=now+0.05;update()
+assert(#packets-before==32)
+for i=before+1,#packets do assert(packets[i].amount==0) end
+local scans=rosterScans
+tick()
+assert(rosterScans==scans and #packets==before+32,"inactive phase must not scan or resend clears")
+-- A second viewer in the same subcycle must not inherit the first
+-- viewer’s in-range candidates, even when every earlier trace succeeded.
+phase=true
+local distant=players[8]
+distant.position=pos(10000)
+local oldPackets=#packets
+local oldTraces=traceCount
+tick()
+assert(traceCount-oldTraces==31)
+for i=oldPackets+1,#packets do assert(packets[i].ply~=distant) end
+players=basePlayers; HVM.Round=nil
 ''')
 print("PASS: near live real body, exact distance, walls, player-backed monsters, no proxy, targeted humans only")
 

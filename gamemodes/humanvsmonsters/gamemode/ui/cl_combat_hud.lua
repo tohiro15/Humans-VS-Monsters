@@ -67,32 +67,66 @@ GM.PickupHistory = {}
 
 local ammo = {}
 local lastPaintFrame
+local actionCache={}
+local function action_layout(class)
+    local hints=HVM.Classes.ActionHints(class)
+    local sw,sh=ScrW(),ScrH()
+    local revision=ui.TextLayoutRevision or 0
+    local status=HVM.Config.UI.StatusHUD
+    local bottom,height=status.BottomOffset or 34,status.Height or 42
+    if actionCache.hints==hints and actionCache.sw==sw and actionCache.sh==sh
+        and actionCache.revision==revision and actionCache.bottom==bottom and actionCache.height==height then
+        return actionCache
+    end
+    local scale=math.Clamp(sh/1080,0.78,1.25)
+    local actions={}
+    for _,hint in ipairs(hints) do
+        if hint.Ability and not hint.Ability.Locked then actions[#actions+1]={hint=hint} end
+    end
+    local gap,tile=14*scale,math.max(30,math.min(144*scale,(sw-48)/math.max(1,#actions)-14*scale))
+    local width=#actions*tile+math.max(0,#actions-1)*gap
+    local titleWidth=tile+math.max(0,gap-4)
+    for i,entry in ipairs(actions) do
+        local ability=entry.hint.Ability
+        entry.cx=(sw-width)/2+(i-1)*(tile+gap)+tile/2
+        entry.key=ui.FitText(tostring(ability.Key or ""),"HVM.UI.AbilityKey",math.max(10,tile-16*scale))
+        surface.SetFont("HVM.UI.AbilityKey")
+        entry.keyW=math.min(tile,math.max(30*scale,surface.GetTextSize(entry.key)+16*scale))
+    end
+    actionCache={hints=hints,sw=sw,sh=sh,revision=revision,bottom=bottom,height=height,
+        scale=scale,actions=actions,titleWidth=titleWidth,y=sh-(bottom+height+94)*scale}
+    return actionCache
+end
+local function action_title(entry,id,width)
+    if entry.titleText==nil or entry.titleID~=id then
+        local ability=entry.hint.Ability
+        local title=ability.Name
+        for _,option in ipairs(ability.Options or {}) do if option.ID==id then title=option.Name break end end
+        local font="HVM.UI.AbilityTitle"
+        local label=tostring(title or "")
+        surface.SetFont(font)
+        if surface.GetTextSize(label)>width then font="HVM.UI.AbilityTitleCompact" end
+        entry.titleID,entry.titleFont,entry.titleText=id,font,ui.FitText(label,font,width)
+    end
+    return entry.titleText,entry.titleFont
+end
 local function draw_combat()
     if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
     local ply = LocalPlayer()
     if not ready(ply) then return end
     local class, body = active_class(ply), HVM.Monsters.GetBody(ply)
     local accent = ui.Accent(ply:Team())
-    local scale = math.Clamp(ScrH()/1080,0.78,1.25)
-    local actions = {}
-    for _, hint in ipairs(HVM.Classes.ActionHints(class)) do
-        -- Future placeholders belong in the class screen, not the live HUD.
-        if hint.Ability and not hint.Ability.Locked then actions[#actions+1]=hint end
-    end
-    local gap, tile = 14*scale, math.max(30,math.min(144*scale,(ScrW()-48)/math.max(1,#actions)-14*scale))
-    local width = #actions*tile+math.max(0,#actions-1)*gap
-    local status = HVM.Config.UI.StatusHUD
-    local y = ScrH()-((status.BottomOffset or 34)+(status.Height or 42)+94)*scale
-    for index, action in ipairs(actions) do
-        local ability = action.Ability
-        local id = action.Slot and ply:GetNW2String("HVM.Ability."..action.Slot,ability.ID) or ability.ID
-        local title = ability.Name
-        for _, option in ipairs(ability.Options or {}) do if option.ID == id then title=option.Name break end end
+    local layout=action_layout(class)
+    local scale,y=layout.scale,layout.y
+    for _,entry in ipairs(layout.actions) do
+        local action=entry.hint
+        local ability=action.Ability
+        local id=action.Slot and ply:GetNW2String("HVM.Ability."..action.Slot,ability.ID) or ability.ID
         local remaining = IsValid(body) and ability.Cooldown and isfunction(body.GetCooldown)
             and tonumber(body:GetCooldown(ability.Cooldown)) or 0
         if remaining~=remaining or remaining==math.huge or remaining<0 then remaining=0 end
         local tint = remaining>0 and theme.Muted or accent
-        local cx = (ScrW()-width)/2+(index-1)*(tile+gap)+tile/2
+        local cx=entry.cx
         local size=54*scale
         ui.AngularPanel(cx-size/2,y,size,size,Color(12,20,29,145))
         ui.AngularPanel(cx-size/2+1,y+1,size-2,size-2,Color(tint.r,tint.g,tint.b,35))
@@ -100,19 +134,13 @@ local function draw_combat()
         if drawAbility then
             drawAbility(id,cx-size*.38,y+size*.12,size*.76,Color(tint.r,tint.g,tint.b,remaining>0 and 72 or 245))
         end
-        local titleFont="HVM.UI.AbilityTitle"
-        local titleText=tostring(title or "")
-        local titleWidth=tile+math.max(0,gap-4)
-        surface.SetFont(titleFont)
-        if surface.GetTextSize(titleText)>titleWidth then titleFont="HVM.UI.AbilityTitleCompact" end
-        text(ui.FitText(titleText,titleFont,titleWidth),titleFont,cx,y-15*scale,theme.Text,TEXT_ALIGN_CENTER)
+        local titleText,titleFont=action_title(entry,id,layout.titleWidth)
+        text(titleText,titleFont,cx,y-15*scale,theme.Text,TEXT_ALIGN_CENTER)
         if remaining>0 then text(string.format("%.1f",remaining),"HVM.UI.AbilityCooldown",cx,y+size/2,theme.Text,TEXT_ALIGN_CENTER) end
         surface.SetDrawColor(tint)
         surface.DrawRect(cx-size/2,y+size+3,size,2)
         local keyFont="HVM.UI.AbilityKey"
-        local key=ui.FitText(tostring(ability.Key or ""),keyFont,math.max(10,tile-16*scale))
-        surface.SetFont(keyFont)
-        local keyW=math.min(tile,math.max(30*scale,surface.GetTextSize(key)+16*scale))
+        local key,keyW=entry.key,entry.keyW
         ui.AngularPanel(cx-keyW/2,y+size+7*scale,keyW,22*scale,Color(12,20,29,170))
         text(key,keyFont,cx,y+size+18*scale,tint,TEXT_ALIGN_CENTER)
     end
@@ -165,19 +193,66 @@ hook.Add("PostDrawHUD","HVM.CombatHUD.Fallback",function()
 end)
 
 local switch = {Until=0,Started=0}
+local weaponCache={}
 local function weapon_list(ply)
-    local list = {}
-    for _, weapon in ipairs(ply:GetWeapons()) do
-        if IsValid(weapon) and weapon:GetClass()~="drgbase_possession"
-            and (not (HVM.AdminDuty and HVM.AdminDuty.IsAdministrative(ply))
-                or HVM.AdminDuty.CanSelectWeapon(ply,weapon)) then list[#list+1]=weapon end
+    -- Revalidate live inventory and admin permission; sort/group only
+    -- when the inventory/order/eligibility changes.
+    local raw=ply:GetWeapons()
+    local duty=HVM.AdminDuty and HVM.AdminDuty.IsAdministrative(ply)
+    local unchanged=weaponCache.ply==ply and weaponCache.count==#raw and weaponCache.duty==duty
+    if unchanged then
+        for i,weapon in ipairs(raw) do
+            local prior=weaponCache.raw[i]
+            local valid=IsValid(weapon)
+            local class=valid and weapon:GetClass() or nil
+            local allowed=valid and class~="drgbase_possession" and (not duty or HVM.AdminDuty.CanSelectWeapon(ply,weapon))
+            if prior.weapon~=weapon or prior.allowed~=allowed or prior.class~=class
+                or (allowed and (prior.slot~=weapon:GetSlot() or prior.pos~=weapon:GetSlotPos())) then
+                unchanged=false break
+            end
+        end
     end
-    table.sort(list,function(a,b)
-        if a:GetSlot()~=b:GetSlot() then return a:GetSlot()<b:GetSlot() end
-        if a:GetSlotPos()~=b:GetSlotPos() then return a:GetSlotPos()<b:GetSlotPos() end
-        return a:GetClass()<b:GetClass()
+    if unchanged then return weaponCache.list,weaponCache.groups end
+    local list,items,rawState={},{},{}
+    for i,weapon in ipairs(raw) do
+        local valid=IsValid(weapon)
+        local class=valid and weapon:GetClass() or nil
+        local allowed=valid and class~="drgbase_possession" and (not duty or HVM.AdminDuty.CanSelectWeapon(ply,weapon))
+        local item={weapon=weapon,class=class,allowed=allowed}
+        rawState[i]=item
+        if allowed then
+            item.slot,item.pos=weapon:GetSlot(),weapon:GetSlotPos()
+            items[#items+1]=item
+        end
+    end
+    table.sort(items,function(a,b)
+        if a.slot~=b.slot then return a.slot<b.slot end
+        if a.pos~=b.pos then return a.pos<b.pos end
+        return a.class<b.class
     end)
-    return list
+    local groups,bySlot={},{}
+    for _,item in ipairs(items) do
+        list[#list+1]=item.weapon
+        if not bySlot[item.slot] then
+            bySlot[item.slot]={Slot=item.slot,Weapons={}}
+            groups[#groups+1]=bySlot[item.slot]
+        end
+        local weapons=bySlot[item.slot].Weapons
+        weapons[#weapons+1]=item.weapon
+    end
+    weaponCache={ply=ply,count=#raw,duty=duty,raw=rawState,list=list,groups=groups}
+    return list,groups
+end
+local weaponTitles=setmetatable({},{__mode="k"})
+local function weapon_title(weapon,width)
+    local title=language.GetPhrase(weapon:GetPrintName() or weapon:GetClass())
+    local revision=ui.TextLayoutRevision or 0
+    local cached=weaponTitles[weapon]
+    if not cached or cached.width~=width or cached.title~=title or cached.revision~=revision then
+        cached={width=width,title=title,revision=revision,fitted=ui.FitText(title,"HVM.UI.Body",width)}
+        weaponTitles[weapon]=cached
+    end
+    return cached.fitted
 end
 local function reset() switch.Until,switch.Selected=0,nil end
 local function manipulating_physgun(ply)
@@ -199,6 +274,8 @@ hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,presse
         reset()
         return -- do not swallow the native physgun distance controls
     end
+    local slot=bind:match("^slot(%d+)$")
+    if not slot and bind~="invnext" and bind~="invprev" and bind~="+attack" and bind~="+attack2" then return end
     local list=weapon_list(ply)
     local exists=false
     for _, weapon in ipairs(list) do if weapon==switch.Selected then exists=true break end end
@@ -216,7 +293,6 @@ hook.Add("PlayerBindPress","HVM.CombatHUD.WeaponSwitch",function(ply,bind,presse
             return
         end
     end
-    local slot=bind:match("^slot(%d+)$")
     if not slot and bind~="invnext" and bind~="invprev" then return end
     if #list==0 then weapon_sound("Deny") return true end
     local current=RealTime()<switch.Until and switch.Selected or ply:GetActiveWeapon()
@@ -247,15 +323,13 @@ hook.Add("HUDPaint","HVM.CombatHUD.WeaponList",function()
     local ply=LocalPlayer()
     if not selector_ready(ply) or RealTime()>=switch.Until or IsValid(HVM.Monsters.GetBody(ply)) then return end
     if manipulating_physgun(ply) then reset() return end
-    local list=weapon_list(ply)
-    local groups,bySlot={},{}
+    local _,groups=weapon_list(ply)
     local selectedGroup
-    for _,weapon in ipairs(list) do
-        local slot=weapon:GetSlot()
-        if not bySlot[slot] then bySlot[slot]={Slot=slot,Weapons={}}; groups[#groups+1]=bySlot[slot] end
-        local group=bySlot[slot]
-        group.Weapons[#group.Weapons+1]=weapon
-        if weapon==switch.Selected then selectedGroup=#groups end
+    for index,group in ipairs(groups) do
+        for _,weapon in ipairs(group.Weapons) do
+            if weapon==switch.Selected then selectedGroup=index break end
+        end
+        if selectedGroup then break end
     end
     if not selectedGroup then reset() return end
     local scale=math.Clamp(ScrH()/1080,0.78,1.25)
@@ -289,8 +363,7 @@ hook.Add("HUDPaint","HVM.CombatHUD.WeaponList",function()
             local ry=y+20*scale+(index-start)*rowHeight
             ui.AngularPanel(x,ry,w,94*scale,Color(15,24,34,alpha*(selected and 175 or 90)))
             ui.DrawWeaponIcon(weapon,x+14*scale,ry+7*scale,w-28*scale,58*scale,alpha*255)
-            local title=language.GetPhrase(weapon:GetPrintName() or weapon:GetClass())
-            text(ui.FitText(title,"HVM.UI.Body",w-14),"HVM.UI.Body",x+w/2,ry+78*scale,
+            text(weapon_title(weapon,w-14),"HVM.UI.Body",x+w/2,ry+78*scale,
                 Color(235,241,245,alpha*(selected and 255 or 165)),TEXT_ALIGN_CENTER)
             if selected then ui.AngularPanel(x,ry+92*scale,w,2*scale,Color(accent.r,accent.g,accent.b,alpha*255)) end
         end

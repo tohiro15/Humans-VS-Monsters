@@ -107,7 +107,7 @@ end
 function HVM.Teams.AssignBot(ply)
     if not IsValid(ply) or not ply:IsBot() or ply.HVM_HasChosenTeam
         or (HVM.Round and HVM.Round.QueueJoin and HVM.Round.QueueJoin(ply)) then return false end
-    local botTeam=HVM.Teams.ChooseBotTeam()
+    local botTeam=HVM.Round and HVM.Round.UsesRoleLottery and HVM.Round.UsesRoleLottery() and HVM.Constants.Team.HUMANS or HVM.Teams.ChooseBotTeam()
     local class=choose_bot_class(botTeam,ply)
     if not class then botTeam=HVM.Constants.Team.HUMANS;class=choose_bot_class(botTeam,ply) end
     if not class then HVM.Log.Warn("No available class for bot "..ply:Nick());return false end
@@ -115,6 +115,7 @@ function HVM.Teams.AssignBot(ply)
     ply.HVM_ChoosingTeam=false
     ply.HVM_BotTriedClasses=nil
     ply.HVM_ClassID=class.ID
+    if botTeam==HVM.Constants.Team.HUMANS then ply.HVM_HumanPreference={Team=botTeam,ClassID=class.ID,Loadout=HVM.Classes.ValidateLoadout(class,{})} end
     HVM.Classes.PublishSelection(ply,class)
     ply:SetTeam(botTeam)
     ply:Spawn()
@@ -149,19 +150,13 @@ function GM:PlayerInitialSpawn(ply, transition)
     end)
 end
 
-local function failed_spawn(ply, pending, err)
+local function failed_spawn(ply, pending, err, spawnSerial, teamID)
     local reason="Не удалось создать монстра: "..tostring(err)
     ply:ChatPrint(reason)
     if pending and HVM.Teams.FailPendingSelection(ply,pending,reason) then return end
-    ply.HVM_DutyReturnSnapshot=nil
-    ply.HVM_HasChosenTeam=false
-    ply.HVM_ChoosingTeam=true
-    ply.HVM_ClassID=nil
-    ply.HVM_AbilityLoadout=nil
-    ply:SetTeam(TEAM_UNASSIGNED)
-    ply:Spawn()
-    HVM.Teams.OpenPicker(ply)
-    HVM.Teams.BroadcastPickerState()
+    if not pending and HVM.Round and HVM.Round.FailCommittedSpawn
+        and HVM.Round.FailCommittedSpawn(ply,spawnSerial,teamID) then return end
+    HVM.Teams.ResetToPicker(ply)
 end
 
 function GM:PlayerSpawn(ply, transition)
@@ -169,6 +164,7 @@ function GM:PlayerSpawn(ply, transition)
     -- Invalidate callbacks even when this spawn becomes unassigned.
     ply.HVM_SpawnSerial = (ply.HVM_SpawnSerial or 0) + 1
     local spawnSerial = ply.HVM_SpawnSerial
+    ply.HVM_LoadoutPending=true
     local pending = ply.HVM_PendingSelection
     if HVM.Monsters then HVM.Monsters.Cleanup(ply) end
     if ply.HVM_DutyRestrictedReturn then
@@ -255,6 +251,9 @@ function GM:PlayerSpawn(ply, transition)
     -- Sandbox hooks or other spawn callbacks overwriting our model/loadout.
     timer.Simple(0, function()
         if not IsValid(ply) or ply.HVM_SpawnSerial ~= spawnSerial then return end
+        if HVM.Round and HVM.Round.IsRestricted and HVM.Round.IsRestricted(ply) then
+            HVM.Round.SuspendRestricted(ply,true,true);return
+        end
         if ply:Team() ~= teamID or not ply:Alive() then
             if pending and ply.HVM_PendingSelection==pending then
                 failed_spawn(ply,pending,"Спавн прерван.")
@@ -277,7 +276,7 @@ function GM:PlayerSpawn(ply, transition)
             local ok, err = HVM.Monsters.SpawnBody(ply, selected)
             if not ok then
                 if retry_bot(ply,selected,teamID) then return end
-                failed_spawn(ply,pending,err)
+                failed_spawn(ply,pending,err,spawnSerial,teamID)
                 return
             end
             -- Publish the actual mounted variant once the new body exists.
@@ -292,6 +291,7 @@ function GM:PlayerSpawn(ply, transition)
 
         if HVM.AdminDuty then HVM.AdminDuty.RestoreVitals(ply,selected) end
         if pending then HVM.Teams.CompletePendingSelection(ply,pending) end
+        ply.HVM_LoadoutPending=nil
         HVM.Events.Emit("PlayerSpawned", ply, teamID)
         HVM.Log.Info("Applied " .. tostring(teamConfig.Key) .. " model/loadout to " .. ply:Nick() .. ".")
     end)

@@ -319,6 +319,15 @@ local function layout(f,w,h)
         card:SetPos(rowX+(i-1)*(cardW+gap),cardY);card:SetSize(cardW,cardH)
     end
 end
+local function fitted(f,key,value,font,width)
+    if HVM.UI.CachedFitText then return HVM.UI.CachedFitText(f,key,value,ui.Font(font),width) end
+    -- Keep standalone overlays/test fixtures usable without the full library.
+    f.LocalFit=f.LocalFit or {};local row=f.LocalFit[key]
+    if not row or row.Text~=value or row.Width~=width then
+        row={Text=value,Width=width,Value=ui.Fit(value,font,width)};f.LocalFit[key]=row
+    end
+    return row.Value
+end
 local function make(data)
     local f=ui.CreateFrame()
     f.Cards={}
@@ -340,18 +349,32 @@ local function make(data)
         local s,x,cw,top=self.S,self.Left,self.ContentW,self.Top
         local left=math.max(0,math.ceil(self.Data.EndsAt-CurTime()))
         local accent=self.Data.AllVoted and HUMAN or WHITE
-        draw.SimpleText("Выберите карту",ui.Font("Winner"),x,top,WHITE,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-        draw.SimpleText("Нажмите в любом месте карточки. Один игрок — один голос.",
-            ui.Font("Body"),x,top+76*s,GRAY,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-        draw.SimpleText(ui.Time(left),ui.Font("Heading"),x+cw,top+8*s,accent,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
+        -- Header and footer are presentation only; map cards remain the sole hit targets.
+        draw.RoundedBox(9*s,x,top,cw,101*s,Color(24,38,51,230))
+        surface.SetDrawColor(92,118,140,130);surface.DrawRect(x+14*s,top+67*s,cw-28*s,1*s)
+        local timerW=124*s
+        draw.RoundedBox(7*s,x+cw-timerW-12*s,top+8*s,timerW,54*s,Color(13,23,34,255))
+        draw.SimpleText("ОСТАЛОСЬ",ui.Font("Small"),x+cw-timerW/2-12*s,top+14*s,GRAY,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
+        draw.SimpleText(ui.Time(left),ui.Font("Heading"),x+cw-timerW/2-12*s,top+29*s,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_TOP)
+        draw.SimpleText(fitted(self,"Title","Выберите карту","Winner",cw-timerW-44*s),ui.Font("Winner"),x+14*s,top+3*s,WHITE,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+        draw.SimpleText(fitted(self,"Instruction","Нажмите в любом месте карточки. Один игрок — один голос.","Body",cw-28*s),
+            ui.Font("Body"),x+14*s,top+76*s,GRAY,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
         local bottom=self.CardY+self.CardH+12*s
+        draw.RoundedBox(7*s,x,bottom,cw,62*s,Color(24,38,51,230))
         local notice=self.Data.AllVoted and ("Все проголосовали · смена карты через "..left.." с")
             or "Можно изменить выбор до конца голосования."
-        draw.SimpleText(notice,ui.Font("Body"),x,bottom,accent,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-        draw.SimpleText("Проголосовали: "..self.Total.." из "..(ui.Number(self.Data.Eligible) or 0),
-            ui.Font("Small"),x,bottom+24*s,GRAY,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-        draw.SimpleText("Люди",ui.Font("Small"),x+cw-100*s,bottom+24*s,HUMAN,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
-        draw.SimpleText("Монстры",ui.Font("Small"),x+cw,bottom+24*s,MONSTER,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
+        draw.SimpleText(fitted(self,"Notice",notice,"Body",cw-28*s),ui.Font("Body"),x+14*s,bottom+7*s,accent,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+        local eligible=ui.Number(self.Data.Eligible) or 0
+        draw.SimpleText("Проголосовали: "..self.Total.." из "..eligible,
+            ui.Font("Small"),x+14*s,bottom+31*s,GRAY,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+        draw.SimpleText("Люди",ui.Font("Small"),x+cw-112*s,bottom+31*s,HUMAN,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
+        draw.SimpleText("Монстры",ui.Font("Small"),x+cw-14*s,bottom+31*s,MONSTER,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
+        local fraction=eligible>0 and self.Total/eligible or 0
+        if HVM.UI.ProgressMeter then HVM.UI.ProgressMeter(x+14*s,bottom+55*s,cw-28*s,2*s,fraction,Color(HUMAN.r,HUMAN.g,HUMAN.b,230),Color(70,92,111,160))
+        else
+            surface.SetDrawColor(70,92,111,160);surface.DrawRect(x+14*s,bottom+55*s,cw-28*s,2*s)
+            surface.SetDrawColor(HUMAN.r,HUMAN.g,HUMAN.b,230);surface.DrawRect(x+14*s,bottom+55*s,(cw-28*s)*math.Clamp(fraction,0,1),2*s)
+        end
     end
     ui.VoteFrame=f
     return f

@@ -180,6 +180,18 @@ cameraForward=Vector(-1,0,0);texts={};render(false,false,false)
 assert(traceCalls==1 and #texts==3)
 occluded=true;texts={};render(false,false,false);assert(traceCalls==2 and #texts==0)
 occluded=false;cameraForward=Vector(1,0,0);friend.pos=Vector(100,0,0)
+-- Mock a screen projection: entire label outside right edge skips LOS;
+-- an anchor just outside the edge keeps fresh LOS for the visible portion.
+local vectorMeta=getmetatable(friend.pos).__index
+vectorMeta.ToScreen=function(self) return {x=960+self.y*4,y=540-self.z,visible=true} end
+friend.pos=Vector(300,600,0);traceCalls=0;texts={};render(false,false,false)
+-- Move farther from the screen edge while preserving body range.
+friend.pos=Vector(300,400,0);traceCalls=0;texts={};render(false,false,false)
+assert(traceCalls==0 and #texts==0)
+friend.pos=Vector(300,250,0);texts={};render(false,false,false)
+assert(traceCalls==1 and #texts==3)
+occluded=true;texts={};render(false,false,false);assert(traceCalls==2 and #texts==0)
+vectorMeta.ToScreen=nil;occluded=false;friend.pos=Vector(100,0,0)
 -- Static layouts measure only once per live identity/field/config change.
 local originalMeasure=surface.GetTextSize
 local measurements=0
@@ -364,6 +376,35 @@ do
  players=original;callbacks['HVM.Scoreboard.Refresh']()
  assert(rowFor(friend)==before[friend] and rowFor(target)==before[target])
  assert(HVM.Scoreboard.TotalPlayers==4 and #HVM.Scoreboard.HumansSection.Rows==2)
+end
+-- A 26-monster roster only owns live DModelPanels for viewport rows.
+-- Scrolling releases the old panels; collapsed sections own none.
+do
+ local original=players;local roster={}
+ for i,p in ipairs(original) do roster[i]=p end
+ for i=1,24 do
+  local p=entity(500+i,'NPC'..string.format('%03d',i),2,'proxy_zombie.mdl',50)
+  p.player=true;p.class=monster;p.body=entity(600+i,'Body',2,'actual_drg.mdl',50,300)
+  roster[#roster+1]=p
+ end
+ players=roster; callbacks['HVM.Scoreboard.Refresh']()
+ local section=HVM.Scoreboard.MonstersSection
+ local function count()
+  local n=0
+  for _,row in ipairs(section.Rows) do if IsValid(rawget(row,'ModelIcon')) then n=n+1 end end
+  return n
+ end
+ assert(#section.Rows==26 and count()>0 and count()<26)
+ local first=section.Rows[1];local old=first.ModelIcon
+ section.Scroll:GetVBar():SetScroll(1000)
+ HVM.Scoreboard.Frame:Think()
+ assert(not IsValid(old) and not rawget(first,'ModelIcon') and count()<26)
+ section.Expanded=false; HVM.Scoreboard.Frame:Think()
+ assert(count()==0)
+ section.Expanded=true;section.Scroll:GetVBar():SetScroll(0)
+ for i=1,20 do HVM.Scoreboard.Frame:Think() end
+ assert(count()>0 and count()<26)
+ players=original;callbacks['HVM.Scoreboard.Refresh']()
 end
 -- One bot's visual test mute cannot alias all bots via shared native SteamID.
 -- Old already-muted BOT engine flag is deliberately ignored; it is not reset.

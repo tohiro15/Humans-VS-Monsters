@@ -33,128 +33,12 @@ hvm.UIGeneration=generation
 if not cfg.Enabled then hvm.NativeAddText=nil return end
 local function current() return generation==hvm.UIGeneration and HVM.Config.Chat.Enabled end
 
--- Local saved preferences only. -1 is an explicit inherit sentinel, not a
--- copy of today's defaults, so reset/future server config updates stay live.
-local optionNames={Enabled="hvm_chat_typing_animation",Duration="hvm_chat_typing_duration",
-    MessageSounds="hvm_chat_message_sounds", -- old aggregate override, migrate as fallback
-    LocalSounds="hvm_chat_sound_local",GlobalSounds="hvm_chat_sound_global",
-    AdminSounds="hvm_chat_sound_admin",SystemSounds="hvm_chat_sound_system",
-    TypingSounds="hvm_chat_sound_typing",AnnouncementSounds="hvm_chat_sound_announce",
-    PosX="hvm_chat_pos_x",PosY="hvm_chat_pos_y"}
-local options={}
-hvm.PreferenceFallback=hvm.PreferenceFallback or {}
-for key,name in pairs(optionNames) do
-    -- CreateClientConVar can fail if the name already exists, e.g. after
-    -- AutoRefresh. Reuse its real archived client ConVar instead of falling
-    -- back to an unrelated in-memory value on every script refresh.
-    local cv=GetConVar and GetConVar(name)
-    if not cv or not cv.GetString then
-        cv=CreateClientConVar and CreateClientConVar(name,"-1",true,false,"HVM local chat preference (-1 = server default)")
-    end
-    if cv and cv.GetString then
-        options[key]=cv
-        -- A previous hot-refreshed version may have stored the user's last
-        -- action only in its fallback table. Save it once, then use real CVar.
-        if hvm.PreferenceFallback[key]~=nil and cv.SetString then
-            cv:SetString(tostring(hvm.PreferenceFallback[key]))
-            hvm.PreferenceFallback[key]=nil
-        end
-    end
-end
-local function read_option(key)
-    local cv=options[key]
-    return cv and cv:GetString() or hvm.PreferenceFallback[key] or "-1"
-end
-local function write_option(key,value)
-    value=tostring(value)
-    if read_option(key)==value then return end
-    local cv=options[key]
-    if cv and cv.SetString then
-        -- Lua-created client ConVar: direct synchronous write, so this exact
-        -- mouse action changes rendering before the next Paint/typed glyph.
-        cv:SetString(value)
-    elseif cv and RunConsoleCommand then RunConsoleCommand(optionNames[key],value)
-    else hvm.PreferenceFallback[key]=value end
-end
-local function read_bool(key,default)
-    local value=tonumber(read_option(key))
-    if value==1 then return true end
-    if value==0 then return false end
-    return default~=false
-end
-local function clamp_duration(value)
-    local n=tonumber(value)
-    if not n or n~=n then n=.15 end
-    return math.Clamp(n,.08,.35)
-end
-local effective,typingEffective={},{}
-local soundDefaultKeys={LocalSounds="Local",GlobalSounds="Global",AdminSounds="Admin",
-    SystemSounds="System",TypingSounds="Typing",AnnouncementSounds="Announcement"}
-local ordinaryKeys={"LocalSounds","GlobalSounds","AdminSounds","SystemSounds"}
-function hvm.GetTypingPreferences()
-    local motion=(HVM.Config.Chat or {}).TypingAnimation or {}
-    local duration=tonumber(read_option("Duration"))
-    if not duration or duration~=duration or duration<=0 then duration=motion.Duration end
-    typingEffective.Enabled=read_bool("Enabled",motion.Enabled)
-    typingEffective.Duration=clamp_duration(duration)
-    typingEffective.MaxGlyphs=motion.MaxGlyphs or 4
-    return typingEffective
-end
-local function sound_enabled(key)
-    local base=HVM.Config.Chat or {}
-    local defaults=base.SoundPreferences or {}
-    local preset=defaults[soundDefaultKeys[key]]
-    if key~="TypingSounds" and key~="AnnouncementSounds" then
-        -- Previous aggregate ordinary override remains a fallback until the
-        -- individual channel is chosen. No writes merely opening settings.
-        local legacy=tonumber(read_option("MessageSounds"))
-        if legacy==0 or legacy==1 then preset=legacy==1
-        elseif preset==nil then preset=base.MessageSounds end
-    end
-    return read_bool(key,preset)
-end
-local function all_ordinary()
-    for _,key in ipairs(ordinaryKeys) do if not sound_enabled(key) then return false end end
-    return true
-end
-function hvm.GetChatPreferences()
-    local typing=hvm.GetTypingPreferences()
-    effective.Enabled,effective.Duration,effective.MaxGlyphs=typing.Enabled,typing.Duration,typing.MaxGlyphs
-    for key in pairs(soundDefaultKeys) do effective[key]=sound_enabled(key) end
-    effective.MessageSounds=effective.LocalSounds and effective.GlobalSounds and effective.AdminSounds and effective.SystemSounds
-    return effective
-end
-local function set_duration(value)
-    local duration=math.floor(clamp_duration(value)*100+.5)/100
-    write_option("Duration",string.format("%.2f",duration))
-    return duration
-end
-local function reset_preferences()
-    for key in pairs(optionNames) do
-        if key~="PosX" and key~="PosY" then write_option(key,"-1") end
-    end
-end
+local preferences=hvm.CreatePreferences(previousPosition)
+hvm.GetTypingPreferences=preferences.Typing
+hvm.GetChatPreferences=preferences.All
 
 local function chat_dimensions(sw,sh)
     return math.max(80,math.min(570,sw-30)),math.max(86,math.min(410,sh-55))
-end
-local function saved_position(w,h,sw,sh)
-    local mx,my=math.max(0,sw-w),math.max(0,sh-h)
-    local fx,fy=tonumber(read_option("PosX")),tonumber(read_option("PosY"))
-    local x=fx and fx==fx and fx>=0 and math.floor(math.Clamp(fx,0,1)*mx+.5) or 16
-    local y=fy and fy==fy and fy>=0 and math.floor(math.Clamp(fy,0,1)*my+.5) or sh-h-28
-    return math.Clamp(x,0,mx),math.Clamp(y,0,my)
-end
-local function store_position(x,y,w,h,sw,sh)
-    local mx,my=math.max(0,sw-w),math.max(0,sh-h)
-    -- Normalized placement stays on the same side of the screen when the
-    -- player changes resolution, and never saves an out-of-bounds offset.
-    if mx>0 then write_option("PosX",string.format("%.6f",math.Clamp(x/mx,0,1))) end
-    if my>0 then write_option("PosY",string.format("%.6f",math.Clamp(y/my,0,1))) end
-end
-if previousPosition and read_option("PosX")=="-1" and read_option("PosY")=="-1" then
-    local p=previousPosition
-    store_position(p.x,p.y,p.w,p.h,p.sw,p.sh)
 end
 local ui,theme=HVM.UI,HVM.UI.Theme
 if ui.RefreshSoundConfig then ui.RefreshSoundConfig() end
@@ -236,9 +120,9 @@ local soundChannels={["local"]="LocalSounds",global="GlobalSounds",admin="AdminS
 local function chat_sound(key,channel)
     if key=="ChatSend" or key=="ChatReceive" then
         local option=soundChannels[channel]
-        if not option or not sound_enabled(option) then return end
-    elseif key=="ChatAnnouncement" and not sound_enabled("AnnouncementSounds") then return
-    elseif key=="ChatKey" and not sound_enabled("TypingSounds") then return end
+        if not option or not preferences.SoundEnabled(option) then return end
+    elseif key=="ChatAnnouncement" and not preferences.SoundEnabled("AnnouncementSounds") then return
+    elseif key=="ChatKey" and not preferences.SoundEnabled("TypingSounds") then return end
     local sounds=HVM.Config.UI.Sounds or {}
     local path=sounds[key]
     local volume=math.Clamp(tonumber(sounds[key.."Volume"]) or 0,0,0.2)
@@ -263,7 +147,7 @@ end
 -- Keep one chime for each unique ID, serialized to avoid stacking sounds.
 local pendingAnnouncementSounds=0
 local function flush_announcement_sound()
-    if not current() or not sound_enabled("AnnouncementSounds") then pendingAnnouncementSounds=0 return end
+    if not current() or not preferences.SoundEnabled("AnnouncementSounds") then pendingAnnouncementSounds=0 return end
     if pendingAnnouncementSounds==0 or RealTime()<nextAnnouncementSound then return end
     pendingAnnouncementSounds=pendingAnnouncementSounds-1
     if not chat_sound("ChatAnnouncement") then pendingAnnouncementSounds=0 end
@@ -417,7 +301,7 @@ local function add_message(m)
         if follow then scroll_bottom() end
     end
     if m.channel=="announce" then
-        if sound_enabled("AnnouncementSounds") then
+        if preferences.SoundEnabled("AnnouncementSounds") then
             pendingAnnouncementSounds=pendingAnnouncementSounds+1
             flush_announcement_sound()
         end
@@ -521,7 +405,7 @@ local function save_frame_position(target)
     if not IsValid(target) then return end
     local x,y=target:GetPos()
     if x==target.HVMInitialX and y==target.HVMInitialY then return end
-    store_position(x,y,target:GetWide(),target:GetTall(),target.HVMViewportW or ScrW(),target.HVMViewportH or ScrH())
+    preferences.StorePosition(x,y,target:GetWide(),target:GetTall(),target.HVMViewportW or ScrW(),target.HVMViewportH or ScrH())
     target.HVMInitialX,target.HVMInitialY=x,y
 end
 
@@ -867,12 +751,12 @@ local function open_settings()
     local green,gray,dark=Color(110,215,149),Color(100,111,125),Color(14,32,24)
     local function on_state(key)
         if key=="Enabled" then return hvm.GetTypingPreferences().Enabled end
-        return sound_enabled(key)
+        return preferences.SoundEnabled(key)
     end
     local function toggle(id,label,y,key,tooltip,rowH)
         local b=button(id,label,10,y,pw-20,rowH or 28,function()
             local enabled=not on_state(key)
-            write_option(key,enabled and "1" or "0")
+            preferences.SetToggle(key,enabled)
             if key=="Enabled" then reset_motion() end
             if key=="AnnouncementSounds" and not enabled then pendingAnnouncementSounds=0 end
         end)
@@ -903,7 +787,7 @@ local function open_settings()
         draw.RoundedBox(3,3,h/2-2,math.max(2,(w-6)*fraction),4,blue)
     end
     slider.TranslateValues=function(_,x,y)
-        local duration=set_duration(.08+math.Clamp(x,0,1)*.27)
+        local duration=preferences.SetDuration(.08+math.Clamp(x,0,1)*.27)
         return (duration-.08)/.27,.5
     end
     sync_slider=function()
@@ -936,7 +820,7 @@ local function open_settings()
         slider_sound(slider.Knob)
     end
     local function adjust(delta)
-        set_duration(hvm.GetTypingPreferences().Duration+delta)
+        preferences.SetDuration(hvm.GetTypingPreferences().Duration+delta)
         sync_slider()
     end
     slider.OnMouseWheeled=function(_,delta)
@@ -947,12 +831,11 @@ local function open_settings()
     button("slower","+",pw-37,104,27,22,function() adjust(.01) end):SetTooltip("Медленнее на 0.01 с (Alt+→)")
     sync_slider()
     local all=button("messages","Все",pw-69,144,59,20,function()
-        local value=not all_ordinary() and "1" or "0"
-        for _,key in ipairs(ordinaryKeys) do write_option(key,value) end
+        preferences.ToggleOrdinary()
     end)
     all:SetTooltip("Включить/выключить все обычные сообщения (Alt+M), не затрагивая набор и объявления")
     all.Paint=function(self,w,h)
-        local on=all_ordinary()
+        local on=preferences.AllOrdinary()
         draw.RoundedBox(5,0,0,w,h,on and opacity(green,200) or opacity(gray,235))
         draw.SimpleText("Все",font.Meta,w/2,h/2,on and dark or theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
@@ -963,8 +846,8 @@ local function open_settings()
     toggle("typing","Набор текста",290,"TypingSounds","Звуки клавиш набора и навигации по подсказкам")
     toggle("announcements","Объявления",320,"AnnouncementSounds","Отдельный сигнал объявления, без обычного звука отправки")
     button("reset","Сбросить настройки",10,356,pw-20,27,function()
-        reset_preferences()
-        if not sound_enabled("AnnouncementSounds") then pendingAnnouncementSounds=0 end
+        preferences.Reset()
+        if not preferences.SoundEnabled("AnnouncementSounds") then pendingAnnouncementSounds=0 end
         reset_motion()
         sync_slider()
     end):SetTooltip("Вернуть текущие настройки сервера, не старые значения (Alt+R)")
@@ -1029,7 +912,7 @@ local function create()
     local sw,sh=ScrW(),ScrH()
     local w,h=chat_dimensions(sw,sh)
     frame:SetSize(w,h)
-    local x,y=saved_position(w,h,sw,sh)
+    local x,y=preferences.SavedPosition(w,h,sw,sh)
     frame:SetPos(x,y)
     frame.HVMInitialX,frame.HVMInitialY=x,y
     frame.HVMViewportW,frame.HVMViewportH=sw,sh
@@ -1348,7 +1231,7 @@ hook.Add("HUDPaint","HVM.Chat.ClosedHUD",function()
     if not current() or open or not GetConVar("cl_drawhud"):GetBool() or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then return end
     local sw,sh=ScrW(),ScrH()
     local chatW,chatH=chat_dimensions(sw,sh)
-    local chatX,chatY=saved_position(chatW,chatH,sw,sh)
+    local chatX,chatY=preferences.SavedPosition(chatW,chatH,sw,sh)
     local width=math.min(440,math.max(140,math.floor(sw*.34)),math.max(1,chatW-4),math.max(1,sw-8))
     -- Align the compact feed to the saved window's lower input edge. At the
     -- default position this is the same old (18, screen height - 95) anchor.

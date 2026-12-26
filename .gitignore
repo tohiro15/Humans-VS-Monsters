@@ -49,3 +49,6 @@ Thumbs.db
 **/graphify-out/
 **/__pycache__/
 *.pyc
+
+# Server-local HVM MySQL credentials. Never tracked.
+/gamemodes/humanvsmonsters/gamemode/config/server/storage.local.lua

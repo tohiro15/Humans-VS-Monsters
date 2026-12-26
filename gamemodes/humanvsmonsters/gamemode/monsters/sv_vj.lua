@@ -71,7 +71,8 @@ function vj.Spawn(ply, class, session)
     controller.VJC_Bullseye_RefreshPos = false
     local think = controller.Think
     controller.Think = function(self)
-        if not IsValid(ply) or ply.HVM_BodySession ~= session or session.dying then return end
+        if not IsValid(ply) or ply.HVM_BodySession ~= session or session.dying
+            or monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(ply) then return end
         local target = self:GetBullseye()
         if IsValid(body) and IsValid(target) then
             sync_health(ply, body)
@@ -98,6 +99,7 @@ hook.Add("EntityTakeDamage", "HVM.Monsters.VJDamage", function(victim, damage)
     local ply = attacker.HVM_BodyOwner
     if not IsValid(ply) then return end
     local session = ply.HVM_BodySession
-    if not session or session.body ~= attacker or not session.linked or session.dying then return true end
+    if not session or session.body ~= attacker or not session.linked or session.dying
+        or monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(ply) then return true end
     damage:SetAttacker(ply)
 end)

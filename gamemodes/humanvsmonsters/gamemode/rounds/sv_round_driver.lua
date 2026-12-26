@@ -5,12 +5,10 @@ local phase=round.Phase
 local HUMAN,MONSTER=HVM.Constants.Team.HUMANS,HVM.Constants.Team.MONSTERS
 round.Driver=round.Driver or {Records={},Permits={},Completed=0,VoteID=0,Ready=false}
 local driver=round.Driver
-driver.QueueBoundary=driver.QueueBoundary or 0
 local records,permits=driver.Records,driver.Permits
-local function new_queue_boundary(rotate)
-    driver.QueueBoundary=driver.QueueBoundary+1
-    driver.QueueRotation=rotate==true
-end
+driver.Attempted=driver.Attempted or 0
+local roles=round.Roles
+local restore_role,open_waiting
 local function cfg() return HVM.Config.Rounds or {} end
 local function bounded(value,default,low,high)
     local n=tonumber(value) or default
@@ -25,24 +23,29 @@ local function map_config()
     return type(map)=="table" and type(map.Round)=="table" and map.Round or {}
 end
 local function series_limit()
-    return math.floor(bounded(map_config().RoundsPerMap,cfg().RoundsPerMap or 3,1,20))
+    return driver.Planned or math.floor(bounded(map_config().RoundsPerMap,cfg().RoundsPerMap or 3,1,20))
 end
-local function human_side(id) return id==HUMAN or id==MONSTER end
-local function player_valid(ply) return IsValid(ply) and ply:IsPlayer() end
-local function duty(ply)
-    return player_valid(ply) and (HVM.Teams.IsAdministrativeTeam(ply:Team())
-        or HVM.AdminDuty and HVM.AdminDuty.IsNonCombatant(ply)) or false
-end
+local roster=round.Roster
+local human_side,player_valid,duty=roster.IsPlayingSide,roster.IsPlayer,roster.IsStaff
+local human_preference,equal_loadout=roster.HumanPreference,roster.EqualLoadout
 -- Server-local immutable published state, no per-command table allocation.
 local function snapshot() return round._State or round.DefaultState() end
 local function now() return CurTime() end
+function round.UsesRoleLottery()
+    return roles~=nil and cfg().Enabled==true and cfg().Automatic==true
+end
 function round.IsDriving()
     return driver.Ready==true and cfg().Enabled==true and cfg().Automatic==true
 end
 function round.IsActive() return round.IsDriving() and snapshot().Phase==phase.ACTIVE end
 function round.IsHuntOpen() return round.IsActive() and now()<snapshot().EndsAt end
 function round.CanChoose(ply)
-    if not round.IsDriving() then return true end
+    if round.IsRestricted(ply) then return false end
+    if not round.IsDriving() then
+        if cfg().Enabled~=true or cfg().Automatic==true then return true end
+        local p=snapshot().Phase
+        return p==phase.IDLE or p==phase.WARMUP
+    end
     local p=snapshot().Phase
     return not duty(ply) and (p==phase.IDLE or p==phase.WARMUP)
 end
@@ -72,6 +75,11 @@ local function clear_public(ply)
     if not player_valid(ply) then return end
     ply:SetNW2Bool("HVM.Round.Participant",false)
     ply:SetNW2String("HVM.Round.Status","")
+    ply.HVM_RoundDeclined=nil;ply:SetNW2Bool("HVM.Round.Declined",false)
+    ply.HVM_RoundFreeObserver=nil;ply:SetNW2Bool("HVM.Round.FreeObserver",false)
+    ply:SetNW2Bool("HVM.Round.HuntLocked",false);ply:SetNW2Bool("HVM.Round.Blackout",false)
+    ply.HVM_RoundInputAngle=nil;ply.HVM_RoundWaitAngles=nil
+    if ply.SetNW2Angle then ply:SetNW2Angle("HVM.Round.LockAngle",ply:EyeAngles()) end
     if ply.SetNW2Int then ply:SetNW2Int("HVM.Round.Team",0) end
 end
 local function pause_alive(rec,at)
@@ -87,7 +95,7 @@ local function stat_add(rec,field,value)
     rec.Stats[field]=math.min(4294967295,(rec.Stats[field] or 0)+value)
 end
 function round.AddStat(ply,field,value)
-    if not round.IsHuntOpen() or (field~="Damage" and field~="Healing" and field~="Repairs") then return end
+    if round.IsRestricted(ply) or not round.IsHuntOpen() or (field~="Damage" and field~="Healing" and field~="Repairs") then return end
     local rec=round.GetParticipant(ply)
     if rec and rec.Status=="alive" then stat_add(rec,field,value) end
 end
@@ -102,7 +110,7 @@ end
 function round.SetRevived(ply,helper,healedAmount)
     local rec=round.IsActive() and round.GetParticipant(ply)
     local ally=round.GetParticipant(helper)
-    if not rec or not ally or rec.Team~=HUMAN or ally.Team~=HUMAN or rec.Status~="downed"
+    if not rec or not ally or round.IsRestricted(helper) or rec.Team~=HUMAN or ally.Team~=HUMAN or rec.Status~="downed"
         or ally.Status~="alive" or ply==helper then return false end
     rec.DownAttacker=nil
     rec.AliveSince=math.min(now(),snapshot().EndsAt)
@@ -112,24 +120,36 @@ function round.SetRevived(ply,helper,healedAmount)
     return true
 end
 function round.CanInteract(ply)
+    if round.IsRestricted(ply) or player_valid(ply) and ply.HVM_RoundRestrictedReturn then return false end
     if not round.IsDriving() or duty(ply) then return true end
     local p=snapshot().Phase
     if p==phase.IDLE or p==phase.WARMUP then return player_valid(ply) and ply:Alive() end
     local rec=round.GetParticipant(ply)
     return rec~=nil and rec.Status=="alive" and ply:Alive()
         and (not round.Downed or not round.Downed.IsReviving(ply))
-        and (p==phase.ACTIVE and now()<snapshot().EndsAt or p==phase.PREPARATION and rec.Team==HUMAN)
+        and (p==phase.ACTIVE and now()<snapshot().EndsAt or p==phase.PREPARATION and rec.Team==HUMAN and round.PreparationInteract(snapshot()))
 end
 -- Server-only input gate. Client NW2 values are never used as authority.
+function round.CanFreeObserve(ply)
+    if not round.IsHuntOpen() or not player_valid(ply) or duty(ply)
+        or HVM.AdminDuty and HVM.AdminDuty.IsRestricted and HVM.AdminDuty.IsRestricted(ply) then return false end
+    local rec=round.GetParticipant(ply)
+    return rec and rec.Status=="dead" or not rec and ply.HVM_RoundQueuedJoin==true or false
+end
 function round.GetInputLock(ply)
+    if round.IsRestricted(ply) then
+        local frozen=HVM.AdminDuty and HVM.AdminDuty.IsFrozen and HVM.AdminDuty.IsFrozen(ply)
+        return frozen==true,frozen==true
+    end
     if not round.IsDriving() or not player_valid(ply) or duty(ply) then return false,false end
     local rec=round.GetParticipant(ply)
     local hold=round.Space and round.Space.GetHold(ply)
     if hold and hold.Serial and hold.Serial~=ply.HVM_SpawnSerial then hold=nil end
-    local blocked,look=round.InputLockPolicy(snapshot(),ply:Team(),rec and rec.Status,hold~=nil,hold and hold.Black)
+    local blocked,look=round.InputLockPolicy(snapshot(),ply:Team(),rec and rec.Status,hold~=nil,hold and hold.Black,round.CanFreeObserve(ply))
     return blocked,look,look and (hold and hold.Angles or ply.HVM_RoundWaitAngles) or nil
 end
 function round.CanCombat(ply)
+    if round.IsRestricted(ply) or player_valid(ply) and ply.HVM_RoundRestrictedReturn then return false end
     if not round.IsDriving() then return true end
     local rec=round.GetParticipant(ply)
     return round.IsHuntOpen() and rec~=nil and rec.Status=="alive"
@@ -139,6 +159,7 @@ end
 -- driver is disabled. Participating players/monsters are never vulnerable
 -- (or able to hurt anyone) outside the hunt.
 function round.BlockDamage(target,attacker)
+    if player_valid(attacker) and round.IsRestricted(attacker) then return true end
     if not round.IsDriving() then return false end
     if player_valid(attacker) and not duty(attacker) and not round.CanCombat(attacker) then return true end
     if player_valid(target) and not duty(target) then
@@ -168,59 +189,42 @@ function round.DirectAction(attacker,target)
     return false
 end
 
-local function spectator_body(ply,rec,target)
-    if not player_valid(target) or target==ply or not target:Alive() or duty(target)
-        or target:Team()~=rec.Team then return end
-    local candidate=round.GetParticipant(target)
-    if not candidate or candidate.Round~=rec.Round or candidate.Team~=rec.Team
-        or (candidate.Status~="alive" and candidate.Status~="downed") then return end
-    local body=HVM.Monsters.AdminPhysical(target)
-    return IsValid(body) and body or nil
-end
-local function spectator_target(ply,rec,step)
-    local allies={}
-    for other in pairs(records) do
-        local body=spectator_body(ply,rec,other)
-        if body then allies[#allies+1]={Ply=other,Body=body} end
-    end
-    table.sort(allies,function(a,b)return a.Ply:UserID()<b.Ply:UserID() end)
-    if #allies==0 then
-        local changed=rec.SpectateTarget~=nil or rec.SpectateMode~=OBS_MODE_FIXED
-            or ply.GetObserverMode and ply:GetObserverMode()~=OBS_MODE_FIXED
-            or ply.GetObserverTarget and IsValid(ply:GetObserverTarget())
-        rec.SpectateTarget,rec.SpectateEntity,rec.SpectateMode=nil,nil,OBS_MODE_FIXED
-        if changed then ply:Spectate(OBS_MODE_FIXED);ply:SpectateEntity(NULL) end
-        return
-    end
-    local index=1
-    for i,entry in ipairs(allies) do if entry.Ply==rec.SpectateTarget then index=i break end end
-    if step then index=((index-1+step)%#allies)+1 end
-    local entry=allies[index]
-    rec.SpectateTarget,rec.SpectateEntity,rec.SpectateMode=entry.Ply,entry.Body,OBS_MODE_CHASE
-    ply:Spectate(OBS_MODE_CHASE)
-    ply:SpectateEntity(entry.Body)
-end
-local function ensure_observer(ply,rec,allowSearch)
-    -- Fixed observers only search for new allies on the throttled driver tick,
-    -- not each user command. Native camera tampering is still corrected.
-    if not rec.SpectateTarget and rec.SpectateMode==OBS_MODE_FIXED
-        and (not ply.GetObserverMode or ply:GetObserverMode()==OBS_MODE_FIXED)
-        and (not ply.GetObserverTarget or not IsValid(ply:GetObserverTarget())) then
-        if allowSearch then spectator_target(ply,rec) end
-        return
-    end
-    local body=spectator_body(ply,rec,rec.SpectateTarget)
-    if not IsValid(body) or body~=rec.SpectateEntity
-        or rec.SpectateMode~=OBS_MODE_CHASE
-        or ply.GetObserverMode and ply:GetObserverMode()~=OBS_MODE_CHASE
-        or ply.GetObserverTarget and ply:GetObserverTarget()~=body then spectator_target(ply,rec) end
-end
 local function internal_kill(ply)
     if not ply:Alive() then return end
     ply.HVM_RoundInternalDeath=true
     local ok,err=pcall(ply.KillSilent,ply)
     ply.HVM_RoundInternalDeath=nil
     if not ok then HVM.Log.Warn("[Round] Internal silent death failed: "..tostring(err)) end
+end
+local function clear_free_observer(ply,fixed)
+    if not player_valid(ply) or not ply.HVM_RoundFreeObserver then return end
+    ply.HVM_RoundFreeObserver=nil
+    ply:SetNW2Bool("HVM.Round.FreeObserver",false)
+    if fixed then ply:Spectate(OBS_MODE_FIXED);ply:SpectateEntity(NULL) end
+end
+local function ensure_free_observer(ply)
+    if not round.CanFreeObserve(ply) then return false end
+    local mode=OBS_MODE_ROAMING or 6 -- engine observer mode, no followed entity
+    local enter=not ply.HVM_RoundFreeObserver or ply:Team()~=TEAM_SPECTATOR or ply:Alive()
+    if enter then
+        HVM.Monsters.Cleanup(ply);internal_kill(ply)
+        ply:SetTeam(TEAM_SPECTATOR);ply:StripWeapons();ply:RemoveAllAmmo()
+        ply:SetNoDraw(true);ply:DrawShadow(false);ply:SetNotSolid(true);ply:GodEnable()
+        ply.HVM_RoundInputAngle=nil;ply.HVM_RoundWaitAngles=nil
+        ply:SetNW2Bool("HVM.Round.HuntLocked",false);ply:SetNW2Bool("HVM.Round.Blackout",false)
+        ply.HVM_RoundFreeObserver=true;ply:SetNW2Bool("HVM.Round.FreeObserver",true)
+    end
+    if enter or ply.GetObserverMode and ply:GetObserverMode()~=mode or ply.GetObserverTarget and IsValid(ply:GetObserverTarget()) then
+        ply:Spectate(mode);ply:SpectateEntity(NULL)
+        if MOVETYPE_OBSERVER then ply:SetMoveType(MOVETYPE_OBSERVER) end
+    end
+    return true
+end
+local function activate_free_observers()
+    for _,ply in ipairs(player.GetAll()) do
+        if ply.HVM_RoundRestrictedReturn and not round.IsRestricted(ply) and round.ResumeRestricted then round.ResumeRestricted(ply) end
+        if not ensure_free_observer(ply) then clear_free_observer(ply,not round.IsRestricted(ply)) end
+    end
 end
 local function observer(ply,rec)
     if not player_valid(ply) or duty(ply) then return end
@@ -233,20 +237,78 @@ local function observer(ply,rec)
     ply.HVM_ClassID=nil
     ply.HVM_AbilityLoadout=nil
     ply.HVM_PendingSelection=nil
-    ply.HVM_TeamPickerOpen=false
+    ply.HVM_PickerCamera=false;ply.HVM_TeamPickerOpen=false
     ply.HVM_ChoosingTeam=false
     HVM.Classes.PublishSelection(ply,nil)
-    ply:StripWeapons()
-    ply:SetNoDraw(true)
-    ply:DrawShadow(false)
-    ply:SetNotSolid(true)
-    spectator_target(ply,rec)
+    ply:StripWeapons();ply:RemoveAllAmmo()
+    ply:SetNoDraw(true);ply:DrawShadow(false);ply:SetNotSolid(true)
+    if not ensure_free_observer(ply) then
+        clear_free_observer(ply,false)
+        rec.SpectateTarget,rec.SpectateEntity,rec.SpectateMode=nil,nil,OBS_MODE_FIXED
+        ply:Spectate(OBS_MODE_FIXED);ply:SpectateEntity(NULL)
+    end
 end
 local function role_snapshot(rec)
-    return rec and {Team=rec.Team,ClassID=rec.ClassID,Loadout=rec.Loadout} or nil
+    if not rec then return end
+    if roles then return human_preference(rec.Ply) end
+    return {Team=rec.Team,ClassID=rec.ClassID,Loadout=rec.Loadout}
 end
-local function queue(ply,desired)
-    if not player_valid(ply) or duty(ply) then return end
+local function awaiting(rec)
+    return rec and (rec.Status=="selecting_monster" or rec.Status=="waiting_monster" or rec.Status=="waiting_human")
+end
+local function fixed_monster(ply,rec)
+    observer(ply,rec)
+    -- Never use the ally camera during hidden preparation.
+    rec.SpectateTarget,rec.SpectateEntity,rec.SpectateMode=nil,nil,OBS_MODE_FIXED
+    ply:Spectate(OBS_MODE_FIXED);ply:SpectateEntity(NULL)
+    ply.HVM_RoundWaitAngles=ply:EyeAngles()
+    if ply.SetNW2Angle then ply:SetNW2Angle("HVM.Round.LockAngle",ply.HVM_RoundWaitAngles) end
+    ply:SetNW2Bool("HVM.Round.HuntLocked",true)
+    ply:SetNW2Bool("HVM.Round.Blackout",true)
+end
+function round.GetMonsterAssignment(ply)
+    if not round.UsesRoleLottery() or round.IsRestricted(ply) then return end
+    local rec=round.GetParticipant(ply)
+    if awaiting(rec) and rec.Team==MONSTER and round.GetPreparationStage(snapshot())=="selection" then return rec end
+end
+-- Start the actual decision window after the client has presented the reveal.
+-- The initial hard cap also covers a missing acknowledgement, slow loading,
+-- or a client deliberately refusing to acknowledge.
+local function selection_seconds()
+    return bounded((cfg().Roles or {}).SelectionSeconds,30,5,30)
+end
+local function entry_end(at)
+    local settings=cfg().Roles or {}
+    return at+bounded(settings.RevealSeconds,3,0,3)+bounded(settings.ReadyGraceSeconds,8,1,8)
+end
+local function selection_hard_end(at,replacement)
+    local settings=cfg().Roles or {}
+    local base=replacement and bounded(settings.ReplacementSelectionSeconds,selection_seconds(),5,30) or selection_seconds()
+    return entry_end(at)+base
+end
+function round.MonsterPickerReady(ply,nonce)
+    local rec=round.GetMonsterAssignment(ply)
+    if not rec or rec.Status~="selecting_monster" or rec.Nonce~=nonce or rec.SelectionReady
+        or now()>=(rec.EntryEnds or rec.SelectionEnds) then return false end
+    rec.SelectionReady=true
+    rec.SelectionEnds=math.min(rec.SelectionHardEnds or rec.SelectionEnds,now()+(rec.SelectionWindow or selection_seconds()))
+    HVM.Teams.BroadcastPickerState()
+    return true
+end
+function round.ChooseAssignedMonster(ply,classID,choices,nonce)
+    local rec=round.GetMonsterAssignment(ply)
+    if not rec or rec.Status~="selecting_monster" or nonce~=rec.Nonce or not rec.SelectionReady or now()>=rec.SelectionEnds then return false end
+    local class=HVM.Classes.Get(classID)
+    local loadout=class and class.Team==MONSTER and HVM.Classes.IsAvailable(class) and HVM.Classes.ValidateLoadout(class,choices)
+    if not loadout then return false end
+    rec.ClassID,rec.Loadout=class.ID,loadout
+    if util and util.PrecacheModel and type(class.Model)=="string" and class.Model~="" then util.PrecacheModel(class.Model) end
+    rec.Confirmed=true
+    set_status(rec,"waiting_monster")
+    return true
+end
+local function queue(ply,desired,silent)
+    if not player_valid(ply) or duty(ply) or round.IsRestricted(ply) then return end
     if round.Space then round.Space.Unlock(ply) end
     if round.Downed then round.Downed.Clear(ply) end
     HVM.Monsters.Cleanup(ply)
@@ -266,10 +328,25 @@ local function queue(ply,desired)
     ply:SetNotSolid(true)
     ply:SetMoveType(MOVETYPE_NONE)
     ply:GodEnable()
+    ensure_free_observer(ply)
     HVM.Teams.CloseForDuty(ply) -- just close the picker; no duty transition
-    if not ply:IsBot() and not ply.HVM_RoundWaitNotice then
+    if not silent and not ply:IsBot() and not ply.HVM_RoundWaitNotice then
         ply.HVM_RoundWaitNotice=true
         ply:ChatPrint("Раунд уже идёт. Вы сможете выбрать сторону перед следующим раундом.")
+    end
+end
+local function quarantine_nonparticipants()
+    if not roles then return end
+    for _,ply in ipairs(player.GetAll()) do
+        if player_valid(ply) and not duty(ply) and not round.IsRestricted(ply) and not ply.HVM_RoundRestrictedReturn
+            and human_side(ply:Team()) and not round.GetParticipant(ply) and not ply.HVM_RoundQueuedJoin then
+            local pref=human_preference(ply)
+            queue(ply,pref,true)
+            if not round.CanFreeObserve(ply) then
+                internal_kill(ply)
+                ply:SetTeam(TEAM_SPECTATOR);ply:Spectate(OBS_MODE_FIXED);ply:SpectateEntity(NULL)
+            end
+        end
     end
 end
 function round.QueueJoin(ply)
@@ -278,6 +355,7 @@ function round.QueueJoin(ply)
     return true
 end
 function round.QueueDutyReturn(ply,saved)
+    if round.IsRestricted(ply) then return false end
     local p=snapshot().Phase
     if not round.IsDriving() or p==phase.IDLE or p==phase.WARMUP then return false end
     if player_valid(ply) then
@@ -285,12 +363,24 @@ function round.QueueDutyReturn(ply,saved)
         -- revoked the duty state; transition to unassigned before queueing.
         ply:SetTeam(TEAM_UNASSIGNED)
         ply.HVM_DutyReturnSnapshot=nil
-        queue(ply,saved and {Team=saved.teamID,ClassID=saved.classID,Loadout=saved.loadout})
+        local desired
+        if roles then desired=human_preference(ply)
+        elseif saved then desired={Team=saved.teamID,ClassID=saved.classID,Loadout=saved.loadout} end
+        queue(ply,desired)
     end
     return true
 end
-local function withdraw(rec,at)
+local function withdraw(rec,at,internalFailure)
+    if not internalFailure then rec.RetryEligible=nil end
     if rec.Status=="withdrawn" then return end
+    if internalFailure and rec.Team==MONSTER and rec.Confirmed and round.GetPreparationStage(snapshot())=="release" then
+        rec.RetryEligible=true
+    end
+    -- Preserve consent across disconnect/duty even if the entity is already
+    -- invalid. Only an unconfirmed real assignment triggers the ready gate.
+    if roles and rec.Team==MONSTER and rec.Status=="selecting_monster" and not rec.Confirmed and not rec.Bot then
+        roles.MarkDeclinedIdentity(rec.Identity)
+    end
     rec.BeforeWithdrawStatus=rec.Status
     rec.WithdrawAt=at
     local state=snapshot()
@@ -301,14 +391,102 @@ local function withdraw(rec,at)
     if round.Space then round.Space.Unlock(ply) end
     if round.Downed then round.Downed.Clear(ply) end
 end
+-- Refusal or timeout changes the same committed record into a human
+-- reservation, never a new participant or a second lottery chance.
+-- SAM punishment is not a respawn/spectate action. Preserve its native
+-- position and lock; only the administrator module owns physical suspension.
+function round.SuspendRestricted(ply,jailed,force)
+    if not player_valid(ply) or duty(ply) or not round.IsRestricted(ply) then return false end
+    local rec=round.GetParticipant(ply)
+    local state=snapshot()
+    if not force and not jailed then
+        if not round.IsDriving() and not ply.HVM_PendingSelection and not ply.HVM_LoadoutPending then return true end
+        if state.Phase==phase.ACTIVE and rec and (rec.Status=="alive" or rec.Status=="downed" or rec.Status=="dead") then
+            if not rec.RestrictedFrozen then
+                rec.RestrictedFrozen=true
+                pause_alive(rec,math.min(now(),state.EndsAt))
+            end
+            clear_free_observer(ply,false)
+            return true
+        end
+    end
+    if ply.HVM_RoundRestrictedReturn then return true end
+    local saved=human_preference(ply) or role_snapshot(rec)
+    ply.HVM_RoundRestrictedReturn={Selection=saved}
+    if records[ply] then withdraw(records[ply],now()) end
+    permits[ply]=nil
+    ply.HVM_SpawnSerial=(ply.HVM_SpawnSerial or 0)+1
+    ply.HVM_PendingSelection=nil;ply.HVM_LoadoutPending=nil
+    ply.HVM_RoundQueuedJoin=nil;ply.HVM_RoundQueuedSelection=nil
+    clear_public(ply)
+    if ply.HVM_TeamPickerOpen then HVM.Teams.CloseForDuty(ply) end
+    if HVM.AdminDuty and HVM.AdminDuty.SuspendRoundRestricted then HVM.AdminDuty.SuspendRoundRestricted(ply) end
+    return true
+end
+function round.ResumeRestricted(ply)
+    if not player_valid(ply) or duty(ply) or round.IsRestricted(ply) then return false end
+    local rec=round.GetParticipant(ply)
+    local thawed=rec and rec.RestrictedFrozen
+    if thawed then
+        rec.RestrictedFrozen=nil
+        if rec.Team==HUMAN and rec.Status=="alive" and round.IsHuntOpen() then rec.AliveSince=now() end
+        if rec.Status=="dead" then ensure_free_observer(ply) end
+    end
+    local suspended=ply.HVM_RoundRestrictedReturn
+    if not suspended then return thawed==true end
+    if not round.IsDriving() and not round.CanChoose(ply) then return false end
+    ply.HVM_RoundRestrictedReturn=nil
+    local state=snapshot()
+    if round.IsDriving() and state.Phase~=phase.IDLE and state.Phase~=phase.WARMUP then
+        queue(ply,suspended.Selection,true)
+    else
+        ply.HVM_RoundQueuedJoin=true;ply.HVM_RoundQueuedSelection=suspended.Selection
+        if not round.IsDriving() and round.CanChoose(ply) and open_waiting then open_waiting() end
+    end
+    return true
+end
+function round.OnRestrictionChanged(ply,restricted,jailed,frozen)
+    if restricted then return round.SuspendRestricted(ply,jailed==true) end
+    return round.ResumeRestricted(ply)
+end
+local function decline_monster(rec,at,explicit)
+    local ply=rec.Ply
+    if not player_valid(ply) or duty(ply) or round.IsRestricted(ply) or rec.Status~="selecting_monster" or rec.Confirmed then return false end
+    roles.MarkDeclinedIdentity(rec.Identity)
+    local pref=roster.PreferenceOrDefault(ply)
+    if not pref then
+        rec.HumanFallbackFailed=true;withdraw(rec,at);queue(ply,nil,true)
+        HVM.Teams.CloseForDuty(ply)
+        return true
+    end
+    rec.Team,rec.ClassID,rec.Loadout=HUMAN,pref.ClassID,pref.Loadout
+    rec.RefusedMonster=true;rec.Confirmed=nil;rec.Nonce=nil;rec.SelectionReady=nil;rec.EntryEnds=nil;rec.SelectionEnds=nil;rec.SelectionHardEnds=nil;rec.SelectionWindow=nil
+    set_status(rec,"waiting_human")
+    HVM.Teams.CloseForDuty(ply)
+    fixed_monster(ply,rec)
+    ply:ChatPrint(explicit and "Назначение передано. В этом раунде вы играете за человека." or "Время выбора истекло. В этом раунде вы играете за человека.")
+    return true
+end
+function round.DeclineMonsterAssignment(ply,nonce)
+    local rec=round.GetMonsterAssignment(ply)
+    if not rec or rec.Status~="selecting_monster" or nonce~=rec.Nonce or now()>=rec.SelectionEnds then return false end
+    return decline_monster(rec,now(),true)
+end
+round.DeclineMonsterSelection=round.DeclineMonsterAssignment
 function round.BeforePlayerSpawn(ply)
+    if player_valid(ply) and not duty(ply) and round.IsRestricted(ply) then
+        round.SuspendRestricted(ply,true,true)
+        return true
+    end
     if not round.IsDriving() or duty(ply) then return false end
     local state=snapshot()
     if state.Phase==phase.IDLE or state.Phase==phase.WARMUP then return false end
     local rec=round.GetParticipant(ply)
     if rec and permits[ply]==rec then return false end
+    if records[ply] then records[ply].RetryEligible=nil end
     -- Base respawn, SAM respawn, direct Spawn() and late assignments cannot
     -- introduce a new combat body. A genuine final spectator stays one.
+    if awaiting(rec) then fixed_monster(ply,rec);return true end
     if rec and rec.Status=="dead" then observer(ply,rec);return true end
     if rec and rec.Status=="respawning" then
         internal_kill(ply)
@@ -344,7 +522,7 @@ end
 function round.HandleDeath(victim,attacker)
     if victim.HVM_RoundInternalDeath or not round.IsDriving() then return end
     local rec=round.GetParticipant(victim)
-    if not rec or rec.Status=="dead" or rec.Status=="respawning" or rec.Status=="withdrawn"
+    if not rec or awaiting(rec) or rec.Status=="dead" or rec.Status=="respawning" or rec.Status=="withdrawn"
         or rec.DeathSerial==victim.HVM_SpawnSerial then return end
     rec.DeathSerial=victim.HVM_SpawnSerial
     local state=snapshot()
@@ -378,7 +556,7 @@ function round.HandleDeath(victim,attacker)
         set_status(rec,"respawning");rec.RespawnAt=rec.DeathAt+delay
     else
         set_status(rec,"dead")
-        observer(victim,rec)
+        if round.IsRestricted(victim) then rec.RestrictedFrozen=true;clear_free_observer(victim,false) else observer(victim,rec) end
     end
 end
 function round.IsFinalizing(ply)
@@ -420,46 +598,45 @@ function round.Bleedout(ply,attacker)
     return rec.Status=="dead"
 end
 
-local function candidate(ply)
-    if not player_valid(ply) or duty(ply) or not human_side(ply:Team())
-        or ply.HVM_HasChosenTeam~=true or ply.HVM_PendingSelection then return false end
-    local class=HVM.Classes.Get(ply.HVM_ClassID)
-    return class~=nil and class.Team==ply:Team() and HVM.Classes.IsAvailable(class)
-        and HVM.Classes.ValidateLoadout(class,ply.HVM_AbilityLoadout)~=nil
+-- Refresh once per second from existing connected role history and valid
+-- next-round preferences. Profile requests read only a tiny cached snapshot.
+local function chance_stage(state)
+    return state.Phase==phase.IDLE or state.Phase==phase.WARMUP or state.Phase==phase.ACTIVE
+        or state.Phase==phase.FINISHED and not driver.LastFinal and not driver.ForceMatchEnd
 end
-local function equal_loadout(a,b)
-    if type(a)~="table" or type(b)~="table" or #a~=#b then return false end
-    for i,value in ipairs(a) do if b[i]~=value then return false end end
-    return true
+local function refresh_profile_chances(at,state)
+    if not roles or not chance_stage(state) then driver.ProfileChances=nil;return end
+    if at<(driver.ProfileChanceAt or 0) and driver.ProfileChancePhase==state.Phase then return end
+    driver.ProfileChanceAt=at+1;driver.ProfileChancePhase=state.Phase
+    local nextBoundary=state.Phase==phase.ACTIVE or state.Phase==phase.FINISHED
+    driver.ProfileChances=roster.Forecast(nextBoundary)
 end
-local function ready_roster()
-    local list,h,m,count={},0,0,0
-    local pendingH,pendingM,pendingCount=0,0,0
-    for _,ply in ipairs(player.GetAll()) do
-        if candidate(ply) then
-            list[#list+1]=ply
-            if ply:Team()==HUMAN then h=h+1 else m=m+1 end
-            if cfg().CountBots~=false or not ply:IsBot() then count=count+1 end
-        elseif player_valid(ply) and not duty(ply) and ply.HVM_PendingSelection and human_side(ply:Team()) then
-            if ply:Team()==HUMAN then pendingH=pendingH+1 else pendingM=pendingM+1 end
-            if cfg().CountBots~=false or not ply:IsBot() then pendingCount=pendingCount+1 end
+function round.ProfileChance(ply)
+    if not roles or not round.IsDriving() or not player_valid(ply) or duty(ply)
+        or HVM.AdminDuty and HVM.AdminDuty.IsRestricted and HVM.AdminDuty.IsRestricted(ply) then return {state="unavailable"} end
+    local state=snapshot();local rec=round.GetParticipant(ply)
+    if state.Phase==phase.PREPARATION then
+        if rec and rec.Team==MONSTER and (rec.Status=="selecting_monster" or rec.Status=="waiting_monster" or rec.Status=="spawning" or rec.Status=="alive") then
+            local history=roles.History[roles.Identity(ply)]
+            return {state="assigned",percent=100,waitRounds=history and history.Wait or 0}
         end
+        return {state="unavailable"}
     end
-    table.sort(list,function(a,b)return a:UserID()<b:UserID() end)
-    return list,h,m,count,pendingH,pendingM,pendingCount
-end
-local function sufficient(list,h,m,count)
-    return h>0 and m>0 and count>=math.floor(bounded(cfg().MinPlayers,2,2,128))
+    if not chance_stage(state) or driver.ProfileChancePhase~=state.Phase then return {state="unavailable"} end
+    local value=driver.ProfileChances and driver.ProfileChances[ply]
+    if not value then return {state="unavailable"} end
+    return {state=value.state,percent=value.percent,waitRounds=value.waitRounds}
 end
 local function spawn_record(rec)
     local ply=rec.Ply
     if not player_valid(ply) or duty(ply) or ply:UserID()~=rec.UserID then withdraw(rec,now());return false end
+    if round.IsRestricted(ply) then round.SuspendRestricted(ply,true,true);return false end
     local class=HVM.Classes.Get(rec.ClassID)
     local valid=class and class.Team==rec.Team and HVM.Classes.IsAvailable(class)
         and HVM.Classes.ValidateLoadout(class,rec.Loadout)
     if not valid or not equal_loadout(valid,rec.Loadout) then
         HVM.Log.Warn("[Round] Класс/способности изменились перед спавном: "..ply:Nick())
-        withdraw(rec,now());queue(ply,role_snapshot(rec));return false
+        withdraw(rec,now(),true);queue(ply,role_snapshot(rec));return false
     end
     if round.Downed then round.Downed.Clear(ply) end
     if round.Space then round.Space.Unlock(ply) end
@@ -470,6 +647,7 @@ local function spawn_record(rec)
     ply.HVM_HasChosenTeam=true
     ply.HVM_ChoosingTeam=false
     ply.HVM_PendingSelection=nil
+    ply.HVM_RoundQueuedJoin=nil;ply.HVM_RoundQueuedSelection=nil;ply.HVM_RoundWaitNotice=nil
     HVM.Teams.CloseForDuty(ply)
     ply:SetTeam(rec.Team)
     rec.ExpectedSerial=(ply.HVM_SpawnSerial or 0)+1
@@ -481,31 +659,46 @@ local function spawn_record(rec)
     permits[ply]=nil
     if not ok then
         HVM.Log.Warn("[Round] Spawn failed: "..tostring(err))
-        withdraw(rec,now());queue(ply,role_snapshot(rec));return false
+        withdraw(rec,now(),true);queue(ply,role_snapshot(rec));return false
     end
     return true
 end
 HVM.Events.Add("PlayerSpawned","HVM.Round.SpawnCommitted",function(ply,teamID)
     local rec=round.GetParticipant(ply)
     if not rec or rec.Status~="spawning" or teamID~=rec.Team or rec.ExpectedSerial~=ply.HVM_SpawnSerial then return end
+    if round.IsRestricted(ply) then round.SuspendRestricted(ply,true,true);return end
     local state=snapshot()
     if state.Phase~=phase.PREPARATION and state.Phase~=phase.ACTIVE then return end
     if not ply:Alive() then return end
     if ply.HVM_ClassID~=rec.ClassID or not equal_loadout(rec.Loadout,ply.HVM_ActiveAbilities) then
         HVM.Log.Warn("[Round] Фактический класс/способности не совпали с резервом: "..ply:Nick())
-        withdraw(rec,now());queue(ply,role_snapshot(rec));return
+        withdraw(rec,now(),true);queue(ply,role_snapshot(rec));return
     end
     set_status(rec,"alive")
     local valid=true
     if rec.Team==MONSTER and round.Space then
-        if state.Phase==phase.PREPARATION then valid=round.Space.Prepare(ply,rec,map_config())
+        if state.Phase==phase.PREPARATION and roles then
+            valid=round.Space.SpawnOutside(ply,rec,map_config())
+            if valid then valid=round.Space.Lock(ply,true,true) end
+        elseif state.Phase==phase.PREPARATION then valid=round.Space.Prepare(ply,rec,map_config())
         else valid=round.Space.SpawnOutside(ply,rec,map_config()) end
     elseif round.Space and round.Space.EnsureHuman then valid=round.Space.EnsureHuman(ply) end
     if not valid then
-        withdraw(rec,now())
+        withdraw(rec,now(),true)
         queue(ply,role_snapshot(rec))
     end
 end)
+-- Lifecycle provider failure: validate the exact outstanding server permit.
+-- Never use a generic Spawn() fallback for a committed body.
+function round.FailCommittedSpawn(ply,serial,teamID)
+    local rec=round.GetParticipant(ply)
+    if not rec or rec.Status~="spawning" or rec.ExpectedSerial~=serial or ply.HVM_SpawnSerial~=serial
+        or rec.Team~=teamID or ply:Team()~=teamID then return false end
+    local state=snapshot()
+    if state.Phase~=phase.PREPARATION and state.Phase~=phase.ACTIVE then return false end
+    withdraw(rec,now(),true);queue(ply,role_snapshot(rec))
+    return true
+end
 local function clear_buildings()
     if HVM.Building and HVM.Building.ClearRoundProps then HVM.Building.ClearRoundProps() end
 end
@@ -513,12 +706,17 @@ local function reset_transient()
     if round.Downed then round.Downed.ClearAll() end
     if round.Space then round.Space.Clear();round.Space.WarnReset() end
     if round.MapVote then round.MapVote.Cancel() end
+    if roles then roles.ClearDeclined() end
+    for _,ply in ipairs(player.GetAll()) do clear_free_observer(ply,not round.IsRestricted(ply)) end
     driver.GraceReady=nil;driver.ChangePending=nil;driver.ChangeDeadline=nil;driver.WarmupWaitUntil=nil
+    driver.ProfileChances=nil;driver.ProfileChanceAt=nil;driver.ProfileChancePhase=nil
+    driver.ReleaseStarted=nil;driver.SpawnQueue=nil;driver.ReleaseRetriesQueued=nil;driver.SelectionEnds=nil;driver.GraceEnds=nil;driver.ReplacementHardEnds=nil;driver.PracticeCleared=nil
+    if round.Space and round.Space.ClearMarkers then round.Space.ClearMarkers() end
     driver.FatalWaitUntil=nil
-    driver.ForceMatchEnd=nil;driver.LastWinner=nil;driver.LastFinal=nil
+    driver.ForceMatchEnd=nil;driver.LastWinner=nil;driver.LastFinal=nil;driver.AdminForcedRound=nil
 end
-local function restore_role(ply,saved)
-    if not player_valid(ply) or duty(ply) then return false end
+restore_role=function(ply,saved)
+    if not player_valid(ply) or duty(ply) or round.IsRestricted(ply) or roles and (not saved or saved.Team~=HUMAN) then return false end
     if ply.UnSpectate then ply:UnSpectate() end
     local class=saved and HVM.Classes.Get(saved.ClassID)
     if not class or class.Team~=saved.Team or not human_side(saved.Team)
@@ -536,10 +734,13 @@ local function restore_role(ply,saved)
     if not ok then HVM.Log.Warn("[Round] Не удалось вернуть класс: "..tostring(err)) end
     return ok
 end
-local function open_waiting()
+open_waiting=function()
     for _,ply in ipairs(player.GetAll()) do
-        if player_valid(ply) and not duty(ply) and ply.HVM_RoundQueuedJoin then
+        if player_valid(ply) and not duty(ply)
+            and not (HVM.AdminDuty and HVM.AdminDuty.IsRestricted and HVM.AdminDuty.IsRestricted(ply))
+            and ply.HVM_RoundQueuedJoin and (not round.UsesRoleLottery() or cfg().CountBots~=false or not ply:IsBot()) then
             local saved=ply.HVM_RoundQueuedSelection
+            if ply.HVM_TeamPickerOpen then HVM.Teams.CloseForDuty(ply) end
             ply.HVM_RoundQueuedJoin=nil;ply.HVM_RoundQueuedSelection=nil;ply.HVM_RoundWaitNotice=nil;ply.HVM_RoundWaitAngles=nil
             clear_public(ply)
             if not restore_role(ply,saved) then
@@ -563,12 +764,17 @@ local function restore_roster(restoreAll)
     reset_transient()
     for ply,rec in pairs(records) do
         if player_valid(ply) and ply:UserID()==rec.UserID then
+            -- Explicitly close the assigned picker before restoring a human
+            -- role, even if PREPARATION never reached the client's snapshot.
+            if rec.Team==MONSTER or ply.HVM_TeamPickerOpen then HVM.Teams.CloseForDuty(ply) end
+            if round.IsRestricted(ply) then round.SuspendRestricted(ply,true,true) end
             clear_public(ply)
-            if not duty(ply) and (restoreAll or rec.Status=="dead" or rec.Status=="downed"
+            if not duty(ply) and not round.IsRestricted(ply) and not ply.HVM_RoundRestrictedReturn and (restoreAll or roles and rec.Team==MONSTER or rec.Status=="dead" or rec.Status=="downed"
                 or rec.Status=="respawning" or rec.Status=="spawning" or not ply:Alive()
                 or ply:Team()==TEAM_SPECTATOR or ply:Team()==TEAM_UNASSIGNED) then
                 ply.HVM_RoundQueuedJoin=true
-                ply.HVM_RoundQueuedSelection=ply.HVM_RoundQueuedSelection or role_snapshot(rec)
+                if roles then ply.HVM_RoundQueuedSelection=human_preference(ply)
+                else ply.HVM_RoundQueuedSelection=ply.HVM_RoundQueuedSelection or role_snapshot(rec) end
             end
         end
         records[ply]=nil
@@ -580,36 +786,79 @@ end
 local function abort_start(reason)
     HVM.Log.Warn("[Round] "..reason)
     round.CancelStart()
-    new_queue_boundary(false) -- not a played round; retry edits without rotation
-    restore_roster()
+    if roles then roles.RecordAbortedDeclines() end
+    restore_roster(true)
     clear_buildings()
+    if roles then driver.RetryNotBefore=now()+bounded((cfg().Roles or {}).RetryBackoffSeconds,5,1,20) end
 end
 local function begin_grace(list)
-    if not round.SetPhase(phase.PREPARATION,0) then return end
-    clear_buildings()
+    -- Only the actual draw/spawn needs a stable order. Never sort during polling.
+    table.sort(list,function(a,b)return a:UserID()<b:UserID() end)
+    local started=now()
+    if not round.SetPhase(phase.PREPARATION,roles and selection_hard_end(started)-started or 0,roles and "selection" or "grace") then return end
+    if not roles then clear_buildings() end
     local current=snapshot()
     driver.GraceReady=false
     driver.SpawnDeadline=now()+bounded(cfg().SpawnTimeout,6,1,30)
+    local picked,chances
+    if roles then
+        driver.Nonce=(driver.Nonce or 0)+1
+        driver.SelectionEnds=selection_hard_end(started)
+        driver.ReplacementHardEnds=selection_hard_end(driver.SelectionEnds,true)
+        driver.DesiredMonsters=roles.Capacity(#list)
+        driver.Replacements=0
+        picked,chances=roles.Draw(list,driver.DesiredMonsters)
+        driver.Planned=roles.Planned(list,driver.Completed)
+        if round.SetPlannedRounds then round.SetPlannedRounds(driver.Planned) end
+    end
     -- Commit the entire roster before the first spawn event can complete.
     for _,ply in ipairs(list) do
         local rec={Ply=ply,UserID=ply:UserID(),Round=current.Round,Team=ply:Team(),ClassID=ply.HVM_ClassID,
-            Loadout=HVM.Classes.ValidateLoadout(HVM.Classes.Get(ply.HVM_ClassID),ply.HVM_AbilityLoadout),
+            Identity=roles and roles.Identity(ply),Bot=ply:IsBot(),Loadout=HVM.Classes.ValidateLoadout(HVM.Classes.Get(ply.HVM_ClassID),ply.HVM_AbilityLoadout),
+            RefusedMonster=roles and roles.IsLotteryExcluded(ply) or nil,
             Status="spawning",Stats={Kills=0,Deaths=0,Damage=0,Healing=0,Revives=0,Repairs=0,Survival=0}}
+        if roles and picked[ply] then
+            rec.Team=MONSTER;rec.ClassID=nil;rec.Loadout=nil;rec.Nonce=driver.Nonce;rec.EntryEnds=entry_end(started);rec.SelectionEnds=rec.EntryEnds;rec.SelectionHardEnds=driver.SelectionEnds;rec.SelectionWindow=selection_seconds()
+        end
         records[ply]=rec
-        set_status(rec,"spawning")
+        set_status(rec,roles and (picked[ply] and "selecting_monster" or "alive") or "spawning")
+        if roles and ply.SetNW2Int then ply:SetNW2Int("HVM.Round.MonsterChance",math.floor((chances[ply] or 0)*100+.5)) end
     end
-    for _,ply in ipairs(list) do spawn_record(records[ply]) end
+    quarantine_nonparticipants()
+    for _,ply in ipairs(list) do
+        local rec=records[ply]
+        if roles and rec.Team==MONSTER then
+            fixed_monster(ply,rec)
+            if not ply:IsBot() then HVM.Teams.OpenPicker(ply) end
+        elseif not roles then spawn_record(rec) end
+    end
     HVM.Teams.BroadcastPickerState()
 end
 local function reconcile(at,state)
+    for _,ply in ipairs(player.GetAll()) do
+        if ply.HVM_RoundRestrictedReturn and not round.IsRestricted(ply) then round.ResumeRestricted(ply) end
+    end
+    quarantine_nonparticipants()
     for ply,rec in pairs(records) do
+        if rec.RestrictedFrozen and not round.IsRestricted(ply) then round.ResumeRestricted(ply) end
         if rec.Status~="withdrawn" then
-            if not player_valid(ply) or ply:UserID()~=rec.UserID or duty(ply)
-                or (rec.Status~="dead" and ply:Team()~=rec.Team) then
+            if player_valid(ply) and not duty(ply) and round.IsRestricted(ply) then
+                local jailed=HVM.AdminDuty and HVM.AdminDuty.IsJailed and HVM.AdminDuty.IsJailed(ply)
+                if state.Phase==phase.ACTIVE and not jailed and (rec.Status=="alive" or rec.Status=="downed") and not ply:Alive() then
+                    round.HandleDeath(ply,game.GetWorld())
+                end
+                round.SuspendRestricted(ply,jailed==true)
+            elseif not player_valid(ply) or ply:UserID()~=rec.UserID or duty(ply)
+                or (rec.Status~="dead" and not awaiting(rec) and ply:Team()~=rec.Team) then
                 withdraw(rec,at)
+            elseif awaiting(rec) then
+                if ply:Team()~=TEAM_SPECTATOR or ply:Alive() then fixed_monster(ply,rec)
+                elseif ply.GetObserverMode and ply:GetObserverMode()~=OBS_MODE_FIXED or ply.GetObserverTarget and IsValid(ply:GetObserverTarget()) then
+                    ply:Spectate(OBS_MODE_FIXED);ply:SpectateEntity(NULL)
+                end
             elseif rec.Status=="spawning" and at>=(rec.SpawnDeadline or math.huge) then
                 HVM.Log.Warn("[Round] Не завершился спавн "..ply:Nick())
-                withdraw(rec,at);queue(ply,role_snapshot(rec))
+                withdraw(rec,at,true);queue(ply,role_snapshot(rec))
             elseif state.Phase==phase.ACTIVE and rec.Status=="respawning" and at>=(rec.RespawnAt or math.huge)
                 and at<state.EndsAt then spawn_record(rec)
             elseif (rec.Status=="alive" or rec.Status=="downed") and not ply:Alive() then
@@ -622,11 +871,12 @@ local function reconcile(at,state)
                 -- participant; legitimate AutoRefresh keeps the rescue timer.
                 HVM.Log.Warn("[Round] Не найдено состояние ранения: "..ply:Nick())
                 round.Bleedout(ply,rec.DownAttacker)
-            elseif rec.Status=="dead" and ply:Team()==TEAM_SPECTATOR then
-                ensure_observer(ply,rec,true)
+            elseif rec.Status=="dead" then
+                if not ensure_free_observer(ply) then clear_free_observer(ply,not round.IsRestricted(ply)) end
             end
         end
     end
+    if state.Phase==phase.ACTIVE then activate_free_observers() end
 end
 local function counts(cutoff)
     local h,m,spawning,hDead,mPotential,readyCount,mDead=0,0,0,0,0,0,0
@@ -654,7 +904,211 @@ local function counts(cutoff)
     end
     return h,m,spawning,hDead,mPotential,readyCount,mDead
 end
+local function choose_default(rec)
+    local list={}
+    for _,class in ipairs(HVM.Classes.List(MONSTER)) do
+        if HVM.Classes.IsAvailable(class) and not (rec.Tried and rec.Tried[class.ID]) then
+            local loadout=HVM.Classes.ValidateLoadout(class,{})
+            if loadout then list[#list+1]={ClassID=class.ID,Loadout=loadout} end
+        end
+    end
+    if #list==0 then return false end
+    local selected=list[math.random(#list)]
+    rec.ClassID,rec.Loadout=selected.ClassID,selected.Loadout
+    rec.Confirmed=true;rec.SelectionReady=true
+    local class=HVM.Classes.Get(rec.ClassID)
+    if util and util.PrecacheModel and class and type(class.Model)=="string" and class.Model~="" then util.PrecacheModel(class.Model) end
+    set_status(rec,"waiting_monster")
+    return true
+end
+-- Check the exact ratio on *this* ready roster, never the older lottery size.
+local function confirmed_roster(includeWaitingHumans)
+    local humans,reserved=0,0
+    for _,rec in pairs(records) do
+        if rec.Team==MONSTER and rec.Status=="waiting_monster" and rec.Confirmed and not round.IsRestricted(rec.Ply) then reserved=reserved+1
+        elseif rec.Team==HUMAN and not round.IsRestricted(rec.Ply) and (rec.Status=="alive" or includeWaitingHumans and rec.Status=="waiting_human") then humans=humans+1 end
+    end
+    local total=humans+reserved
+    return humans>=1 and reserved>=1 and total>=math.floor(bounded(cfg().MinPlayers,2,2,128)) and reserved==roles.Capacity(total)
+end
+local RELEASE_INTERVAL=.1
+local function release_entries(retry)
+    local entries={}
+    for ply,rec in pairs(records) do
+        if rec.Team==MONSTER and rec.Confirmed and player_valid(ply) and not duty(ply) and not round.IsRestricted(ply)
+            and (not retry and rec.Status=="waiting_monster" or retry and rec.Status=="withdrawn" and rec.RetryEligible and not rec.Retried) then
+            if retry then
+                rec.Retried=true;rec.RetryEligible=nil
+                if ply:IsBot() then
+                    rec.Tried={[rec.ClassID]=true}
+                    choose_default(rec)
+                else
+                    local class=HVM.Classes.Get(rec.ClassID)
+                    if class and HVM.Classes.IsAvailable(class) then set_status(rec,"waiting_monster") end
+                end
+            end
+            if rec.Status=="waiting_monster" then
+                if retry then fixed_monster(ply,rec) end
+                entries[#entries+1]={Rec=rec,Round=rec.Round,Nonce=rec.Nonce,ClassID=rec.ClassID,Serial=ply.HVM_SpawnSerial,ExpectedTeam=ply:Team()}
+            end
+        end
+    end
+    table.sort(entries,function(a,b)return a.Rec.UserID<b.Rec.UserID end)
+    return entries
+end
+local function release_step(at)
+    local q=driver.SpawnQueue
+    if not q or q.NextIndex>#q.Entries then return false end
+    if at+1e-6<q.NextAt then return true end
+    -- At most one actual body start per tick. Validation is repeated just
+    -- before dequeue, since a pending reservation may have disconnected.
+    local entry=q.Entries[q.NextIndex]
+    q.NextIndex=q.NextIndex+1;q.NextAt=at+RELEASE_INTERVAL
+    local rec=entry.Rec
+    local ply=rec.Ply
+    if round.GetParticipant(ply)==rec and not round.IsRestricted(ply) and rec.Status=="waiting_monster" and rec.Confirmed
+        and rec.Round==entry.Round and rec.Nonce==entry.Nonce and rec.ClassID==entry.ClassID
+        and ply.HVM_SpawnSerial==entry.Serial and ply:Team()==entry.ExpectedTeam then
+        spawn_record(rec)
+    elseif rec.Status=="waiting_monster" then
+        if round.IsRestricted(ply) then round.SuspendRestricted(ply,true,true)
+        else
+            withdraw(rec,at)
+            if player_valid(ply) and not duty(ply) then queue(ply,role_snapshot(rec)) end
+        end
+    end
+    return true
+end
+local function role_grace_tick(at)
+    reconcile(at,snapshot())
+    if round.Space then round.Space.Tick() end
+    local stage=round.GetPreparationStage(snapshot())
+    if stage=="selection" then
+        local selecting=false
+        for ply,rec in pairs(records) do
+            if rec.Status=="selecting_monster" then
+                if ply:IsBot() then
+                    if not choose_default(rec) then withdraw(rec,at);queue(ply,role_snapshot(rec)) end
+                    HVM.Teams.CloseForDuty(ply)
+                elseif at>=rec.SelectionEnds then decline_monster(rec,at)
+                else selecting=true end
+            end
+        end
+        local reserved,humanTotal=0,0;local candidates={}
+        for ply,rec in pairs(records) do
+            if rec.HumanFallbackFailed then abort_start("Раунд отменён: не найден класс человека.");return end
+            if rec.Team==MONSTER and rec.Status~="withdrawn" then reserved=reserved+1
+            elseif rec.Team==HUMAN and (rec.Status=="alive" or rec.Status=="waiting_human") and player_valid(ply) and not duty(ply) then
+                humanTotal=humanTotal+1
+                if rec.Status=="alive" and not round.IsRestricted(ply) and not rec.RefusedMonster and not roles.IsLotteryExcluded(ply) then candidates[#candidates+1]=ply end
+            end
+        end
+        if humanTotal==0 then abort_start("Раунд отменён: не осталось людей.");return end
+        local target=roles.Capacity(reserved+humanTotal)
+        local missing=math.min(math.max(0,target-reserved),#candidates,humanTotal-1)
+        -- One replacement wave, after the first assignments resolve. The
+        -- absolute deadline is fixed at initial reservation, never slid.
+        if missing>0 and not selecting and (driver.Replacements or 0)<1 and at<driver.ReplacementHardEnds then
+            driver.Replacements=1
+            driver.Nonce=driver.Nonce+1
+            local selected,chances=roles.Draw(candidates,missing)
+            for ply,chance in pairs(chances) do if ply.SetNW2Int then ply:SetNW2Int("HVM.Round.MonsterChance",math.floor(chance*100+.5)) end end
+            for ply in pairs(selected) do
+                local rec=records[ply]
+                rec.Team=MONSTER;rec.ClassID=nil;rec.Loadout=nil;rec.Nonce=driver.Nonce;rec.Confirmed=nil
+                rec.SelectionHardEnds=math.min(selection_hard_end(at,true),driver.ReplacementHardEnds)
+                rec.EntryEnds=math.min(entry_end(at),rec.SelectionHardEnds)
+                rec.SelectionEnds=rec.EntryEnds;rec.SelectionReady=nil
+                rec.SelectionWindow=bounded((cfg().Roles or {}).ReplacementSelectionSeconds,selection_seconds(),5,30)
+                set_status(rec,"selecting_monster");fixed_monster(ply,rec)
+                if not ply:IsBot() then HVM.Teams.OpenPicker(ply) end
+            end
+        end
+        local deadline=at
+        for _,rec in pairs(records) do
+            if rec.Status=="selecting_monster" then deadline=math.max(deadline,rec.SelectionEnds) end
+        end
+        if deadline>at then round.SetDeadline(deadline);return end
+        if not confirmed_roster(true) then abort_start("Раунд отменён: не хватило подтверждённых ролей.");return end
+        driver.SpawnDeadline=at+bounded(cfg().SpawnTimeout,6,1,30)
+        if not round.SetPreparationStage("setup",driver.SpawnDeadline) then return end
+        if not driver.PracticeCleared then driver.PracticeCleared=true;clear_buildings() end
+        if round.Space and round.Space.PlanSpawns then round.Space.PlanSpawns(map_config(),roles.Capacity(humanTotal+reserved)) end
+        -- Only this boundary consumes training equipment and props. The
+        -- actual grace begins after every retained human is ready.
+        for ply,rec in pairs(records) do
+            if rec.Team==HUMAN and not round.IsRestricted(ply) and (rec.Status=="alive" or rec.Status=="waiting_human") then
+                rec.SetupRequired=true
+                local pref=human_preference(ply)
+                if pref then rec.ClassID,rec.Loadout=pref.ClassID,pref.Loadout;spawn_record(rec)
+                else withdraw(rec,at);queue(ply,role_snapshot(rec)) end
+            end
+        end
+        return
+    elseif stage=="setup" then
+        local _,_,spawning=counts()
+        if spawning>0 and at<driver.SpawnDeadline then return end
+        for _,rec in pairs(records) do
+            if rec.SetupRequired and rec.Status~="alive" then abort_start("Раунд отменён: не завершилась подготовка человека.");return end
+        end
+        if not confirmed_roster() then abort_start("Раунд отменён: не хватило людей после подготовки.");return end
+        round.SetPreparationStage("reveal",at+bounded((cfg().Roles or {}).HumanRevealSeconds,3,0,10))
+        return
+    elseif stage=="reveal" then
+        if not confirmed_roster() then abort_start("Раунд отменён: состав изменился при распределении ролей.");return end
+        if at<snapshot().EndsAt then return end
+        driver.GraceEnds=at+bounded(map_config().Grace,duration("preparation",20,0,180),0,180)
+        if round.SetPreparationStage("grace",driver.GraceEnds) and round.Space and round.Space.Advertise then round.Space.Advertise(map_config()) end
+        return
+    elseif stage=="grace" then
+        if not confirmed_roster() then abort_start("Раунд отменён: состав изменился во время форы.");return end
+        if at<snapshot().EndsAt then return end
+        driver.ReleaseStarted=true
+        local entries=release_entries(false)
+        local timeout=bounded(cfg().SpawnTimeout,6,1,30)
+        -- Initial + one retry batch, scheduling slack and per-record
+        -- timeout. This is an absolute cap, never extended by a callback.
+        driver.SpawnDeadline=at+2*timeout+2*#entries*RELEASE_INTERVAL+2
+        if not round.SetPreparationStage("release",driver.SpawnDeadline) then return end
+        driver.SpawnQueue={Entries=entries,NextIndex=1,NextAt=at}
+        release_step(at)
+        return
+    elseif stage~="release" then return end
+    if at>=driver.SpawnDeadline then abort_start("Раунд отменён: истёк срок загрузки монстров.");return end
+    if release_step(at) then return end
+    local h,m,spawning=counts()
+    if spawning>0 then return end
+    if not driver.ReleaseRetriesQueued then
+        driver.ReleaseRetriesQueued=true
+        local retries=release_entries(true)
+        if #retries>0 then
+            driver.SpawnQueue={Entries=retries,NextIndex=1,NextAt=at}
+            release_step(at)
+            return
+        end
+    end
+    driver.SpawnQueue=nil
+    if h==0 or m==0 or h+m<math.floor(bounded(cfg().MinPlayers,2,2,128)) or m~=roles.Capacity(h+m) then
+        abort_start("Раунд отменён: нет безопасного состава после спавна.");return
+    end
+    local hunt=bounded(map_config().Duration,duration("active",600,10,3600),10,3600)
+    if round.SetPhase(phase.ACTIVE,hunt) then
+        driver.Attempted=driver.Attempted+1
+        roles.Commit(records)
+        if HVM.Stats and HVM.Stats.RoundStarted then HVM.Stats.RoundStarted(records) end
+        activate_free_observers()
+        for ply,rec in pairs(records) do
+            if rec.Team==HUMAN and rec.Status=="alive" then rec.AliveSince=at
+            elseif rec.Team==MONSTER and rec.Status=="alive" and round.Space then
+                if round.Space.RecordRisk then round.Space.RecordRisk(ply,records) end
+                round.Space.Unlock(ply)
+            end
+        end
+        if round.Space and round.Space.ClearMarkers then round.Space.ClearMarkers() end
+    end
+end
 local function grace_tick(at)
+    if roles then return role_grace_tick(at) end
     reconcile(at,snapshot())
     if round.Space then round.Space.Tick() end
     local h,m,spawning,_,_,readyCount=counts()
@@ -682,6 +1136,8 @@ local function grace_tick(at)
     end
     local hunt=bounded(map_config().Duration,duration("active",600,10,3600),10,3600)
     if round.SetPhase(phase.ACTIVE,hunt) then
+        if HVM.Stats and HVM.Stats.RoundStarted then HVM.Stats.RoundStarted(records) end
+        activate_free_observers()
         for _,rec in pairs(records) do if rec.Team==HUMAN and rec.Status=="alive" then rec.AliveSince=at end end
     end
 end
@@ -689,22 +1145,55 @@ local function finish(winner,at)
     local state=snapshot()
     if state.Phase~=phase.ACTIVE then return end
     local cutoff=math.min(at,state.EndsAt)
-    for _,rec in pairs(records) do pause_alive(rec,cutoff) end
+    local competitive=not driver.AdminForcedRound and not driver.ForceMatchEnd and winner~="none"
+    local tainted=driver.CompetitiveTainted or driver.AdminForcedRound or driver.ForceMatchEnd
     local h,m=state.HumanScore,state.MonsterScore
     if winner=="humans" then h=math.min(65535,h+1)
     elseif winner=="monsters" then m=math.min(65535,m+1) end
-    if winner~="none" then driver.Completed=driver.Completed+1 end
-    driver.LastWinner=winner
-    driver.LastFinal=driver.ForceMatchEnd==true or driver.Completed>=series_limit()
-    round.SetScores(h,m)
-    round.SetPhase(phase.FINISHED,duration("finished",15,3,120))
+    local completed=driver.Completed+(winner~="none" and 1 or 0)
+    local planned=driver.Planned
+    if roles then
+        local eligible={}
+        for _,ply in ipairs(player.GetAll()) do
+            if player_valid(ply) and not duty(ply) and not round.IsRestricted(ply) and not ply.HVM_RoundRestrictedReturn and (cfg().CountBots~=false or not ply:IsBot()) and human_preference(ply) then eligible[#eligible+1]=ply end
+        end
+        planned=roles.Planned(eligible,completed)
+    end
+    local final=driver.ForceMatchEnd==true or completed>=(planned or series_limit())
+        or roles and driver.Attempted>=math.floor(bounded((cfg().DynamicRounds or {}).Max,6,1,20))
+    -- Publish exactly once. Failure does not alter scores, consume a round,
+    -- finalize persistent statistics or leave a fake result packet behind.
+    if not round.Finish(duration("finished",15,3,120),h,m,planned) then return end
+    driver.Completed=completed;driver.Planned=planned
+    driver.CompetitiveTainted=tainted
+    driver.LastWinner=winner;driver.LastFinal=final
+    for _,rec in pairs(records) do pause_alive(rec,cutoff) end
+    -- The phase already closes combat, movement and interactions. Send the
+    -- matching private result before slower object/collision cleanup; the
+    -- latter still completes synchronously in this same server tick.
+    if round.Results then
+        local ok,err=pcall(round.Results.Publish,records,snapshot(),winner,final)
+        if not ok then HVM.Log.Warn("[Round] Results publish failed: "..tostring(err)) end
+    end
+    if HVM.Stats and HVM.Stats.RoundFinished then HVM.Stats.RoundFinished(records,winner,{Competitive=competitive,Cutoff=cutoff}) end
+    if roles and competitive then
+        for ply,rec in pairs(records) do
+            if rec.Risk and not rec.RiskAwarded and rec.HVMStatsRun and rec.HVMStatsRun.Competitive and rec.Status=="alive" and player_valid(ply) and not ply:IsBot() and not duty(ply) and HVM.Stats then
+                rec.RiskAwarded=true;rec.RiskXP=math.floor(bounded((cfg().Risk or {}).XP,50,0,10000))
+                HVM.Stats.Add(ply,"xp",rec.RiskXP)
+                if rec.RiskXP>0 then ply:ChatPrint("Опасная зона: вы выжили! +"..rec.RiskXP.." XP") end
+            end
+        end
+    end
+    driver.AdminForcedRound=nil
+    if final and HVM.Stats and HVM.Stats.MatchFinished then HVM.Stats.MatchFinished(not tainted) end
+    for _,ply in ipairs(player.GetAll()) do clear_free_observer(ply,not round.IsRestricted(ply)) end
     if round.Downed then round.Downed.ClearAll() end
     for ply,rec in pairs(records) do
-        if round.Space and round.GetParticipant(ply)==rec and ply:Alive()
+        if round.Space and round.GetParticipant(ply)==rec and not round.IsRestricted(ply) and ply:Alive()
             and (rec.Status=="alive" or rec.Status=="downed") then round.Space.Lock(ply,false,true) end
     end
     clear_buildings()
-    if round.Results then round.Results.Publish(records,snapshot(),winner,driver.LastFinal) end
 end
 
 -- SAM commands only request the standard authoritative transition; they
@@ -715,6 +1204,7 @@ function round.AdminEndRound()
     local at=now()
     if snapshot().EndsAt<=at then return false,"Раунд уже завершается." end
     if not round.SetDeadline(at) then return false,"Не удалось завершить раунд." end
+    driver.AdminForcedRound=true;driver.CompetitiveTainted=true
     return true,"Текущий раунд завершается. Сейчас появятся итоги."
 end
 function round.AdminEndMatch()
@@ -730,13 +1220,14 @@ function round.AdminEndMatch()
         if not round.SetDeadline(now()+duration("finished",15,3,120)) then
             return false,"Не удалось показать итоги матча."
         end
-        driver.ForceMatchEnd=true;driver.LastFinal=true
+        driver.ForceMatchEnd=true;driver.LastFinal=true;driver.CompetitiveTainted=true
+        if HVM.Stats and HVM.Stats.MatchFinished then HVM.Stats.MatchFinished(false) end
         if round.Results then round.Results.Publish(records,snapshot(),driver.LastWinner or "none",true) end
     else
         if state.EndsAt>now() and not round.SetDeadline(now()) then
             return false,"Не удалось завершить матч."
         end
-        driver.ForceMatchEnd=true
+        driver.ForceMatchEnd=true;driver.CompetitiveTainted=true
     end
     return true,"Матч завершается: итоговый счёт, затем голосование за карту."
 end
@@ -780,20 +1271,26 @@ local function hunt_tick(at)
     end
 end
 local function next_round(resetMap)
-    if resetMap then driver.Completed=0;round.ResetMapCounters() else round.Reset(true) end
-    new_queue_boundary(true) -- only a genuinely finished hunt opens rotation
-    restore_roster()
+    if resetMap then
+        driver.CompetitiveTainted=nil
+        if HVM.Stats and HVM.Stats.ResetMatch then HVM.Stats.ResetMatch() end
+    end
+    if resetMap then driver.Completed=0;driver.Attempted=0;driver.Planned=nil;driver.RetryNotBefore=nil;if roles then roles.Reset() end;round.ResetMapCounters() else round.Reset(true) end
+    restore_roster(roles~=nil)
 end
 local function finish_tick(at,state)
     if round.Space then round.Space.Tick() end
     if at<state.EndsAt then return end
-    if driver.ForceMatchEnd or driver.Completed>=series_limit() then
+    if driver.ForceMatchEnd or driver.LastFinal or driver.Completed>=series_limit() then
         if round.MapVote then
             driver.VoteID=(driver.VoteID+1)%4294967295
             if driver.VoteID==0 then driver.VoteID=1 end
             local seconds=bounded((cfg().Vote or {}).Seconds,30,5,120)
             if round.MapVote.Begin(driver.VoteID,seconds) then
                 round.SetPhase(phase.MAPVOTE,seconds)
+                for _,ply in ipairs(player.GetAll()) do
+                    if player_valid(ply) and ply.HVM_TeamPickerOpen then HVM.Teams.CloseForDuty(ply) end
+                end
                 local ending=round.MapVote.GetEndsAt()
                 if ending then round.SetDeadline(ending) end
                 return
@@ -822,48 +1319,101 @@ local function vote_tick(at)
     elseif choice==false then next_round(true) end
 end
 
+local function ensure_spectator_team()
+    if driver.SpectatorReady then return end
+    local spectator=round.GetSpectatorConfig()
+    if spectator then
+        team.SetUp(spectator.ID,spectator.Name,spectator.Color,false)
+        driver.SpectatorReady=true
+    end
+end
+local function normalize_free_monsters()
+    if not roles then return end
+    for _,ply in ipairs(player.GetAll()) do
+        if player_valid(ply) and not duty(ply)
+            and not (HVM.AdminDuty and HVM.AdminDuty.IsRestricted and HVM.AdminDuty.IsRestricted(ply))
+            and ply:Team()==MONSTER then
+            local pref=roster.PreferenceOrDefault(ply)
+            -- Supersede any deferred free-mode body transaction before
+            -- restoring the human preference via the ordinary spawn path.
+            ply.HVM_SpawnSerial=(ply.HVM_SpawnSerial or 0)+1
+            ply.HVM_PendingSelection=nil;ply.HVM_LoadoutPending=nil
+            if cfg().CountBots==false and ply:IsBot() then
+                queue(ply,pref,true)
+                internal_kill(ply);ply:SetTeam(TEAM_SPECTATOR);ply:Spectate(OBS_MODE_FIXED);ply:SpectateEntity(NULL)
+            else
+                ply.HVM_RoundQueuedJoin=true;ply.HVM_RoundQueuedSelection=pref
+            end
+        end
+    end
+end
 function driver.Initialize()
     if driver.Ready then return end
     driver.Ready=true
     if round.IsDriving() then
-        local spectator=round.GetSpectatorConfig()
-        if spectator then team.SetUp(spectator.ID,spectator.Name,spectator.Color,false) end
+        ensure_spectator_team()
         round.ResetMapCounters()
+        driver.WasDriving=true
     end
 end
 function driver.Tick(at)
     at=at or now()
     if not round.IsDriving() then
         if driver.WasDriving then
-            driver.WasDriving=false;driver.Completed=0
-            round.PublishIdle();new_queue_boundary(false);restore_roster(true);clear_buildings()
+            driver.WasDriving=false;driver.Completed=0;driver.Attempted=0;driver.Planned=nil;driver.RetryNotBefore=nil;if roles then roles.Reset() end
+            driver.CompetitiveTainted=nil
+            if HVM.Stats and HVM.Stats.ResetMatch then HVM.Stats.ResetMatch() end
+            round.PublishIdle();restore_roster(true);clear_buildings()
         end
-        if round.Queue then round.Queue.ApplyBoundary(driver.QueueBoundary,false) end
+        -- A manual phase can end after SAM has lifted a restriction. Restore
+        -- only explicit deferred restriction returns, never unrelated roles.
+        for _,ply in ipairs(player.GetAll()) do
+            if ply.HVM_RoundRestrictedReturn and not round.IsRestricted(ply) and round.CanChoose(ply) then round.ResumeRestricted(ply) end
+        end
         return
+    end
+    ensure_spectator_team()
+    if not driver.WasDriving then
+        -- A manual/free mode may have left an unrelated phase or picker.
+        -- Begin an automatic series cleanly on the next safe driver tick.
+        round.ResetMapCounters()
+        for _,ply in ipairs(player.GetAll()) do
+            if player_valid(ply) and not duty(ply)
+                and not (HVM.AdminDuty and HVM.AdminDuty.IsRestricted and HVM.AdminDuty.IsRestricted(ply))
+                and ply.HVM_TeamPickerOpen then
+                HVM.Teams.CloseForDuty(ply)
+                if ply:Team()==TEAM_UNASSIGNED and not ply.HVM_PendingSelection then HVM.Teams.OpenPicker(ply) end
+            end
+        end
     end
     driver.WasDriving=true
     if driver.Cleaning then return end
     local state=snapshot()
+    refresh_profile_chances(at,state)
     if state.Phase==phase.IDLE or state.Phase==phase.WARMUP then
+        for _,ply in ipairs(player.GetAll()) do
+            if ply.HVM_RoundRestrictedReturn and not round.IsRestricted(ply) then round.ResumeRestricted(ply) end
+        end
+        normalize_free_monsters()
         open_waiting()
-        -- A queue transaction owns its exact pending selection until it
-        -- commits or safely rolls back. Never snapshot a half-switched body.
-        if round.Queue and round.Queue.ApplyBoundary(driver.QueueBoundary,driver.QueueRotation==true) then return end
-        local list,h,m,count,pendingH,pendingM,pendingCount=ready_roster()
+        local list,h,m,count,pendingH,pendingM,pendingCount=roster.Ready()
         if state.Phase==phase.IDLE then
             driver.WarmupWaitUntil=nil
-            if sufficient(list,h,m,count) then round.Begin(duration("warmup",15,1,120),true) end
+            if (not roles or at>=(driver.RetryNotBefore or 0)) and roster.Sufficient(list,h,m,count) then
+                if roles then driver.Planned=roles.Planned(list,driver.Completed);if round.SetPlannedRounds then round.SetPlannedRounds(driver.Planned) end end
+                round.Begin(duration("warmup",15,1,120),true)
+            end
         else
-            local ready=sufficient(list,h,m,count)
+            local ready=roster.Sufficient(list,h,m,count)
             local pending=pendingH+pendingM>0
-            local possible=sufficient(list,h+pendingH,m+pendingM,count+pendingCount)
-            if not ready and not (pending and possible) then
+            local possible=not ready and pending and roster.Sufficient(list,h+pendingH,m+pendingM,count+pendingCount)
+            if not ready and not possible then
                 driver.WarmupWaitUntil=nil;round.CancelStart()
             elseif at>=state.EndsAt then
                 if pending then
                     driver.WarmupWaitUntil=driver.WarmupWaitUntil or (state.EndsAt+bounded(cfg().SpawnTimeout,6,1,30))
                     if at>=driver.WarmupWaitUntil then driver.WarmupWaitUntil=nil;round.CancelStart() end
-                elseif ready then driver.WarmupWaitUntil=nil;driver.QueueRotation=false;begin_grace(list) end
+                elseif ready then driver.WarmupWaitUntil=nil;begin_grace(list) end
             end
         end
     elseif state.Phase==phase.PREPARATION then grace_tick(at)
@@ -884,20 +1434,24 @@ end)
 -- after cleanup, and never respawn a duty administrator.
 hook.Add("PreCleanupMap","HVM.Round.PreCleanup",function()
     if not round.IsDriving() then return end
-    driver.Cleaning=true
-    new_queue_boundary(false)
+    driver.Cleaning=true;driver.CompetitiveTainted=nil
+    if HVM.Stats and HVM.Stats.ResetMatch then HVM.Stats.ResetMatch() end
     reset_transient()
     local state=snapshot()
     if state.Phase==phase.WARMUP or state.Phase==phase.PREPARATION then round.CancelStart()
     else round.Reset(true) end
     for _,ply in ipairs(player.GetAll()) do
-        if player_valid(ply) and not duty(ply) then
+        if player_valid(ply) and not duty(ply) and round.IsRestricted(ply) then
+            round.SuspendRestricted(ply,true,true)
+        elseif player_valid(ply) and not duty(ply) then
             local rec=records[ply]
-            local desired=role_snapshot(rec)
-            if not desired and human_side(ply:Team()) then
+            local desired
+            if roles then desired=human_preference(ply) else desired=role_snapshot(rec) end
+            if not roles and not desired and human_side(ply:Team()) then
                 desired={Team=ply:Team(),ClassID=ply.HVM_ClassID,Loadout=ply.HVM_AbilityLoadout}
             end
-            if desired then
+            if desired or roles and (rec or human_side(ply:Team())) then
+                if ply.HVM_TeamPickerOpen or rec and rec.Team==MONSTER then HVM.Teams.CloseForDuty(ply) end
                 -- Invalidate an old provider transaction before engine cleanup.
                 ply.HVM_SpawnSerial=(ply.HVM_SpawnSerial or 0)+1
                 HVM.Monsters.Cleanup(ply)
@@ -920,7 +1474,10 @@ hook.Add("PlayerDisconnected","HVM.Round.Disconnect",function(ply)
 end)
 hook.Add("OnPlayerChangedTeam","HVM.Round.DutyTransition",function(ply,old,new)
     local rec=records[ply]
-    if round.IsDriving() and rec and HVM.Teams.IsAdministrativeTeam(new) then withdraw(rec,now()) end
+    if round.IsDriving() and HVM.Teams.IsAdministrativeTeam(new) then
+        clear_free_observer(ply,false)
+        if rec then withdraw(rec,now()) end
+    end
 end)
 hook.Add("PlayerSilentDeath","HVM.Round.SilentDeath",function(ply)
     if ply.HVM_RoundInternalDeath or not round.IsDriving() then return end
@@ -942,22 +1499,22 @@ hook.Add("PlayerSilentDeath","HVM.Round.SilentDeath",function(ply)
 end)
 hook.Remove("KeyPress","HVM.Round.SpectatorCycle") -- migrate older hot-reload hook
 hook.Add("StartCommand","HVM.Round.RestrictInput",function(ply,cmd)
+    if round.ApplyRestriction(ply,cmd) then return end
     if not round.IsDriving() or duty(ply) then ply.HVM_RoundInputAngle=nil return end
-    local rec=round.GetParticipant(ply)
-    local locked,look,angles=round.GetInputLock(ply)
-    if locked and not look and rec and rec.Status=="dead" and ply:Team()==TEAM_SPECTATOR then
-        -- Consume native observer controls before they can select an enemy
-        -- or free roaming. Orbit/look remains available on the allowed ally.
-        local forward=cmd.KeyDown and cmd:KeyDown(IN_ATTACK) or false
-        local back=cmd.KeyDown and cmd:KeyDown(IN_ATTACK2) or false
-        if forward and not rec.SpecForward then spectator_target(ply,rec,1)
-        elseif back and not rec.SpecBack then spectator_target(ply,rec,-1)
-        else ensure_observer(ply,rec) end
-        rec.SpecForward,rec.SpecBack=forward,back
-        ply.HVM_RoundInputAngle=nil
-        round.ClearLockedCommand(cmd)
-        return
+    if round.CanFreeObserve(ply) then
+        ensure_free_observer(ply);round.ClearObserverActions(cmd);return
     end
+    clear_free_observer(ply,true)
+    local p=snapshot().Phase
+    if roles and (p==phase.IDLE or p==phase.WARMUP) and ply:Team()==HUMAN and ply:Alive()
+        and roles.IsLotteryExcluded(ply) and cmd.GetButtons and cmd:GetButtons()~=0 then
+        roles.ConfirmHumanReady(ply)
+    end
+    local rec=round.GetParticipant(ply)
+    if rec and round.PreparationMovementOnly(snapshot(),rec.Team,rec.Status) then
+        ply.HVM_RoundInputAngle=nil;round.ClearObserverActions(cmd);return
+    end
+    local locked,look,angles=round.GetInputLock(ply)
     if not locked or not look then ply.HVM_RoundInputAngle=nil end
     if not locked then return end
     if look then

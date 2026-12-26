@@ -131,7 +131,8 @@ function drg.FixHuggyDoors(body)
     body.DestroyedDoor=function(self)
         if not IsValid(self) then return end
         local owner=self.HVM_BodyOwner
-        if IsValid(owner) and HVM.Round and HVM.Round.CanCombat and not HVM.Round.CanCombat(owner) then return end
+        if IsValid(owner) and (monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(owner)
+            or HVM.Round and HVM.Round.CanCombat and not HVM.Round.CanCombat(owner)) then return end
         for _,door in ipairs(ents.FindInSphere(self:LocalToWorld(Vector(0,0,5)),50)) do
             if not IsValid(self) then return end
             if IsValid(door) and not door:IsMarkedForDeletion() then
@@ -195,11 +196,42 @@ function drg.InstallRoundInputGate(body,ply,session)
     body.HVM_RoundInputGateSession=session
     local function locked()
         if not IsValid(ply) or ply.HVM_BodySession~=session or not session.linked then return false,false end
+        if monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(ply) then return true,true end
         local round=HVM.Round
         if not round or not round.GetInputLock then return false,false end
         return round.GetInputLock(ply)
     end
     local clear_direction=drg.ClearRoundInput
+    -- DrG supports raw key/button callbacks outside _HandlePossession.
+    -- Copy only actual bind lists; the Workshop class tables remain untouched.
+    local binds=body.PossessionBinds
+    if type(binds)=="table" then
+        local guarded,changed={},false
+        for key,list in pairs(binds) do
+            if type(list)=="table" then
+                local out={}
+                for i,bind in ipairs(list) do
+                    if type(bind)=="table" then
+                        local copy={}
+                        for name,callback in pairs(bind) do
+                            if type(name)=="string" and isfunction(callback)
+                                and (name:sub(1,5)=="onkey" or name:sub(1,8)=="onbutton") then
+                                local original=callback
+                                copy[name]=function(self,...)
+                                    if locked() then clear_direction(self);return end
+                                    return original(self,...)
+                                end
+                                changed=true
+                            else copy[name]=callback end
+                        end
+                        out[i]=copy
+                    else out[i]=bind end
+                end
+                guarded[key]=out
+            else guarded[key]=list end
+        end
+        if changed then body.PossessionBinds=guarded end
+    end
     for _,name in ipairs({"_HandlePossession","PossessionThink","Approach","MoveTowards","FaceTowards"}) do
         local original=body[name]
         if isfunction(original) then
@@ -271,11 +303,13 @@ function drg.Spawn(ply, class, session)
     local canPossess, onDamage = body.CanPossess, body.OnDealtDamage
     body.CanPossess = function(self, candidate)
         return candidate == ply and ply.HVM_BodySession == session and not session.dying
+            and not (monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(ply))
             and (not canPossess or canPossess(self, candidate))
     end
     body.CanDispossess = function() return session.releasing == true end
     body.OnDealtDamage = function(self, victim, damage)
-        if session.dying or monsters.ResolvePlayer(self) ~= ply then return true end
+        if session.dying or monsters.ResolvePlayer(self) ~= ply
+            or monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(ply) then return true end
         if monsters.IsFriendlyFire(self, victim) then return true end
         if HVM.Round and HVM.Round.BlockDamage and HVM.Round.BlockDamage(monsters.ResolvePlayer(victim),ply) then return true end
         -- Addon callbacks may issue a death notice or apply the hit themselves.

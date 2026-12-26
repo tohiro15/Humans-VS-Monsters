@@ -1,5 +1,6 @@
 -- HVM: Раунды выживания (бета). Игровые правила — только сервер; значения
--- карты Round.Duration / Grace / RoundsPerMap имеют приоритет над дефолтами.
+-- карты Round.Duration / Grace имеют приоритет над дефолтами; RoundsPerMap
+-- оставлен как legacy fallback, автоматическая серия использует DynamicRounds.
 return {
     -- HVM: false отключает матч и возвращает прежний свободный HVM без раундов.
     Enabled=true,
@@ -10,12 +11,18 @@ return {
     Preview=false,
     PreviewState={Phase="active",Round=1,Remaining=340,HumanScore=1,MonsterScore=2},
 
-    -- HVM: Минимум подключённых готовых участников; нужны обе стороны.
+    -- HVM: Минимум готовых участников с человеческим предпочтением; роли
+    -- назначаются сервером перед стартом, заранее обе стороны не нужны.
     -- Боты по умолчанию учитываются, чтобы тестировать режим локально.
     MinPlayers=2,
     CountBots=true,
-    -- HVM: Количество завершённых результативных раундов до голосования (1–20).
+    -- HVM: Legacy fallback длины серии (1–20). В автоматическом режиме
+    -- число раундов рассчитывается по покрытию ротации в DynamicRounds.Min/Max.
     RoundsPerMap=3,
+    DynamicRounds={Min=2,Max=6},
+    Roles={SelectionSeconds=30,RevealSeconds=3,HumanRevealSeconds=3,ReadyGraceSeconds=8,ReplacementSelectionSeconds=30,RetryBackoffSeconds=5,MaxWait=10,NewPlayerBonus=2,VIPMultiplier=1.15},
+    -- HVM: Опасная зона измеряется в метрах от фактического спавна монстра.
+    Risk={RadiusMeters=20,XP=50},
     -- HVM: Длительности фаз (секунды): ожидание готовых участников, фора
     -- людям/логово монстров, охота, итоги. Дефолт 10 минут охоты; карта может
     -- переопределить Duration до 20 минут или иное проверенное значение.

@@ -1,26 +1,13 @@
 -- Authorized staff observation. The server supplies the only target list.
 -- Render only current private snapshots; no visibility/PVS/observer overrides.
 if not CLIENT then return end
-HVM.AdminSpectate=HVM.AdminSpectate or {}
 local overlay=HVM.AdminSpectate
 local duty=HVM.AdminDuty
-local PERMISSION, SNAPSHOT="hvm_admin_spectate","HVM.AdminSpectate.SnapshotV2"
-overlay.Permission=PERMISSION
-local function config()
-    return (HVM.Config.Administration or {}).Spectate or {}
-end
-local function number(key,default,lo,hi)
-    local n=tonumber(config()[key])
-    if not n or n~=n then n=default end
-    return math.max(lo,math.min(hi,n))
-end
+local SNAPSHOT=overlay.SnapshotNet
+local config=overlay.Config
 local function allowed()
     local ply=LocalPlayer()
-    return config().Enabled==true and IsValid(ply) and ply:IsPlayer() and not ply:IsBot()
-        and ply:Alive() and duty and duty.IsAdministrative(ply) and duty.HasModeAccess(ply)
-        and not (duty.IsRestricted and duty.IsRestricted(ply))
-        and duty.HasPermission(ply,PERMISSION)
-        and (not overlay.LegacyPermission or duty.HasPermission(ply,overlay.LegacyPermission)) or false
+    return duty and duty.CanUseAdminSpectate(ply,overlay.LegacyPermission) or false
 end
 
 -- No privileged target data retained across refresh or invalid permission.
@@ -63,9 +50,9 @@ end
 local function interpolate(row,previous,now)
     if not previous or previous.owner~=row.owner or previous.body~=row.body or previous.team~=row.team
         or previous.managed~=row.managed
-        or now-previous.received>math.min(2.5,number("UpdateSeconds",0.25,0.1,2)*2.5)
+        or now-previous.received>math.min(2.5,overlay.UpdateSeconds()*2.5)
         or previous.label:DistToSqr(row.label)>256*256 then return end
-    local duration=math.max(.08,math.min(.3,number("UpdateSeconds",.25,.1,2)))
+    local duration=math.max(.08,math.min(.3,overlay.UpdateSeconds()))
     local from=label_at(previous,now)
     if from:DistToSqr(row.label)<=256*256 and from:DistToSqr(row.label)>.0001 then
         row.labelMotion={from=from,start=now,duration=duration}
@@ -114,7 +101,7 @@ net.Receive(SNAPSHOT,function()
     rows=incoming
     showGaze=gaze and config().ShowGaze~=false
     -- A lost server stream cannot leave a permanent observation overlay.
-    expires=RealTime()+math.max(1,number("UpdateSeconds",0.25,0.1,2)*3+0.25)
+    expires=RealTime()+math.max(1,overlay.UpdateSeconds()*3+0.25)
 end)
 hook.Add("Think","HVM.AdminSpectate.Expiry",function()
     if expires>0 then current() end
@@ -257,36 +244,4 @@ hook.Add("HUDPaint","HVM.AdminSpectate.Labels",function()
         end
     end
 end)
-
--- Shared SAM command metadata is installed in both realms so autocomplete
--- sees the same exact no-argument commands and the dedicated Other permission.
-local helpTexts={
-    spectate="Включить служебное наблюдение за игроками без смены камеры.",
-    unspectate="Выключить служебное наблюдение."
-}
-local function install()
-    if not sam or not sam.command or not sam.command.get_command or not sam.command.new
-        or not sam.permissions or not sam.permissions.exists or not sam.permissions.add then return end
-    if not sam.permissions.exists(PERMISSION) then sam.permissions.add(PERMISSION,"Other","admin") end
-    local changed=false
-    for _, name in ipairs({"spectate","unspectate"}) do
-        local command=sam.command.get_command(name)
-        if not command or (command.name==name and not command.HVM_AdminSpectate) then
-            if name=="spectate" and command and command.permission and command.permission~=PERMISSION then
-                overlay.LegacyPermission=command.permission
-            end
-            command=sam.command.new(name)
-            command.HVM_AdminSpectate=true
-            command:SetCategory("Other"):SetPermission(PERMISSION,"admin"):DisallowConsole()
-                :Help(helpTexts[name]):End()
-            changed=true
-        end
-    end
-    if changed then sam.permissions.add(PERMISSION,"Other","admin") end
-end
-install()
-hook.Add("Initialize","HVM.AdminSpectate.Commands",install)
-hook.Add("InitPostEntity","HVM.AdminSpectate.Commands",install)
-hook.Add("OnReloaded","HVM.AdminSpectate.Commands",install)
-hook.Add("SAM.LoadedRanks","HVM.AdminSpectate.Commands",install)
-
+overlay.InstallCommands()

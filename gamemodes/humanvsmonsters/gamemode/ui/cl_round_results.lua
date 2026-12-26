@@ -52,6 +52,22 @@ local function actual_payload()
     return data
 end
 
+function ui.ResultPendingVisible()
+    if not ui.CanUse("finished") or ui.Blocked() then return false end
+    local current=HVM.Round.GetState();local ply=LocalPlayer()
+    if not IsValid(ply) or not ply:GetNW2Bool("HVM.Round.Participant",false) or not current.EndsAt or current.EndsAt<=CurTime() then return false end
+    if IsValid(ui.ResultFrame) and ui.ResultFrame.HVMRoundVisible then return false end
+    return true,current
+end
+hook.Add("PostDrawHUD",HOOK..".Pending",function()
+    local visible,state=ui.ResultPendingVisible()
+    if not visible then return end
+    local w,h=ScrW(),ScrH();local s=ui.LayoutScale()
+    ui.Backdrop(w,h)
+    draw.SimpleText("РАУНД "..tostring(ui.Number(state.Round) or 0).." · ЗАВЕРШЁН",ui.Font("ResultLabel"),w/2,h/2-45*s,ui.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    draw.SimpleText("Раунд завершён",ui.Font("Winner"),w/2,h/2,ui.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+end)
+
 local function describe(data)
     local p={tostring(data.Round),tostring(data.EndsAt),tostring(data.Winner),tostring(data.HumanScore),tostring(data.MonsterScore),tostring(data.MatchFinal)}
     for _,m in ipairs(METRICS) do p[#p+1]=tostring(value_of(data.Personal,m[1])) end
@@ -104,22 +120,22 @@ local function layout(f,w,h)
     local s=ui.LayoutScale()
     local cw=math.min(w*.78,h*1.62,1400*s)
     local left=(w-cw)/2
-    local total=108+168+(f.MVP and 96 or 0)+(#f.Awards>0 and 112 or 0)+140+50
+    local header=f.IsMatchFinal and 176 or 154
+    local total=header+168+(f.MVP and 96 or 0)+(#f.Awards>0 and 112 or 0)+168+72
     local top=math.max(22*s,(h-total*s)*.43)
-    f.S,f.W,f.H,f.Left,f.ContentW,f.Top=s,w,h,left,cw,top
-    f.PersonalY=top+108*s
+    f.S,f.W,f.H,f.Left,f.ContentW,f.Top,f.Header=s,w,h,left,cw,top,header
+    f.PersonalY=top+header*s
     f.MVPY=f.PersonalY+168*s
     f.AwardsY=f.MVPY+(f.MVP and 96*s or 0)
     f.LeadersY=f.AwardsY+(#f.Awards>0 and 112*s or 0)
-    f.FooterY=math.min(f.LeadersY+140*s,h-45*s)
+    f.FooterY=math.min(f.LeadersY+168*s,h-67*s)
     f.MVPDelay=2.35
     f.AwardDelay=f.MVP and 3.30 or 2.45
     f.LeadersDelay=#f.Awards>0 and f.AwardDelay+.95 or (f.MVP and 3.35 or 2.45)
     f.RevealEnd=f.LeadersDelay+.42
     local skip=f.SkipButton
-    if IsValid(skip) then skip:SetSize(205*s,38*s);skip:SetPos(left+cw-205*s,f.FooterY) end
-    if IsValid(f.SideButton) then f.SideButton:SetSize(265*s,38*s);f.SideButton:SetPos(left+cw-265*s,f.FooterY) end
-    if IsValid(f.ClassButton) then f.ClassButton:SetSize(185*s,38*s);f.ClassButton:SetPos(left+cw-459*s,f.FooterY) end
+    if IsValid(skip) then skip:SetSize(205*s,38*s);skip:SetPos(left,f.FooterY) end
+    if IsValid(f.ClassButton) then f.ClassButton:SetSize(185*s,38*s);f.ClassButton:SetPos(left,f.FooterY) end
 end
 
 local function prepare(f,data)
@@ -170,6 +186,7 @@ local function prepare(f,data)
     layout(f,ScrW(),ScrH())
     local half=f.ContentW/2
     local players=ui.PlayersByID()
+    f.PortraitTasks={}
     local ply=LocalPlayer()
     local ownID=IsValid(ply) and ply.SteamID64 and ply:SteamID64() or nil
     local s=f.S
@@ -180,18 +197,20 @@ local function prepare(f,data)
             r.Own=ownID and ownID~="" and r.SteamID64==ownID or false
             r.DisplayName=ui.Fit(r.Name..(r.Own and " (ты)" or ""),"Body",cell-14*s)
             local cx=f.Left+(i-1)*half+(n-.5)*cell
-            r.Face=ui.PortraitGeometry(cx,f.LeadersY+78*s,20*s,ui.PortraitMaterial(r,players))
+            r.Face=ui.PortraitGeometry(cx,f.LeadersY+78*s,20*s,nil)
+            f.PortraitTasks[#f.PortraitTasks+1]={Row=r,Players=players}
         end
     end
     if f.MVP then
         f.MVP.Own=ownID and ownID~="" and f.MVP.SteamID64==ownID or false
         f.MVP.DisplayName=ui.Fit(f.MVP.Name,"Subhead",f.ContentW*.50)
-        f.MVP.Face=ui.PortraitGeometry(f.Left+36*s,f.MVPY+41*s,32*s,ui.PortraitMaterial(f.MVP,players))
+        f.MVP.Face=ui.PortraitGeometry(f.Left+36*s,f.MVPY+41*s,32*s,nil)
+        table.insert(f.PortraitTasks,1,{Row=f.MVP,Players=players})
     end
     for _,r in ipairs(f.Awards) do
         r.Own=ownID and ownID~="" and r.SteamID64==ownID or false
         local width=f.ContentW/math.max(1,#f.Awards)-14*s
-        r.DisplayTitle=ui.Fit(r.Title,"Small",width)
+        r.DisplayTitle=ui.Fit(r.Title,"ResultLabel",width)
         r.DisplayName=ui.Fit(r.Name..(r.Own and " (ты)" or ""),"Body",width)
     end
 end
@@ -217,7 +236,7 @@ local function stats(f,y,a)
     end
     for i,m in ipairs(EXTRA) do
         local val=value_of(f.Personal,m[1])
-        if val~=nil then text(m[2]..": "..val,"Small",x+(i-.5)*cell,y+130*s,GRAY,a,TEXT_ALIGN_CENTER) end
+        if val~=nil then text(m[2]..": "..val,"ResultMeta",x+(i-.5)*cell,y+130*s,GRAY,a,TEXT_ALIGN_CENTER) end
     end
     rule(x,y+156*s,cw,a)
 end
@@ -229,7 +248,7 @@ local function mvp(f,y,a)
     local color=ui.TeamColor(m.Team)
     ui.DrawPortrait(m.Face,color,a)
     local contentX=x+84*s
-    text("ИГРОК РАУНДА","Small",contentX,y,color,a)
+    text("ИГРОК РАУНДА","ResultMeta",contentX,y,color,a)
     text(m.DisplayName,"Subhead",contentX,y+23*s,WHITE,a)
     local parts={}
     if m.Points~=nil then parts[#parts+1]=m.Points.." очк." end
@@ -253,9 +272,9 @@ local function nominations(f,y,a)
     for i,r in ipairs(f.Awards) do
         local cx=x+(i-.5)*cell
         if i>1 then vertical(x+(i-1)*cell,y+36*s,60*s,a) end
-        text(r.DisplayTitle,"Small",cx,y+33*s,ui.TeamColor(r.Team),a,TEXT_ALIGN_CENTER)
+        text(r.DisplayTitle,"ResultLabel",cx,y+33*s,ui.TeamColor(r.Team),a,TEXT_ALIGN_CENTER)
         text(r.DisplayName,"Body",cx,y+55*s,r.Own and ui.TeamColor(r.Team) or WHITE,a,TEXT_ALIGN_CENTER)
-        text(r.Value,"Small",cx,y+80*s,GRAY,a,TEXT_ALIGN_CENTER)
+        text(r.Value,"ResultLabel",cx,y+80*s,GRAY,a,TEXT_ALIGN_CENTER)
     end
     rule(x,y+104*s,cw,a)
 end
@@ -304,6 +323,7 @@ end
 local function make(data)
     local f=ui.CreateFrame()
     f.Opened=RealTime()
+    f.CountdownDuration=math.max(1,data.EndsAt-CurTime())
     f.AnimScale=math.Clamp((data.EndsAt-CurTime()-.8)/5.25,0,1)
     f.SkipVisual=false
     f.SkipButton=vgui.Create("DButton",f)
@@ -318,13 +338,12 @@ local function make(data)
         if IsValid(f) and actual_payload() then f.SkipVisual=true;f.SkipButton:SetVisible(false) end
     end
     f.ClassButton=next_round_button(f,"Сменить класс","class")
-    f.SideButton=next_round_button(f,"Сменить сторону / очередь","side")
     prepare(f,data)
 
     f.Paint=function(self,w,h)
         ui.Backdrop(w,h)
         local s,x,cw,top=self.S,self.Left,self.ContentW,self.Top
-        local a,off=part(self,0)
+        local a,off=1,0
         if a>0 then
             local centerShift=0
             if not self.SkipVisual and not ui.Reduced() and self.AnimScale>0 then
@@ -332,24 +351,44 @@ local function make(data)
             end
             local heading=self.IsMatchFinal and "МАТЧ · ЗАВЕРШЁН" or
                 "РАУНД "..tostring(ui.Number(self.Data.Round) or 0).." · ЗАВЕРШЁН"
-            text(heading,"Small",w/2,top+centerShift,self.Accent,a,TEXT_ALIGN_CENTER)
+            text(heading,"ResultLabel",w/2,top+centerShift,self.Accent,a,TEXT_ALIGN_CENTER)
             text(self.WinTitle,"Winner",w/2,top+18*s+centerShift+off,self.Accent,a,TEXT_ALIGN_CENTER)
             if centerShift<1 then
                 local humans,monsters=ui.Number(self.Data.HumanScore),ui.Number(self.Data.MonsterScore)
                 if humans and monsters then
-                    local score=self.IsMatchFinal and string.format("Итоговый счёт: %02d : %02d  ·  Последний раунд: %s",humans,monsters,self.RoundTitle)
-                        or string.format("Счёт серии: %02d : %02d",humans,monsters)
-                    text(score,"Small",w/2,top+88*s,GRAY,a,TEXT_ALIGN_CENTER)
+                    local cx=w/2
+                    text(self.IsMatchFinal and "ИТОГОВЫЙ СЧЁТ" or "СЧЁТ СЕРИИ","ResultLabel",cx,top+87*s,GRAY,a,TEXT_ALIGN_CENTER)
+                    text("ЛЮДИ","ResultLabel",cx-112*s,top+118*s,ui.Human,a,TEXT_ALIGN_RIGHT)
+                    text(string.format("%02d",humans),"Heading",cx-48*s,top+105*s,ui.Human,a,TEXT_ALIGN_CENTER)
+                    text(":","Heading",cx,top+105*s,WHITE,a,TEXT_ALIGN_CENTER)
+                    text(string.format("%02d",monsters),"Heading",cx+48*s,top+105*s,ui.Monster,a,TEXT_ALIGN_CENTER)
+                    text("МОНСТРЫ","ResultLabel",cx+112*s,top+118*s,ui.Monster,a)
+                    if self.IsMatchFinal then text("Последний раунд: "..self.RoundTitle,"ResultLabel",cx,top+145*s,GRAY,a,TEXT_ALIGN_CENTER) end
                 end
-                rule(x+cw*.20,top+105*s,cw*.60,a)
+                rule(x+cw*.20,top+(self.Header-4)*s,cw*.60,a)
             end
         end
         a,off=part(self,1.10);if a>0 then stats(self,self.PersonalY+off,a) end
         a,off=part(self,self.MVPDelay);if a>0 then mvp(self,self.MVPY+off,a) end
         a,off=part(self,self.AwardDelay);if a>0 then nominations(self,self.AwardsY+off,a) end
         a,off=part(self,self.LeadersDelay);if a>0 then leaders(self,self.LeadersY+off,a) end
-        local remain=math.max(0,math.ceil(self.Data.EndsAt-CurTime()))
-        text((self.IsMatchFinal and "Голосование за карту через " or "Следующий этап через ")..ui.Time(remain),"Body",x,self.FooterY+9*s,GRAY,1)
+        local remaining=math.max(0,self.Data.EndsAt-CurTime())
+        local remain=math.ceil(remaining)
+        local boxW=math.min(self.IsMatchFinal and 500*s or 370*s,cw-(self.IsMatchFinal and 0 or 210*s))
+        local boxX=x+cw-boxW
+        local boxY=self.FooterY
+        -- Use the same light rule, type hierarchy and panel breathing room
+        -- as the result sections; this is a timer, not a clickable button.
+        local fraction=remaining/self.CountdownDuration
+        rule(boxX,boxY,boxW,1)
+        text(self.IsMatchFinal and "ГОЛОСОВАНИЕ ЗА КАРТУ" or "СЛЕДУЮЩИЙ ЭТАП","Body",boxX,boxY+8*s,WHITE,1)
+        text("Начнётся через", "Small",boxX,boxY+31*s,GRAY,1)
+        text(ui.Time(remain),"Heading",boxX+boxW,boxY+10*s,self.Accent,1,TEXT_ALIGN_RIGHT)
+        if HVM.UI.ProgressMeter then HVM.UI.ProgressMeter(boxX,boxY+57*s,boxW,2*s,fraction,Color(self.Accent.r,self.Accent.g,self.Accent.b,235),Color(73,95,113,125))
+        else
+            surface.SetDrawColor(73,95,113,125);surface.DrawRect(boxX,boxY+57*s,boxW,2*s)
+            surface.SetDrawColor(self.Accent.r,self.Accent.g,self.Accent.b,235);surface.DrawRect(boxX,boxY+57*s,boxW*math.Clamp(fraction,0,1),2*s)
+        end
     end
     ui.ResultFrame=f
     return f
@@ -358,7 +397,12 @@ end
 local nextPoll=0
 hook.Add("Think",HOOK..".Poll",function()
     local now=RealTime()
-    if now<nextPoll then return end
+    -- Lightweight portrait material loads are spread across visible frames.
+    if IsValid(frame) and frame.HVMRoundVisible and ui.CanUse("finished") and frame.PortraitTasks and #frame.PortraitTasks>0 then
+        local task=table.remove(frame.PortraitTasks,1)
+        if task.Row.Face then task.Row.Face.Art=ui.PortraitMaterial(task.Row,task.Players) end
+    end
+    if now<nextPoll and (IsValid(frame) or not ui.CanUse("finished")) then return end
     nextPoll=now+.10
     local data=actual_payload()
     if not data then if IsValid(frame) then close() end return end
@@ -371,9 +415,8 @@ hook.Add("Think",HOOK..".Poll",function()
     elseif sig~=signature then prepare(frame,data);signature=sig end
     local finished=frame.SkipVisual or ui.Reduced() or RealTime()-frame.Opened>=frame.RevealEnd*frame.AnimScale
     frame.SkipButton:SetVisible(not finished)
-    local cta=finished and not frame.IsMatchFinal and HVM.TeamPicker and HVM.TeamPicker.OpenDeferred and HVM.Round.Queue~=nil
+    local cta=finished and not frame.IsMatchFinal and HVM.TeamPicker and HVM.TeamPicker.OpenDeferred
     if IsValid(frame.ClassButton) then frame.ClassButton:SetVisible(cta==true) end
-    if IsValid(frame.SideButton) then frame.SideButton:SetVisible(cta==true) end
     ui.Visibility(frame,not ui.Blocked())
 end)
 hook.Add("ShutDown",HOOK..".Close",close)

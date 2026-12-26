@@ -1,22 +1,13 @@
 -- Server-authoritative observation overlay. This does NOT change camera,
 -- observer mode, position, team, transmit state or PVS. Only a permitted
--- on-duty staff member receives a bounded, private snapshot.
+-- on-duty or extended-access staff member receives a bounded, private snapshot.
 if not SERVER then return end
-HVM.AdminSpectate = HVM.AdminSpectate or {}
-local overlay = HVM.AdminSpectate
-local duty = HVM.AdminDuty
-local PERMISSION, SNAPSHOT = "hvm_admin_spectate", "HVM.AdminSpectate.SnapshotV2"
-overlay.Permission = PERMISSION
+local overlay=HVM.AdminSpectate
+local duty=HVM.AdminDuty
+local SNAPSHOT=overlay.SnapshotNet
+local config=overlay.Config
+local number=overlay.Number
 util.AddNetworkString(SNAPSHOT)
-
-local function config()
-    return (HVM.Config.Administration or {}).Spectate or {}
-end
-local function number(key,default,lo,hi)
-    local n=tonumber(config()[key])
-    if not n or n~=n then n=default end
-    return math.max(lo,math.min(hi,n))
-end
 local function clean(value,max)
     value=tostring(value or ""):gsub("[%z\1-\31\127]"," ")
     if #value<=max then return value end
@@ -25,11 +16,7 @@ local function clean(value,max)
     return value:sub(1,cut)
 end
 local function permitted(ply)
-    return config().Enabled==true and IsValid(ply) and ply:IsPlayer() and not ply:IsBot()
-        and ply:Alive() and duty and duty.IsAuthorizedDuty(ply)
-        and not (duty.IsRestricted and duty.IsRestricted(ply))
-        and duty.HasPermission(ply,PERMISSION)
-        and (not overlay.LegacyPermission or duty.HasPermission(ply,overlay.LegacyPermission)) or false
+    return duty and duty.CanUseAdminSpectate(ply,overlay.LegacyPermission) or false
 end
 overlay.CanUse=permitted
 
@@ -90,7 +77,7 @@ local function target_snapshot(ply)
     local managed=IsValid(body) and body~=ply
     if managed then
         local session=ply.HVM_BodySession
-        if not session or session.body~=body or session.dying or body.HVM_BodyOwner~=ply then return end
+        if not session or not session.linked or session.body~=body or session.dying or body.HVM_BodyOwner~=ply then return end
     elseif class and (class.EntityClass or (class.Backend and class.Backend~="player")) then
         -- Never advertise a temporarily unlinked possessed-player proxy.
         return
@@ -119,9 +106,8 @@ local function target_snapshot(ply)
         side=clean(side.Name,64),steamid=clean(ply:SteamID(),32),
         rank=clean(type(ply.sam_getrank)=="function" and ply:sam_getrank() or ply:GetUserGroup(),64),
         staff=ply:IsAdmin(),hp=stat(body:Health()),
-        -- The possessed body has its own health; the proxy armor is not its armor.
-        -- HVM has no managed-NPC armor pool (same policy as cl_status_hud).
-        armor=managed and 0 or stat(ply:Armor()),
+        -- Both health and administrative armor belong to the actual body.
+        armor=managed and stat(math.ceil(HVM.Monsters.GetManagedArmor(ply,body))) or stat(ply:Armor()),
         pos=pos,label=label,eyes=eyes,gaze=endpoint
     }
 end
@@ -136,7 +122,15 @@ local function collect()
 end
 local function send_snapshot(ply,candidates)
     if not active(ply) then overlay.Disable(ply);return false end
-    local origin=ply:GetPos()
+    local origin
+    if HVM.Round and HVM.Round.CanFreeObserve and HVM.Round.CanFreeObserve(ply)
+        and TEAM_SPECTATOR~=nil and ply:Team()==TEAM_SPECTATOR then
+        origin=ply:EyePos()
+    else
+        local physical,managed=HVM.Monsters.AdminPhysical(ply)
+        if managed and not IsValid(physical) then overlay.Disable(ply);return false end
+        origin=IsValid(physical) and physical:GetPos() or ply:GetPos()
+    end
     if not finite_vector(origin) then overlay.Disable(ply);return false end
     local rows={}
     local distance=number("MaxDistance",10000,100,50000)
@@ -193,7 +187,7 @@ function overlay.Tick()
     local all=collect()
     for ply in pairs(viewers) do send_snapshot(ply,all) end
 end
-timer.Create("HVM.AdminSpectate.Snapshot",number("UpdateSeconds",0.25,0.1,2),0,overlay.Tick)
+timer.Create("HVM.AdminSpectate.Snapshot",overlay.UpdateSeconds(),0,overlay.Tick)
 
 HVM.Events.Add("AdminDutyChanged","HVM.AdminSpectate.Duty",function(ply,on)
     if not on and viewers[ply] then overlay.Disable(ply) end
@@ -212,58 +206,14 @@ for _, event in ipairs({"SAM.RankPermissionTaken","SAM.RankPermissionGiven","SAM
     hook.Add(event,"HVM.AdminSpectate.Policy",prune_viewers)
 end
 
--- Installed SAM has no native spectate/unspectate descriptors. Register
--- exact names and dedicated permission; if an identically named extension
--- exists, retain its prior permission as an additional restriction.
-local helpTexts={
-    spectate="Включить служебное наблюдение за игроками без смены камеры.",
-    unspectate="Выключить служебное наблюдение."
-}
-local function execute(name,ply)
+function overlay.Execute(name,ply)
     if not IsValid(ply) or not ply:IsPlayer() then return end
     if name=="spectate" then
         if overlay.Enable(ply) then ply:ChatPrint("Служебное наблюдение включено.")
-        else ply:ChatPrint("Наблюдение доступно только уполномоченному сотруднику на дежурстве.") end
+        else ply:ChatPrint("Наблюдение доступно на дежурстве или с расширенным режимом и правом наблюдения.") end
     else
         overlay.Disable(ply)
         ply:ChatPrint("Служебное наблюдение выключено.")
     end
 end
-local function install()
-    if not sam or not sam.command or not sam.command.get_command or not sam.command.new
-        or not sam.permissions or not sam.permissions.exists or not sam.permissions.add then return end
-    if not sam.permissions.exists(PERMISSION) then sam.permissions.add(PERMISSION,"Other","admin") end
-    local changed=false
-    for _, name in ipairs({"spectate","unspectate"}) do
-        local command=sam.command.get_command(name)
-        if command and command.name~=name then
-            -- Do not overwrite another command's alias.
-            if HVM.Log and HVM.Log.Warn and not overlay.AliasConflictLogged then
-                HVM.Log.Warn("SAM alias conflicts with "..name.."; no HVM override.")
-                overlay.AliasConflictLogged=true
-            end
-        elseif command and command.HVM_AdminSpectate then
-            local key=name
-            command.on_execute=function(ply) execute(key,ply) end
-        else
-            if name=="spectate" and command and command.permission and command.permission~=PERMISSION then
-                overlay.LegacyPermission=command.permission
-            end
-            local key=name
-            command=sam.command.new(name)
-            command.HVM_AdminSpectate=true
-            command:SetCategory("Other"):SetPermission(PERMISSION,"admin"):DisallowConsole()
-                :Help(helpTexts[name]):OnExecute(function(ply) execute(key,ply) end):End()
-            changed=true
-        end
-    end
-    -- SAM Command:End adds the permission under Commands. Put our single
-    -- shared permission into Other, keeping existing explicit rank choices.
-    if changed then sam.permissions.add(PERMISSION,"Other","admin") end
-end
-install()
-hook.Add("Initialize","HVM.AdminSpectate.Commands",install)
-hook.Add("InitPostEntity","HVM.AdminSpectate.Commands",install)
-hook.Add("OnReloaded","HVM.AdminSpectate.Commands",install)
-hook.Add("SAM.LoadedRanks","HVM.AdminSpectate.Commands",install)
-
+overlay.InstallCommands()

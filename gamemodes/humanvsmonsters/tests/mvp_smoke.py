@@ -118,7 +118,7 @@ ents={FindByClass=function() return {} end}
 function isvector(v) return getmetatable(v)==vec end
 weapons={GetStored=function() return nil end}
 players={}
-player={GetAll=function() return players end}
+player={GetAll=function() return players end,Iterator=function() return ipairs(players) end}
 sql={Query=function(s) return py_query(s) end,LastError=function() return py_error() end}
 function sql.SQLStr(s) return "'"..s:gsub("'","''").."'" end
 function NewPlayer(id,bot)
@@ -216,6 +216,42 @@ def duplicate_team_include(path):
     return value
 g.include=duplicate_team_include
 lua.execute("local ok=pcall(assert(loadstring(...)));assert(not ok and HVM.Config==priorConfig)", (ROOT/"core/sh_settings.lua").read_text("utf-8-sig"))
+# Canonical side IDs/keys/roles cannot drift from the shared round constants.
+for row,field,bad in (("Humans","ID",4),("Monsters","ID",5),("Humans","Key","civilans"),
+                      ("Monsters","Key","creatures"),("Humans","IsAdministrative",True),
+                      ("Monsters","IsAdministrative",True),("Humans","IsAdministrative",None)):
+    def invalid_canonical_include(path):
+        value=reload_include(path)
+        if path.endswith("gameplay/teams.lua"):
+            value[row][field]=bad
+        return value
+    g.include=invalid_canonical_include
+    lua.execute("local ok,err=pcall(assert(loadstring(...)));assert(not ok and HVM.Config==priorConfig and tostring(err):find('HVM ',1,true))", (ROOT/"core/sh_settings.lua").read_text("utf-8-sig"))
+for missing in ("Humans","Monsters"):
+    def missing_canonical_include(path):
+        value=reload_include(path)
+        if path.endswith("gameplay/teams.lua"):
+            value[missing]=None
+        return value
+    g.include=missing_canonical_include
+    lua.execute("local ok,err=pcall(assert(loadstring(...)));assert(not ok and HVM.Config==priorConfig and tostring(err):find('Required HVM team',1,true))", (ROOT/"core/sh_settings.lua").read_text("utf-8-sig"))
+# Administration remains configurable, with the same reserved-ID collision checks.
+def custom_admin_include(path):
+    value=reload_include(path)
+    if path.endswith("gameplay/teams.lua"):
+        value.Administration.ID=7
+    return value
+g.include=custom_admin_include
+lua.execute("local ok=pcall(assert(loadstring(...)));assert(ok and HVM.Config~=priorConfig and HVM.Config.Teams.Administration.ID==7);local byID=HVM.TeamConfig.Build(HVM.Config.Teams);assert(byID[1].Key=='humans' and byID[2].Key=='monsters' and byID[7].IsAdministrative);HVM.Config=priorConfig", (ROOT/"core/sh_settings.lua").read_text("utf-8-sig"))
+# Invalid positive/finite slot ratios cannot replace the last usable config.
+for invalid in (0,-1,None,float("inf"),float("nan"),"invalid"):
+    def invalid_slot_include(path):
+        value=reload_include(path)
+        if path.endswith("gameplay/monster_slots.lua"):
+            value.PlayersPerMonster=invalid
+        return value
+    g.include=invalid_slot_include
+    lua.execute("local ok=pcall(assert(loadstring(...)));assert(not ok and HVM.Config==priorConfig)", (ROOT/"core/sh_settings.lua").read_text("utf-8-sig"))
 g.include = reload_include
 try:
     lua.execute("priorTeamDefinition=HVM.Teams.GetConfig(1);HVM.Config.Teams.Duplicate={ID=1,Key='duplicate',Name='Duplicate',Color=Color(1,2,3)};local ok=pcall(assert(loadstring(...)));HVM.Config.Teams.Duplicate=nil;assert(not ok and HVM.Teams.GetConfig(1)==priorTeamDefinition and HVM.Teams.GetConfig(2))", (ROOT/"teams/sh_teams.lua").read_text("utf-8-sig"))
@@ -239,9 +275,14 @@ print("PASS: atomic config failure, stable team/class APIs and manifest replacem
 lua.execute("""
 local t=HVM.Teams
 local slots=HVM.Config.MonsterSlots
-local threshold=slots.PlayersPerMonster+2
-assert(t.GetMonsterSlotLimit(threshold-1)==slots.Initial and t.GetMonsterSlotLimit(threshold)==slots.Initial+1)
-assert(t.GetMonsterSlotLimit(threshold+slots.PlayersPerMonster-1)==slots.Initial+1)
+assert(slots.PlayersPerMonster==5)
+local expected={ [0]=0,[1]=0,[2]=1,[5]=1,[6]=1,[7]=1,[8]=2,[12]=2,[13]=3,[17]=3,[18]=4,[32]=6 }
+for n,k in pairs(expected) do assert(t.GetMonsterSlotLimit(n)==k) end
+for n=2,128 do local k=t.GetMonsterSlotLimit(n);assert(k>=1 and k<n and k==math.max(1,math.min(n-1,math.floor(n/5+.5)))) end
+local ratio=slots.PlayersPerMonster;slots.PlayersPerMonster=3
+assert(t.GetMonsterSlotLimit(4)==1 and t.GetMonsterSlotLimit(5)==2 and t.GetMonsterSlotLimit(8)==3)
+slots.PlayersPerMonster=0.25;assert(t.GetMonsterSlotLimit(2)==1 and t.GetMonsterSlotLimit(8)==7)
+slots.PlayersPerMonster=ratio
 assert(#HVM.Classes.List(1)==3 and HVM.Classes.Get('medic').Team==1)
 -- Independent validation fixture: the user may remove Siren from the catalog.
 local siren={Backend='drgbase',EntityClass='npc_test_missing',Abilities={
@@ -255,6 +296,18 @@ assert(HVM.Classes.ValidateLoadout(siren,{'uppercut','heavy','soundwave'})==nil)
 assert(HVM.Classes.ValidateLoadout(siren,{'slash','grab','soundwave'})==nil)
 assert(HVM.Classes.ValidateLoadout(siren,{'slash','heavy','echolocation'})==nil)
 local p=NewPlayer('76561198000000001')
+do
+    local calls=0
+    local it=player.Iterator
+    player.Iterator=function() calls=calls+1;return it() end
+    local other=NewPlayer('76561198000000002')
+    players={p,other}
+    other:SetTeam(HVM.Config.Teams.Monsters.ID)
+    local state=t.GetPickerState(p)
+    assert(calls==1 and state.MonsterLimit==1 and state.MonsterOccupied==1 and not state.CanJoinMonsters)
+    assert(t.GetPickerState(other).CanJoinMonsters and t.GetMonsterCount(other)==0)
+    player.Iterator=it
+end
 players={p}
 assert(hook.Run('PlayerInitialSpawn',p)==nil)
 GM:PlayerInitialSpawn(p)
@@ -303,13 +356,13 @@ assert(p.spawns==2)
 p.HVM_TeamPickerOpen=true
 now=4
 t.Choose(p,2,'mock_player')
-assert(p.nw=='mock_player')
+assert(p:Team()==1 and p.nw=='medic' and p.HVM_HumanPreference.ClassID=='medic')
 local q=NewPlayer('76561198000000002')
 players={p,q}
 GM:PlayerInitialSpawn(q)
 now=5
 t.Choose(q,2,'mock_player')
-assert(q:Team()==0) -- last monster slot is occupied
+assert(q:Team()==0 and not q.HVM_HumanPreference) -- client cannot choose monster
 t.Register({ID=4,Key='test',Name='Test',Color=Color(1,2,3)})
 HVM.Classes.Register('test',{Team=4,Name='Test',Weapons={}})
 assert(HVM.Classes.Default(4).ID=='test')
@@ -319,7 +372,7 @@ HVM.Stats.FlushAll()
 local ok, snapshot
 HVM.Storage.Load(p.id,function(a,b) ok,snapshot=a,b end)
 assert(ok and snapshot.play_seconds==65 and snapshot.deaths==1)
-assert(snapshot.human_selections==1 and snapshot.monster_selections==1)
+assert(snapshot.human_selections==1 and snapshot.monster_selections==0)
 -- Pending increments survive driver failure and cannot overlap an in-flight batch.
 local driver=HVM.Storage.Driver
 local original=driver.AddDelta
@@ -352,31 +405,20 @@ assert db.execute("SELECT COUNT(*) FROM hvm_player_stats WHERE steam_id='7656119
 lua.execute("""
 local oldPlayers=players
 local teams,classes=HVM.Teams,HVM.Classes
+-- Bot spawn is always a human preference; the server role draw owns monsters.
 local oldChoose=teams.ChooseBotTeam
 teams.ChooseBotTeam=function() return 2 end
-classes.Register('bot_fixture_2',{Team=2,Backend='player',Model='fixture2.mdl',Weapons={}})
-classes.Register('bot_fixture_3',{Team=2,Backend='player',Model='fixture3.mdl',Weapons={}})
-classes.Register('bot_fixture_locked',{Team=2,Backend='player',Locked=true,Weapons={}})
-players={}
-local selected={}
-for i=1,3 do
- local bot=NewPlayer('bot'..i,true);players[#players+1]=bot
- GM:PlayerInitialSpawn(bot)
- assert(bot:Team()==2 and classes.IsAvailable(classes.Get(bot.HVM_ClassID)))
- assert(not selected[bot.HVM_ClassID]);selected[bot.HVM_ClassID]=true
- assert(classes.GetPortrait(bot).ID==bot.HVM_ClassID)
-end
-assert(selected.mock_player and selected.bot_fixture_2 and selected.bot_fixture_3)
-local first=players[1];local id=first.HVM_ClassID
-first:Spawn();assert(first.HVM_ClassID==id and classes.GetPortrait(first).ID==id)
-classes.Get('bot_fixture_2').Enabled=false;classes.Get('bot_fixture_3').Enabled=false
+players={};local b=NewPlayer('bot-preview',true);players={b};GM:PlayerInitialSpawn(b)
+assert(b:Team()==1 and b.HVM_HumanPreference.ClassID==b.HVM_ClassID)
+-- Explicitly simulate a trusted provider spawn selected by the server, not a
+-- native picker/initial bot assignment. Keep the failed-provider fallback.
 classes.Get('mock_player').Enabled=false
 classes.Register('retry_fixture',{Team=2,Backend='drgbase',EntityClass='fixture',Weapons={},Model='fixture.mdl'})
 local availability,spawnBody=classes.IsAvailable,HVM.Monsters.SpawnBody
 classes.IsAvailable=function(c) return c.ID=='retry_fixture' or availability(c) end
 HVM.Monsters.SpawnBody=function() return false,'no room' end
 local bot=NewPlayer('bot-no-room',true);players={bot}
-GM:PlayerInitialSpawn(bot)
+GM:PlayerInitialSpawn(bot);bot:SetTeam(2);bot.HVM_ClassID='retry_fixture';bot:Spawn()
 assert(bot:Team()==1 and bot.HVM_HasChosenTeam and not bot.HVM_TeamPickerOpen and not bot.HVM_BotTriedClasses)
 assert(classes.GetPortrait(bot).Team==1)
 classes.Get('retry_fixture').Enabled=false;classes.Get('mock_player').Enabled=true
@@ -442,7 +484,80 @@ GM:PlayerInitialSpawn(p);run()
 now=120;t.Choose(p,1,'builder');run()
 assert(#selected==1 and chosen(p)==1 and p.HVM_ClassID=='builder')
 local record=HVM.Stats.Track(p)
-now=121;t.OpenPicker(p);t.Choose(p,2,'transaction_npc')
+-- The live selector now accepts only server-issued assignment nonce. Seed
+-- one authoritative record and exercise real network-facing Choose path.
+local round=HVM.Round
+local priorState=round._State
+local records=round.Driver.Records
+local rec={Ply=p,UserID=p:UserID(),Round=91,Team=2,Status='selecting_monster',Nonce=781,SelectionEnds=140,EntryEnds=140,SelectionHardEnds=170,SelectionWindow=30}
+round._State={Phase='preparation',PrepStage='selection',Round=91,EndsAt=140,HumanScore=0,MonsterScore=0}
+records[p]=rec
+local oldReadUInt,oldReadString=net.ReadUInt,net.ReadString
+local function packet(p,nonce,class,choices,dropped)
+ local values={nonce,class,#choices};for _,choice in ipairs(choices) do values[#values+1]=choice end
+ local bits=32+8*(#class+1)+3
+ for _,choice in ipairs(choices) do bits=bits+8*(#choice+1) end
+ net.ReadUInt=function() local v=table.remove(values,1);assert(type(v)=='number');return v end
+ net.ReadString=function() local v=table.remove(values,1);assert(type(v)=='string');return v end
+ net.receivers[t.Messages.CHOOSE](bits,p);if not dropped then assert(#values==0) end
+ net.ReadUInt,net.ReadString=oldReadUInt,oldReadString
+end
+now=121;t.OpenPicker(p)
+assert(p.HVM_TeamPickerOpen)
+local chooseBefore=#net.sent
+net.ReadUInt=function()error("bad packet length decoded")end
+for i=1,20 do net.receivers[t.Messages.CHOOSE](50,p);net.receivers[t.Messages.CHOOSE](1092,p) end
+net.ReadUInt=oldReadUInt
+for i=1,100 do packet(p,780,'transaction_npc',{},true) end
+assert(rec.Status=='selecting_monster' and rec.ClassID==nil and p:Team()==1 and #net.sent==chooseBefore)
+now=122;packet(p,781,'transaction_npc',{})
+assert(rec.Status=='selecting_monster' and rec.ClassID==nil and not rec.SelectionReady)
+local chooseRejected=#net.sent;assert(chooseRejected>chooseBefore)
+for i=1,100 do packet(p,781,'transaction_npc',{},true) end
+assert(#net.sent==chooseRejected and rec.Status=='selecting_monster')
+local sentBefore=#net.sent
+net.ReadUInt=function()error("malformed length should not decode")end
+for i=1,20 do net.receivers[t.Messages.READY](31,p);net.receivers[t.Messages.READY](64,p) end
+net.ReadUInt=function()return 780 end
+for i=1,100 do net.receivers[t.Messages.READY](32,p) end
+assert(not rec.SelectionReady and #net.sent==sentBefore)
+net.ReadUInt=function()return 781 end;net.receivers[t.Messages.READY](32,p)
+assert(rec.SelectionReady and rec.SelectionEnds==152 and #net.sent>sentBefore)
+local afterAccept=#net.sent
+for i=1,100 do net.receivers[t.Messages.READY](32,p) end
+assert(rec.SelectionReady and rec.SelectionEnds==152 and #net.sent==afterAccept)
+net.ReadUInt=oldReadUInt
+now=123;packet(p,781,'transaction_npc',{})
+assert(rec.Status=='waiting_monster' and rec.ClassID=='transaction_npc' and p:Team()==1)
+assert(not p.HVM_TeamPickerOpen and p.HVM_HumanPreference.ClassID=='builder')
+local chooseAccepted=#net.sent
+now=124;for i=1,100 do packet(p,781,'transaction_npc_other',{},true) end
+assert(#net.sent==chooseAccepted)
+assert(rec.ClassID=='transaction_npc' and not t.OpenPicker(p))
+assert(#selected==1 and chosen(p)==1 and not record.Pending.monster_selections)
+records[p]=nil
+-- During a live hunt, the same class-only wire saves a future preference,
+-- not an extra spawn, role switch, or refill of the current participant.
+local oldReady,oldEnabled,oldAutomatic=round.Driver.Ready,HVM.Config.Rounds.Enabled,HVM.Config.Rounds.Automatic
+round.Driver.Ready=true;HVM.Config.Rounds.Enabled=true;HVM.Config.Rounds.Automatic=true
+round._State={Phase='active',Round=91,EndsAt=140,HumanScore=0,MonsterScore=0}
+local oldPref,spawnCount=p.HVM_HumanPreference,p.spawns
+now=125;t.OpenPicker(p);packet(p,0,'medic',{})
+assert(p.HVM_HumanPreference.ClassID=='medic' and p.HVM_ClassID=='builder' and p.spawns==spawnCount)
+-- Restore the isolated mock for provider transaction checks.
+p.HVM_HumanPreference=oldPref;round.Driver.Ready=oldReady;HVM.Config.Rounds.Enabled=oldEnabled;HVM.Config.Rounds.Automatic=oldAutomatic
+round._State=priorState
+-- Provider lifecycle transaction is independent of the picker role policy.
+-- Stage the reservation a trusted server caller would own, then use real
+-- GM:PlayerSpawn and completion/failure callbacks with async possession.
+local function stage(p,classID)
+ local previous=p.HVM_HasChosenTeam and p:Team() or nil
+ p.HVM_PendingSelection={teamID=2,classID=classID,previousTeam=previous,
+  previousClass=p.HVM_ClassID,previousLoadout=p.HVM_AbilityLoadout}
+ p.HVM_ChoosingTeam=true;p.HVM_TeamPickerOpen=true
+ p.HVM_ClassID=classID;p.HVM_AbilityLoadout={};p:SetTeam(2);p:Spawn()
+end
+stage(p,'transaction_npc')
 assert(p:Team()==2 and p.HVM_PendingSelection and p.HVM_ChoosingTeam and p.HVM_TeamPickerOpen)
 assert(p.nodraw and p.notSolid and not p.shadow and p.god)
 local stockDeaths=0
@@ -452,32 +567,26 @@ GM:DoPlayerDeath(p,p,{})
 assert(stockDeaths==0)
 GM.BaseClass.DoPlayerDeath=oldDeath
 assert(#selected==1 and chosen(p)==1 and not record.Pending.monster_selections)
-now=122;t.Choose(p,1,'fighter');assert(p.HVM_ClassID=='transaction_npc')
 net.receivers[t.Messages.CLOSE_REQUEST](0,p);assert(p.HVM_TeamPickerOpen)
 commands.hvm_open_team_picker(p,'',{});assert(p.HVM_PendingSelection)
 run();run()
 assert(p:Team()==1 and p.HVM_ClassID=='builder' and p.HVM_HasChosenTeam and p.HVM_TeamPickerOpen)
 assert(not p.HVM_PendingSelection and #selected==1 and chosen(p)==1 and not record.Pending.monster_selections)
-fail=false;now=123;t.Choose(p,2,'transaction_npc')
-assert(p.HVM_PendingSelection and #selected==1 and not record.Pending.monster_selections)
-run()
+fail=false;stage(p,'transaction_npc');run()
 assert(not p.HVM_PendingSelection and p.HVM_HasChosenTeam and not p.HVM_TeamPickerOpen and not p.god)
 assert(#selected==2 and chosen(p)==2 and record.Pending.monster_selections==1)
 local _,published=c.GetPortrait(p);assert(published=='actual_fixture.mdl')
--- Failed same-side class change restores the prior NPC and never records
--- another selection. Its stale callbacks cannot commit the rejected class.
-now=124;t.OpenPicker(p);t.Choose(p,2,'transaction_npc_other')
-run();run()
+-- A stale or failing provider transaction cannot commit another class.
+stage(p,'transaction_npc_other');run();run()
 assert(p.HVM_ClassID=='transaction_npc' and p:Team()==2 and p.HVM_TeamPickerOpen)
 assert(#selected==2 and chosen(p)==2 and record.Pending.monster_selections==1)
--- No previous team: failed first join uses ordinary unassigned spawn.
 local q=NewPlayer('76561198000000012')
 players={q};GM:PlayerInitialSpawn(q);run();now=125;fail=true
 function q:SetMoveType(value) self.moveType=value end
 function q:DrawShadow(value) self.shadow=value end
 function q:SetNotSolid(value) self.notSolid=value end
 function q:GodEnable() self.god=true end
-t.Choose(q,2,'transaction_npc');run()
+stage(q,'transaction_npc');run()
 assert(q:Team()==TEAM_UNASSIGNED and not q.HVM_HasChosenTeam and q.HVM_TeamPickerOpen)
 assert(q.shadow==false and q.notSolid==true and q.god and q.HVM_ClassID==nil)
 assert(chosen(q)==0 and #selected==2 and not HVM.Stats.Track(q).Pending.monster_selections)
@@ -799,36 +908,36 @@ staff.grants.admin_mode=false;staff.staff=false
 timers['HVM.AdminDuty.Policy']()
 assert(staff:Team()==1 and not staff.HVM_AdminDuty and not staff.god and staff:GetMoveType()==MOVETYPE_WALK)
 staff.grants.admin_mode=true;staff.staff=true
--- Return to a former monster must recheck the now-occupied slot.
+-- Duty return always uses the persistent human preference, not a previous
+-- assigned temporary monster role; clients cannot claim that role themselves.
 now=201;t.OpenPicker(staff);t.Choose(staff,2,'mock_player')
-assert(staff:Team()==2)
-cmds.admin.on_execute(staff)
-now=202;t.OpenPicker(user);t.Choose(user,2,'mock_player')
-assert(user:Team()==2)
-cmds.unadmin.on_execute(staff)
-assert(staff:Team()==TEAM_UNASSIGNED and staff.HVM_TeamPickerOpen and not staff.HVM_AdminDuty)
--- Actual deferred NPC provider return uses success only after link; a failed
--- provider leaves the safe unassigned picker without awarding a selection.
+assert(staff:Team()==1 and staff.HVM_HumanPreference.ClassID=='fighter')
+local humanPreference=staff.HVM_HumanPreference
 c.Register('duty_npc_fixture',{Team=2,Backend='drgbase',EntityClass='fixture',Weapons={},Model='fixture.mdl'})
 c.IsAvailable=function(class) return class and (class.ID=='duty_npc_fixture' or oldAvailability(class)) end
-local npcBody,fail
+local npcBody
 HVM.Monsters.GetBody=function(p) if p==staff then return npcBody end return oldBody(p) end
 HVM.Monsters.Cleanup=function(p) if p==staff then npcBody=nil else oldCleanup(p) end end
 HVM.Monsters.SpawnBody=function(p,class)
- if fail then return false,'no room' end
  npcBody={h=300,GetModel=function() return 'actual_fixture.mdl' end,
-    Health=function(self) return self.h end,SetHealth=function(self,v) self.h=v end}
+     Health=function(self) return self.h end,SetHealth=function(self,v) self.h=v end}
  return true
 end
 players={staff,super}
-now=203;t.Choose(staff,2,'duty_npc_fixture');assert(staff:Team()==2 and npcBody)
+-- Emulate the server body assignment; the provider actually executes.
+staff:SetTeam(2);staff.HVM_ClassID='duty_npc_fixture';staff.HVM_AbilityLoadout={};staff:Spawn()
+assert(staff:Team()==2 and npcBody and staff.HVM_HumanPreference==humanPreference)
 npcBody.h=127;local before=d.Pending.monster_selections
 cmds.admin.on_execute(staff);assert(staff:Team()==3 and not npcBody)
-cmds.unadmin.on_execute(staff);assert(staff:Team()==2 and npcBody and npcBody.h==127)
+cmds.unadmin.on_execute(staff);assert(staff:Team()==1 and not npcBody and staff.HVM_ClassID==humanPreference.ClassID)
 assert(not staff.HVM_PendingSelection and not staff.HVM_DutyReturnSnapshot and d.Pending.monster_selections==before)
-cmds.admin.on_execute(staff);fail=true
-cmds.unadmin.on_execute(staff);assert(staff:Team()==TEAM_UNASSIGNED and not npcBody and staff.HVM_TeamPickerOpen)
-assert(not staff.HVM_PendingSelection and not staff.HVM_DutyReturnSnapshot and d.Pending.monster_selections==before)
+-- A duty excursion does not erase the attempt-local stable-ID exclusion,
+-- but refusing a monster assignment no longer requires a new human pick.
+HVM.Round.Roles.MarkDeclined(staff)
+cmds.admin.on_execute(staff);assert(staff:Team()==3)
+cmds.unadmin.on_execute(staff)
+assert(staff:Team()==1 and staff.HVM_HasChosenTeam and not staff.HVM_TeamPickerOpen and HVM.Round.Roles.IsDeclined(staff))
+HVM.Round.Roles.ClearDeclined();assert(not HVM.Round.Roles.IsDeclined(staff))
 -- No previous role: staff from initial picker may enter; on leave it is reopened.
 local newcomer=member('76561198000000023',{admin_mode=true,can_noclip=true},true)
 players={newcomer};GM:PlayerInitialSpawn(newcomer)
@@ -840,6 +949,46 @@ HVM.Monsters.SpawnBody=oldSpawn;HVM.Monsters.GetBody=oldBody;HVM.Monsters.Cleanu
 players=oldPlayers
 ''')
 print("PASS: administrative team, SAM descriptor/permissions, noclip bypass and revoke, noncombatant protection, saved role/vitals, balance and deferred body rollback")
+lua.execute(r"""
+local round,t,c=HVM.Round,HVM.Teams,HVM.Classes
+local oldPlayers,oldState,oldEnabled,oldAutomatic=players,round._State,HVM.Config.Rounds.Enabled,HVM.Config.Rounds.Automatic
+HVM.Config.Rounds.Enabled=false
+assert(not round.UsesRoleLottery())
+local p,q=NewPlayer('76561198000000911'),NewPlayer('76561198000000912')
+players={p,q}
+GM:PlayerInitialSpawn(p);GM:PlayerInitialSpawn(q)
+local function choose(p,nonce,id)
+ local values={nonce,id,0}
+ local oldUInt,oldString=net.ReadUInt,net.ReadString
+ net.ReadUInt=function()return table.remove(values,1)end;net.ReadString=net.ReadUInt
+ net.receivers[t.Messages.CHOOSE](35+8*(#id+1),p)
+ net.ReadUInt,net.ReadString=oldUInt,oldString
+end
+now=500;t.OpenPicker(p);choose(p,0,'mock_player')
+assert(p:Team()==2 and p.HVM_ClassID=='mock_player' and not p.HVM_TeamPickerOpen)
+now=501;t.OpenPicker(q);choose(q,0,'mock_player')
+assert(q:Team()==TEAM_UNASSIGNED and q.HVM_TeamPickerOpen) -- slot exhausted
+now=502;choose(q,0,'test')
+assert(q:Team()==TEAM_UNASSIGNED) -- nonplayable registered class
+now=503;choose(q,44,'fighter');assert(q:Team()==TEAM_UNASSIGNED)
+now=504;choose(q,0,'fighter')
+assert(q:Team()==1 and q.HVM_HumanPreference.ClassID=='fighter')
+assert(t.ChooseBotTeam()==1)
+p:SetTeam(1);assert(t.ChooseBotTeam()==2)
+HVM.Config.Rounds.Enabled=true;HVM.Config.Rounds.Automatic=false
+round._State={Phase='active',Round=1,EndsAt=600,HumanScore=0,MonsterScore=0,Revision=1}
+assert(not round.UsesRoleLottery() and not t.OpenPicker(q))
+round._State={Phase='idle',Round=0,EndsAt=0,HumanScore=0,MonsterScore=0,Revision=2}
+now=505;assert(t.OpenPicker(q));choose(q,0,'mock_player');assert(q:Team()==2)
+local oldRestrict=HVM.AdminDuty.IsRestricted
+HVM.AdminDuty.IsRestricted=function(x)return x==q end
+now=506;assert(not t.OpenPicker(q))
+q.HVM_TeamPickerOpen=true;choose(q,0,'fighter');assert(q:Team()==2)
+HVM.AdminDuty.IsRestricted=oldRestrict
+players=oldPlayers;round._State=oldState;HVM.Config.Rounds.Enabled=oldEnabled;HVM.Config.Rounds.Automatic=oldAutomatic
+""")
+print("PASS: disabled/free class-only nonce0 permits both playable groups with server slots, rejects invalid side/nonce; manual phase and SAM restriction gate")
+
 for path in ROOT.rglob("*.lua"):
     lua.execute("assert(loadstring(...))", path.read_text("utf-8-sig"))
 print("PASS: realm loading, classes, server selection, equipment, slot limits, statistics and SQL rollback")
@@ -891,7 +1040,7 @@ end
 chat={AddText=noop}
 net={receivers={},Receive=function(name,f) net.receivers[name]=f end,
  Start=function(name) sentName=name end,
- WriteUInt=function(n,bits) if bits==8 then sentTeam=n; sentStrings={} else sentAbilityCount=n end end,
+ WriteUInt=function(n,bits) if bits==32 then sentNonce=n; sentStrings={} elseif bits==8 then sentTeam=n else sentAbilityCount=n end end,
  WriteString=function(s) sentStrings[#sentStrings+1]=s; sentClass=sentStrings[1] end,
  SendToServer=noop}
 local reads={}
@@ -908,16 +1057,13 @@ assert(#HVM.Classes.List(1)==0)
 for _,resolution in ipairs({{640,480},{1280,720},{1920,1080}}) do
  controls={}
  screenW,screenH=resolution[1],resolution[2]
- QueueRead(manifest,false,false,Vector(0,0,0),1,0,true)
+ QueueRead(manifest,false,false,Vector(0,0,0),1,0,true,1,0,0)
  net.receivers[HVM.Teams.Messages.OPEN]()
  now=now+1
  HVM.TeamPicker.Frame:Think() -- complete the first-connection entrance
  assert(HVM.TeamPicker.IsOpen)
- assert(HVM.TeamPicker.Stage=='sides')
- for _,panel in ipairs(controls) do
-   if rawget(panel,'HVMSideID')==1 then panel:Think(); panel:DoClick(); break end
- end
- assert(HVM.TeamPicker.Stage=='classes')
+ assert(HVM.TeamPicker.Stage=='classes' and HVM.TeamPicker.AllowedSide==1)
+ for _,panel in ipairs(controls) do assert(not rawget(panel,'HVMSideID')) end
  -- Side cards recenter a class first, then the center card opens details.
  local function click_class(id)
    for step=1,5 do
@@ -943,7 +1089,7 @@ for _,resolution in ipairs({{640,480},{1280,720},{1920,1080}}) do
  for _,panel in ipairs(controls) do if rawget(panel,'HVMDeploy') then deploy=panel end end
  assert(deploy)
  deploy:DoClick()
- assert(sentTeam==1 and sentClass=='medic')
+ assert(sentNonce==0 and sentClass=='medic')
  assert(sentAbilityCount==3 and #sentStrings==4 and sentStrings[2]=='heal_other' and sentStrings[3]=='heal_self')
  net.receivers[HVM.Teams.Messages.CHOSEN]()
  assert(not HVM.TeamPicker.IsOpen)
@@ -977,12 +1123,9 @@ assert(v0==0 and v1<1 and u0==0 and u1==1) -- keep the top/heads in a wide crop
 assert(HVM.UI.Accent(1).b>HVM.UI.Accent(1).r)
 HVM.Classes.Get('builder').Enabled=false
 HVM.Classes.Get('fighter').Enabled=false
-QueueRead(manifest,false,false,Vector(0,0,0),1,0,true)
-net.receivers[HVM.Teams.Messages.OPEN]()
+QueueRead(manifest,false,false,Vector(0,0,0),1,0,true,1,0,0)
 local start=#controls
-for i=start,1,-1 do
- if rawget(controls[i],'HVMSideID')==1 then controls[i]:DoClick(); break end
-end
+net.receivers[HVM.Teams.Messages.OPEN]()
 local cards,arrows,center=0,0
 for i=start+1,#controls do
  local panel=controls[i]
@@ -1029,9 +1172,8 @@ assert(HVM.TeamPicker.Stage=='details' and HVM.TeamPicker.SelectedClass==selecte
 assert(HVM.TeamPicker.SelectedAbilities[1]==ability)
 back:DoClick();assert(HVM.TeamPicker.Stage=='classes')
 HVM.Classes.Get('medic').Enabled=false
-HVM.TeamPicker.ShowSides()
 local start=#controls
-for i=start,1,-1 do if rawget(controls[i],'HVMSideID')==1 then controls[i]:DoClick();break end end
+HVM.TeamPicker.ShowSides()
 local empty
 for i=start+1,#controls do if rawget(controls[i],'HVMEmptyState') then empty=controls[i] end end
 assert(empty and empty.x==40 and empty.y==(ScrH()-100)/2 and empty.w==ScrW()-80)
@@ -1042,61 +1184,35 @@ HVM.Classes.Get('medic').Enabled=nil
 """)
 print("PASS: top-aligned art, blue human accent, one-class carousel and model dragging/back")
 
-# Deferred queue regression: no expensive font or model availability queries
-# in Paint at a stable width, or panel recreation on switching teams.
+# Class-only picker regression: stable rendering must not rebuild the
+# carousel or query providers every frame. Reopening for an assigned monster
+# must display only server-authorized classes and repeat nonce once.
 lua.execute(r"""
 local picker=HVM.TeamPicker
-local prevState=HVM.Round.GetState
-local phase="preparation"
-HVM.Round.GetState=function() return {Phase=phase,Round=1,EndsAt=now+120} end
 local oldMeasure,oldAvailable=surface.GetTextSize,HVM.Classes.IsAvailable
 local measures,probes=0,0
 surface.GetTextSize=function(...) measures=measures+1;return oldMeasure(...) end
 HVM.Classes.IsAvailable=function(...) probes=probes+1;return oldAvailable(...) end
 local start=#controls
-local state={Enabled=true,Team=0,ClassID="",Position=0,Total=0,Status="",Loadout={}}
-hooks["HVM.Round.QueueState"]["HVM.TeamPicker.Deferred"](state,true)
-assert(picker.QueueOpen and IsValid(picker.QueueFrame))
-local options,buttons,sides={},{},{}
-for i=start+1,#controls do
- local panel=controls[i]
- if panel.kind=="DButton" and rawget(panel,"Paint") then
-  buttons[#buttons+1]=panel
-  if panel.HVMQueueRow then options[#options+1]=panel end
-  if panel.HVMQueueTeam then sides[panel.HVMQueueTeam]=panel end
- end
-end
-assert(#options>0 and #buttons>#options and sides[1] and sides[2])
-local initialPanels=#controls
-sides[1]:DoClick();assert(#controls==initialPanels)
-for _,panel in ipairs(buttons) do panel:Paint(300,58) end
-local warmMeasures=measures
-assert(warmMeasures>0 and probes==0)
-for frame=1,300 do
- for _,panel in ipairs(buttons) do panel:Paint(300,58) end
-end
-assert(measures==warmMeasures and probes==0,"queue Paint must not remeasure strings or probe providers")
-for _,panel in ipairs(options) do panel:Paint(360,58) end
-assert(measures>warmMeasures);local resizeMeasures=measures
-HVM.UI.TextLayoutRevision=HVM.UI.TextLayoutRevision+1
-for _,panel in ipairs(options) do panel:Paint(360,58) end
-assert(measures>resizeMeasures)
+QueueRead(manifest,true,false,Vector(0,0,0),1,0,true,1,0,0)
+net.receivers[HVM.Teams.Messages.OPEN]()
+local cards={}
+for i=start+1,#controls do local panel=controls[i];if rawget(panel,'HVMClassID') then cards[#cards+1]=panel end end
+assert(#cards==3 and picker.Stage=='classes')
 local count=#controls
-for i=1,10 do
- sides[2]:DoClick();sides[1]:DoClick()
- assert(#controls==count and probes==0,"side toggles must reuse panels and avoid model checks")
-end
-local frame=picker.QueueFrame
-phase="active";now=now+.2;hooks.Think["HVM.TeamPicker.QueueLifetime"]()
-assert(picker.QueueFrame==frame)
-phase="finished";now=now+.2;hooks.Think["HVM.TeamPicker.QueueLifetime"]()
-assert(picker.QueueFrame==frame)
-hooks.OnScreenSizeChanged["HVM.TeamPicker.QueueResize"]()
-assert(not picker.QueueOpen and not picker.QueueFrame)
+local warmMeasures,warmProbes=measures,probes
+for i=1,300 do for _,card in ipairs(cards) do card:Think() end end
+assert(#controls==count and measures==warmMeasures and probes==warmProbes)
+net.receivers[HVM.Teams.Messages.CLOSED]()
+local start=#controls
+QueueRead(manifest,false,false,Vector(0,0,0),1,0,true,2,127,now+16)
+net.receivers[HVM.Teams.Messages.OPEN]()
+assert(picker.AllowedSide==2 and picker.Nonce==127 and picker.Stage=='classes')
+for i=start+1,#controls do local panel=controls[i];if rawget(panel,'HVMClassID') then assert(HVM.Classes.Get(panel.HVMClassID).Team==2) end end
+net.receivers[HVM.Teams.Messages.CLOSED]()
 surface.GetTextSize,HVM.Classes.IsAvailable=oldMeasure,oldAvailable
-HVM.Round.GetState=prevState
 """)
-print("PASS: queue rendered 300 frames with zero repeated measures or model probes; 20 side switches reused all panels")
+print("PASS: stable class-only carousel, server-authorized role and nonce context")
 lua.execute("""
 local p=LocalPlayer()
 assert(hook.Run('SpawnMenuOpen')==false)

@@ -21,7 +21,7 @@ local function text(value,limit)
     while #value>limit and len>0 do len=len-1;value=utf8.sub(value,1,len) end
     return value
 end
-local function points(stats)
+function results.Points(stats)
     local cfg=(HVM.Config.Rounds or {}).Points or {}
     local function weight(k,default)
         local n=tonumber(cfg[k]) or default
@@ -47,7 +47,7 @@ local function row(rec)
     if type(id)~="string" or not id:match("^%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d$") then id="" end
     local stat={}
     for _,field in ipairs(fields) do stat[field]=number(rec.Stats[field]) end
-    stat.Points=points(stat)
+    stat.Points=results.Points(stat)
     return {Name=text(ply:Nick(),96),SteamID64=id,Team=rec.Team==HVM.Constants.Team.MONSTERS and "monsters" or "humans",
         Survival=stat.Survival,Kills=stat.Kills,Points=stat.Points,Personal=stat,UserID=rec.UserID,Ply=ply}
 end

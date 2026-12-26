@@ -113,6 +113,7 @@ end
 ''')
 def load(path):
     lua.execute((ROOT/path).read_text("utf-8-sig"), name=path)
+load("rounds/sh_round_state.lua")
 load("rounds/sv_round_space.lua")
 lua.execute(r'''
 local sp=r.Space
@@ -180,6 +181,63 @@ assert(not sp.Release(p,rec,{MonsterExits={point(600)}}),"den is not an outside 
 assert(sp.GetHold(p) and p.pos.x==500 and p.move==MOVETYPE_NONE)
 sp.Clear()
 ''')
+# Current role lottery: actual hull and risk zone use only advertised points.
+lua.execute(r'''
+local sp=r.Space
+reset_world();r.Roles={}
+local h=make_player(80,1,0);state(h)
+local p=make_player(81,2,20);local rec=state(p)
+local npc=make_npc(180,20);p.body=npc;roster(h,p)
+local primary,reserve=point(100),point(600);reserve.Reserve=true
+sp.Markers={primary,reserve}
+assert(sp.SpawnOutside(p,rec,{}) and npc.pos.x==100)
+blocked[100]=true;assert(sp.SpawnOutside(p,rec,{}) and npc.pos.x==600)
+blocked[600]=true;assert(not sp.SpawnOutside(p,rec,{}) and npc.pos.x==600)
+blocked[600]=nil;h.pos=Vector(605,0,0)
+sp.RecordRisk(p,records);assert(records[h].Risk)
+records[h].Risk=nil
+local radius=r.MetersToUnits(20)
+assert(math.abs(r.UnitsToMeters(radius)-20)<1e-8)
+h.pos=Vector(npc.pos.x+radius-.01,0,0);sp.RecordRisk(p,records);assert(records[h].Risk)
+records[h].Risk=nil;h.pos=Vector(npc.pos.x+radius+.01,0,0)
+sp.RecordRisk(p,records);assert(not records[h].Risk)
+h.pos=Vector(605,0,0);p.bot=true
+sp.RecordRisk(p,records);assert(not records[h].Risk)
+r.Roles=nil;sp.Markers=nil
+''')
+print("PASS: advertised primary/reserve hull checks, actual proximity and no bot risk farming")
+lua.execute(r"""
+local sp=r.Space
+reset_world();r.Roles={}
+local h=make_player(80,1,0);state(h)
+local p=make_player(81,2,20);local rec=state(p)
+local npc=make_npc(180,20);p.body=npc;roster(h,p)
+local native={point(0),point(100),point(200),point(900)}
+HVM.Spawns.GetMonsterPoints=function()return native,false end
+local plan=sp.PlanSpawns({},1)
+assert(#plan.MonsterPoints==2 and plan.MonsterPoints[1].Pos.x==900 and not plan.Shared)
+h.pos=Vector(900,0,0)
+assert(sp.EnsureHuman(h) and h.pos.x~=900 and h.pos.x~=200)
+blocked[900]=true
+assert(sp.SpawnOutside(p,rec,{}) and npc.pos.x==200)
+blocked[200]=true;assert(not sp.SpawnOutside(p,rec,{}))
+reset_world();h=make_player(80,1,0);state(h);roster(h)
+native={point(0)}
+plan=sp.PlanSpawns({},1)
+assert(plan.Shared and #plan.MonsterPoints==1 and #plan.HumanPoints==1 and sp.EnsureHuman(h))
+reset_world();h=make_player(80,1,0);state(h);p=make_player(81,2,20);rec=state(p);p.body=npc;roster(h,p)
+humans={point(0)}
+local authored=point(100);local reserve=point(900);reserve.Reserve=true
+native={authored,reserve}
+HVM.Spawns.GetMonsterPoints=function()return native,true end
+plan=sp.PlanSpawns({},1)
+assert(#plan.MonsterPoints==2 and plan.MonsterPoints[1].Pos.x==100 and plan.MonsterPoints[2].Reserve)
+assert(sp.SpawnOutside(p,rec,{}) and npc.pos.x==100)
+blocked[100]=true;assert(sp.SpawnOutside(p,rec,{}) and npc.pos.x==900)
+r.Roles=nil;sp.Clear();sp.Markers=nil
+""")
+print("PASS: distinct native human/monster spawn plan and ranked safe fallback, single native explicitly shared, authored primary before reserve")
+
 # Results: capture the actual wire with typed checks and unicast target.
 lua.execute(r'''
 sent={};sentNames={};packet=nil;receivers={}
@@ -382,12 +440,14 @@ function HVM.Monsters.ResolvePlayer(e)
  end
 end
 function HVM.Monsters.IsFriendlyFire(a,b)return a and b and a:Team()==b:Team() end
-function HVM.Monsters.Cleanup(p)
- local session=p.HVM_BodySession
- p.HVM_BodySession=nil
- if session and session.body then session.body.valid=false end
-end
+-- Load the whole actual provider below, including its lexical helpers and
+-- Cleanup. Supply only the engine primitives needed by the synthetic body.
+NULL={valid=false}
 local methods=getmetatable(medic).__index
+function methods:SetNW2Int(k,v)self.nw[k]=v end
+function methods:SetNW2Entity(k,v)self.nw[k]=v end
+function methods:IsMarkedForDeletion()return self.valid==false end
+function methods:Remove()self.valid=false end
 function methods:IsNPC()return not self.player end
 function methods:IsNextBot()return false end
 function methods:GetOwner()return self.owner end
@@ -431,7 +491,7 @@ function managed(id)
  local p=make_player(id,2,0);state(p)
  local body=make_npc(id+100,0);body.health=500
  body.HVM_BodyOwner=p
- local session={body=body,linked=true}
+ local session={body=body,linked=true,Armor=0,provider={Release=function()end}}
  p.HVM_BodySession=session
  return p,body,session
 end
@@ -440,19 +500,23 @@ function strike(attacker,amount)
  return d
 end
 ''')
-provider=(ROOT/"monsters/sv_providers.lua").read_text("utf-8-sig")
-provider=provider[provider.index("function monsters.BodyDied("):provider.index("function monsters.BodyDeathNotice(")]
-lua.execute("local monsters=HVM.Monsters\n"+provider)
+load("monsters/sv_providers.lua")
 load("players/sv_damage.lua")
 lua.execute(r'''
 local attacker=make_player(111,1,0);state(attacker)
 local p,body,session=managed(112)
+assert(HVM.Monsters.SetManagedArmor(p,30))
+local absorbed=strike(attacker,10)
+assert(run("EntityTakeDamage","HVM.Combat.MonsterFriendlyFire",body,absorbed)==true and absorbed:GetDamage()==0)
+assert(HVM.Monsters.GetManagedArmor(p)==20 and records[attacker].Stats.Damage==0)
 local d=strike(attacker,800)
 assert(not run("EntityTakeDamage","HVM.Combat.MonsterFriendlyFire",body,d))
+assert(d:GetDamage()==780 and p.nw["HVM.BodyArmor"]==0)
 body.health=0
 -- A provider callback first consumes real pre-hit health; removal before
 -- Post means the engine can no longer read the original NPC entity.
 HVM.Monsters.BodyDied(p,session,d)
+assert(session.Armor==0 and p.nw["HVM.BodyArmor"]==0)
 body.valid=false
 run("PostEntityTakeDamage","HVM.Round.ActualDamage",body,d,true)
 HVM.Monsters.BodyDied(p,session,d)
@@ -461,8 +525,9 @@ assert(records[attacker].Stats.Damage==500,"must count real lethal NPC HP once, 
 assert(records[attacker].Stats.Kills==1 and p.deaths==1 and not p.HVM_RoundBodyDeathTransfer)
 -- Reverse callback order: Post already verified loss; provider must not
 -- credit again. An ordinary nonlethal hit remains the actual delta.
-p,body,session=managed(113);d=strike(attacker,70)
+p,body,session=managed(113);assert(HVM.Monsters.SetManagedArmor(p,10));d=strike(attacker,70)
 run("EntityTakeDamage","HVM.Combat.MonsterFriendlyFire",body,d)
+assert(d:GetDamage()==60)
 body.health=440
 run("PostEntityTakeDamage","HVM.Round.ActualDamage",body,d,true)
 assert(records[attacker].Stats.Damage==560)

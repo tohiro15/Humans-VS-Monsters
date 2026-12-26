@@ -82,14 +82,17 @@ end
 local function matching(ply,row)
     return IsValid(ply) and ply:IsPlayer() and ply:UserID()==row.uid
 end
-local function packet(ply,row,state,clear)
-    if not matching(ply,row) then return end
+-- Only OwnChoice differs by recipient. All published map/stamp data is
+-- already common to eligible voters; send it once per own-choice group.
+-- Clear packets have no per-voter fields at all.
+local function packet(recipients,own,state,clear)
+    if #recipients==0 then return end
     net.Start(STATE)
     net.WriteUInt(state.id,32)
     net.WriteFloat(clear and 0 or state.ends)
     net.WriteBool(not clear and state.allVoted==true)
     net.WriteUInt(clear and 0 or state.eligible,16)
-    net.WriteUInt(clear and 0 or row.choice,2)
+    net.WriteUInt(clear and 0 or own,2)
     net.WriteUInt(clear and 0 or #state.options,2)
     if not clear then
         for _,option in ipairs(state.options) do
@@ -102,56 +105,104 @@ local function packet(ply,row,state,clear)
             end
         end
     end
-    net.Send(ply)
+    net.Send(#recipients==1 and recipients[1] or recipients)
+end
+local function update_deadline(state)
+    state.allVoted=state.eligible>0 and state.cast==state.eligible
+    if state.allVoted then
+        state.ends=math.min(state.ends,CurTime()+number("AllVotedSeconds",5,0,30))
+    end
 end
 local function recalculate(state)
-    for _,option in ipairs(state.options) do option.Votes=0;option.Stamps={} end
+    for _,option in ipairs(state.options) do option.Votes=0 end
     local count,cast=0,0
-    local stamps={}
     for _,row in pairs(state.voters) do
         count=count+1
         if row.choice>0 then
             cast=cast+1
             state.options[row.choice].Votes=state.options[row.choice].Votes+1
-            if row.steam and row.team and row.x and row.y then stamps[#stamps+1]=row end
         end
     end
-    -- Stamp cap affects only visuals, never the authoritative vote totals.
-    table.sort(stamps,function(a,b) if a.uid~=b.uid then return a.uid<b.uid end return a.steam<b.steam end)
+    state.eligible,state.cast=count,cast
+    state.order=nil
+    state.dirty=true
+    update_deadline(state)
+end
+local function ensure_state(state)
+    -- Older in-memory votes survive file AutoRefresh. Rebuild only once if
+    -- their layout predates the incremental tally fields.
+    if state.cast==nil then recalculate(state) end
+end
+local function build_stamps(state)
+    -- Stable identity/metadata order depends on membership, not on clicks.
+    if not state.order then
+        local order={}
+        for _,row in pairs(state.voters) do
+            if row.steam and row.team then order[#order+1]=row end
+        end
+        table.sort(order,function(a,b) if a.uid~=b.uid then return a.uid<b.uid end return a.steam<b.steam end)
+        state.order=order
+    end
+    for _,option in ipairs(state.options) do option.Stamps={} end
     local seen,n={},0
-    for _,row in ipairs(stamps) do
-        if not seen[row.steam] then
+    -- Stamp cap affects only visuals, never the authoritative vote totals.
+    for _,row in ipairs(state.order) do
+        if row.choice>0 and row.x and row.y and not seen[row.steam] then
             local out=state.options[row.choice].Stamps
-            out[#out+1]={SteamID64=row.steam,Name=row.name,Team=row.team,x=row.x,y=row.y}
+            local stamp=row.stamp
+            if not stamp then
+                stamp={SteamID64=row.steam,Name=row.name,Team=row.team}
+                row.stamp=stamp
+            end
+            stamp.x,stamp.y=row.x,row.y
+            out[#out+1]=stamp
             seen[row.steam]=true;n=n+1
             if n==128 then break end
         end
     end
-    state.eligible=count
-    state.allVoted=count>0 and cast==count
-    if state.allVoted then
-        state.ends=math.min(state.ends,CurTime()+number("AllVotedSeconds",5,0,30))
-    end
 end
 local function prune(state,disconnect)
     local changed=false
+    local removed={}
     for ply,row in pairs(state.voters) do
         if ply==disconnect or not matching(ply,row) or not eligible(ply) then
-            packet(ply,row,state,true)
+            if matching(ply,row) then removed[#removed+1]=ply end
             state.voters[ply]=nil
             changed=true
         end
     end
-    if changed then recalculate(state) end
+    if changed then
+        packet(removed,0,state,true)
+        recalculate(state)
+    end
     return changed
 end
 local function broadcast(state)
-    for ply,row in pairs(state.voters) do packet(ply,row,state,false) end
+    build_stamps(state)
+    local groups={}
+    for ply,row in pairs(state.voters) do
+        if matching(ply,row) and eligible(ply) then
+            local own=row.choice
+            local group=groups[own]
+            if not group then group={};groups[own]=group end
+            group[#group+1]=ply
+        end
+    end
+    for own,recipients in pairs(groups) do packet(recipients,own,state,false) end
+    state.dirty=false
+    state.nextSnapshot=CurTime()+number("SnapshotInterval",.2,.15,.25)
+end
+local function flush_due(state,now,pruned)
+    if not state.dirty or now<(state.nextSnapshot or 0) then return end
+    -- No stale roster or packets to revoked voters on a deferred flush.
+    if not pruned then prune(state) end
+    if now<state.ends then broadcast(state) end
 end
 function vote.Broadcast()
     local state=vote._State
     if not state then return end
     if not mapvote_phase() then vote.Cancel();return end
+    ensure_state(state)
     prune(state)
     broadcast(state)
 end
@@ -159,7 +210,11 @@ function vote.Cancel()
     local state=vote._State
     if not state then return end
     vote._State=nil
-    for ply,row in pairs(state.voters) do packet(ply,row,state,true) end
+    local recipients={}
+    for ply,row in pairs(state.voters) do
+        if matching(ply,row) then recipients[#recipients+1]=ply end
+    end
+    packet(recipients,0,state,true)
 end
 function vote.GetEndsAt()
     return vote._State and vote._State.ends or 0
@@ -195,8 +250,13 @@ function vote.Tick()
     local state=vote._State
     if not state then return nil end
     if not mapvote_phase() then vote.Cancel();return false end
-    if prune(state) then broadcast(state) end
-    if CurTime()<state.ends then return nil end
+    ensure_state(state)
+    local changed=prune(state)
+    local now=CurTime()
+    if now<state.ends then
+        if changed then broadcast(state) else flush_due(state,now,true) end
+        return nil
+    end
     local winner
     for _,option in ipairs(state.options) do
         if installed(option.Map) and (not winner or option.Votes>winner.Votes) then winner=option end
@@ -211,21 +271,38 @@ net.Receive(CHOOSE,function(len,ply)
     if not state or not mapvote_phase() or CurTime()>=state.ends then return end
     local id,index,x,y=net.ReadUInt(32),net.ReadUInt(2),net.ReadUInt(8),net.ReadUInt(8)
     if id~=state.id or index<1 or index>#state.options then return end
-    local changed=prune(state)
+    ensure_state(state)
     local row=state.voters[ply]
     local now=CurTime()
-    if not row or now>=state.ends or (row.choice==index and row.x==x and row.y==y)
-        or (row.last and now-row.last<number("SubmitCooldown",.2,0.05,2)) then
-        if changed then broadcast(state) end
+    if not row then return end
+    if not matching(ply,row) or not eligible(ply) then
+        if prune(state) and now<state.ends then broadcast(state) end
         return
     end
+    if (row.choice==index and row.x==x and row.y==y)
+        or (row.last and now-row.last<number("SubmitCooldown",.2,0.05,2)) then return end
+    -- Ballots, tallies and the five-second all-voted deadline are committed
+    -- immediately. Only the expensive common visual snapshot is deferred.
+    if row.choice~=index then
+        if row.choice>0 then
+            local old=state.options[row.choice]
+            old.Votes=old.Votes-1
+        else
+            state.cast=state.cast+1
+        end
+        state.options[index].Votes=state.options[index].Votes+1
+        if not state.allVoted then update_deadline(state) end
+    end
     row.last,row.choice,row.x,row.y=now,index,x,y
-    recalculate(state)
-    broadcast(state)
+    state.dirty=true
+    flush_due(state,now)
 end)
 hook.Add("PlayerDisconnected","HVM.Round.MapVote.Disconnect",function(ply)
     local state=vote._State
-    if state and prune(state,ply) then broadcast(state) end
+    if not state then return end
+    if not mapvote_phase() then vote.Cancel();return end
+    ensure_state(state)
+    if prune(state,ply) and CurTime()<state.ends then broadcast(state) end
 end)
 -- The authoritative in-memory ballot and its original deadline survive
 -- AutoRefresh. Replaced net/hook functions cannot create extra timers or votes.

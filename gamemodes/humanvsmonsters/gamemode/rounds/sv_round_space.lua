@@ -50,20 +50,29 @@ local function human_positions()
     end
     return positions
 end
-local function select_far(ply,ent,points,exclude)
-    if type(points)~="table" then return end
-    local humans=human_positions()
-    local best,bestDistance
-    -- Stable tie: keep the first authored usable point.
-    for _,point in ipairs(points) do
-        local safe=find_near(ent,ply,point)
-        if safe and (not exclude or safe.Pos:DistToSqr(exclude)>8*8) then
-            local minDistance=math.huge
-            for _,pos in ipairs(humans) do minDistance=math.min(minDistance,safe.Pos:DistToSqr(pos)) end
-            if not best or minDistance>bestDistance then best,bestDistance=safe,minDistance end
+-- Rank cheap canonical coordinates first; do the expensive floor/hull
+-- search only for candidates in that order until one succeeds. No blocked
+-- point is accepted, and the final dynamic room test is still performed.
+local function ranked_points(points,positions)
+    local ranked={}
+    for i,point in ipairs(points or {}) do
+        if valid_point(point) then
+            local nearest=math.huge
+            for _,pos in ipairs(positions) do nearest=math.min(nearest,point.Pos:DistToSqr(pos)) end
+            ranked[#ranked+1]={Point=point,Distance=nearest,Index=i}
         end
     end
-    return best
+    table.sort(ranked,function(a,b)
+        return a.Distance>b.Distance or a.Distance==b.Distance and a.Index<b.Index
+    end)
+    return ranked
+end
+local function select_far(ply,ent,points,exclude)
+    if type(points)~="table" then return end
+    for _,candidate in ipairs(ranked_points(points,human_positions())) do
+        local safe=find_near(ent,ply,candidate.Point)
+        if safe and (not exclude or safe.Pos:DistToSqr(exclude)>8*8) then return safe end
+    end
 end
 local function move(ply,ent,safe)
     if not safe or physical(ply)~=ent or not valid_room(ent,ply,safe.Pos) then return false end
@@ -111,7 +120,9 @@ function space.Unlock(ply)
     holds[ply]=nil
     if hold and IsValid(hold.Entity) and physical(ply)==hold.Entity
         and ply.HVM_SpawnSerial==hold.Serial and hold.Entity:GetMoveType()==MOVETYPE_NONE then
-        hold.Entity:SetMoveType(hold.MoveType)
+        if not (monsters.ReapplyRestrictedHold and monsters.ReapplyRestrictedHold(ply,hold)) then
+            hold.Entity:SetMoveType(hold.MoveType)
+        end
         clear_provider_input(hold.Entity)
         velocity_zero(hold.Entity)
     end
@@ -146,7 +157,7 @@ function space.Lock(ply,black,hardLook)
     if existing then space.Unlock(ply) end
     if ent==ply and ply:InVehicle() then ply:ExitVehicle() end
     holds[ply]={Entity=ent,Serial=ply.HVM_SpawnSerial,Anchor=ent:GetPos(),
-        MoveType=ent:GetMoveType(),Angles=ply:EyeAngles(),Black=black==true,HardLook=hard}
+        MoveType=monsters.RestrictedMoveType and monsters.RestrictedMoveType(ply,ent) or ent:GetMoveType(),Angles=ply:EyeAngles(),Black=black==true,HardLook=hard}
     clear_provider_input(ent)
     if hard then clear_provider_lockon(ent) end
     velocity_zero(ent)
@@ -178,25 +189,144 @@ function space.Prepare(ply,rec,map)
     rec.InDen=false
     return space.Lock(ply,true)
 end
+local function overlaps(pos,points)
+    for _,point in ipairs(points) do if valid_point(point) and point.Pos:DistToSqr(pos)<8*8 then return true end end
+    return false
+end
+-- Per-attempt plan is frozen before human body setup. Authored points win;
+-- on unconfigured maps reserve a far subset and keep distinct human
+-- candidates. A single native point cannot provide that guarantee.
+function space.PlanSpawns(map,k)
+    local canonical,authored=HVM.Spawns.GetMonsterPoints(map)
+    local humans,primary,native={},{},{}
+    for _,point in ipairs(HVM.Spawns.GetConfiguredPoints("humans") or {}) do
+        if valid_point(point) and not overlaps(point.Pos,humans) then humans[#humans+1]=point end
+    end
+    local humanAuthored=#humans>0
+    for _,point in ipairs(canonical or {}) do
+        if valid_point(point) then
+            if authored and not point.Reserve then primary[#primary+1]=point else native[#native+1]=point end
+        end
+    end
+    -- A human authored point that duplicates an authored exit is used only
+    -- as a last resort; prefer the other human/native points.
+    if #primary>0 and #humans>0 then
+        local separate={}
+        for _,point in ipairs(humans) do if not overlaps(point.Pos,primary) then separate[#separate+1]=point end end
+        if #separate>0 then humans=separate else humans={};humanAuthored=false end
+    end
+    local positions={}
+    for _,point in ipairs(humans) do positions[#positions+1]=point.Pos end
+    if #positions==0 then positions=human_positions() end
+    if #positions==0 and native[1] then positions[1]=native[1].Pos end
+    local ranked=ranked_points(native,positions)
+    local target=math.max(1,math.floor(tonumber(k) or 1))
+    local monsters={}
+    for _,point in ipairs(primary) do monsters[#monsters+1]=point end
+    local available={}
+    for _,entry in ipairs(ranked) do if not overlaps(entry.Point.Pos,humans) then available[#available+1]=entry.Point end end
+    local reserveCount=#available
+    if not humanAuthored then
+        -- Leave at least one separate native for the human side when
+        -- possible. Prefer 2K exits for blocked-point alternatives.
+        reserveCount=math.min(math.max(0,#available-1),#primary>0 and math.max(target,target*2-#monsters) or target*2)
+    end
+    for i=1,reserveCount do
+        local point=available[i]
+        monsters[#monsters+1]={Pos=point.Pos,Ang=point.Ang,Reserve=#primary>0}
+    end
+    for _,point in ipairs(native) do
+        if not overlaps(point.Pos,monsters) and not overlaps(point.Pos,humans) then humans[#humans+1]=point end
+    end
+    local shared=false
+    if #monsters==0 then
+        -- No distinct authored/native exit exists: advertise the same
+        -- canonical point(s) that the final safe search is allowed to use.
+        for _,point in ipairs(canonical or {}) do if valid_point(point) then monsters[#monsters+1]=point end end
+        shared=true
+    end
+    if #humans==0 then
+        for _,point in ipairs(native) do humans[#humans+1]=point end
+        shared=true
+    end
+    if shared then warn_once(round.GetState().Round,"shared","Недостаточно раздельных точек спавна; используется проверяемая общая точка карты.") end
+    space.Plan={HumanPoints=humans,MonsterPoints=monsters,Authored=authored,Shared=shared}
+    space.Markers,space.Authored=monsters,authored
+    return space.Plan
+end
 function space.EnsureHuman(ply)
     local ent=physical(ply)
     if not IsValid(ent) or ent~=ply then return false end
-    local points={{Pos=ply:GetPos(),Ang=ply:EyeAngles()}}
+    local points={}
+    local plan=space.Plan
+    if plan then for _,point in ipairs(plan.HumanPoints) do points[#points+1]=point end end
+    points[#points+1]={Pos=ply:GetPos(),Ang=ply:EyeAngles()}
     if ply.HVM_RoundBaseSpawn then points[#points+1]=ply.HVM_RoundBaseSpawn end
     local configured=HVM.Spawns.GetConfiguredPoints("humans")
     if type(configured)=="table" then for _,point in ipairs(configured) do points[#points+1]=point end end
+    local fallback
     for _,point in ipairs(points) do
         local safe=find_near(ent,ply,point)
-        if safe and move(ply,ent,safe) then return true end
+        if safe then
+            if not plan or not overlaps(safe.Pos,plan.MonsterPoints) then
+                if move(ply,ent,safe) then return true end
+            elseif not fallback then fallback=safe end
+        end
+    end
+    if fallback and move(ply,ent,fallback) then
+        warn_once(round.GetState().Round,"shared_human","Не найдена раздельная безопасная точка человека; используется проверенная общая точка.")
+        return true
     end
     HVM.Log.Warn("[Round/"..tostring(game.GetMap()).."] Не найдена безопасная точка человека: "..ply:Nick())
     return false
+end
+local MARKERS="HVM.Round.MonsterMarkersV1"
+util.AddNetworkString(MARKERS)
+local function send_markers(points)
+    for _,ply in ipairs(player.GetAll()) do
+        if IsValid(ply) and not ply:IsBot() then
+            net.Start(MARKERS);net.WriteUInt(#points,7)
+            for _,point in ipairs(points) do net.WriteVector(point.Pos) end
+            net.Send(ply)
+        end
+    end
+end
+function space.Advertise(map)
+    if not space.Plan then space.Markers,space.Authored=HVM.Spawns.GetMonsterPoints(map) end
+    if #space.Markers==0 then HVM.Log.Warn("[Round] Нет валидных точек появления монстров.") end
+    send_markers(space.Markers)
+end
+function space.ClearMarkers()
+    if space.Markers then send_markers({}) end
+    -- Keep canonical points for respawns during the current hunt.
+end
+function space.RecordRisk(monsterPly,records)
+    if monsterPly:IsBot() then return end
+    local ent=physical(monsterPly)
+    if not IsValid(ent) then return end
+    local pos=ent:GetPos()
+    local meters=tonumber((HVM.Config.Rounds.Risk or {}).RadiusMeters) or 20
+    if meters~=meters then meters=20 end
+    local radius=math.Clamp(round.MetersToUnits(meters),0,2048)
+    for ply,rec in pairs(records) do
+        if rec.Team==HVM.Constants.Team.HUMANS and rec.Status=="alive" and IsValid(ply) and ply:Alive() and not ply:IsBot()
+            and ply:GetPos():DistToSqr(pos)<=radius*radius then rec.Risk=true end
+    end
 end
 function space.SpawnOutside(ply,rec,map)
     local ent=physical(ply)
     if not IsValid(ent) then return false end
     local hold=holds[ply]
     local denAnchor=rec.InDen and hold and hold.Anchor or nil
+    if round.Roles then
+        local points=space.Markers or HVM.Spawns.GetMonsterPoints(map)
+        local primary,reserve={},{}
+        for _,point in ipairs(points) do
+            local target=point.Reserve and reserve or primary;target[#target+1]=point
+        end
+        local safe=select_far(ply,ent,primary,denAnchor) or select_far(ply,ent,reserve,denAnchor)
+        return safe~=nil and move(ply,ent,safe)
+    end
     local exitPoint=select_far(ply,ent,map.MonsterExits,denAnchor)
     if exitPoint and move(ply,ent,exitPoint) then return true end
     warn_once(rec.Round,"exit","Нет безопасного настроенного выхода; проверяем обычные спавны монстра.")
@@ -216,7 +346,8 @@ function space.GetHold(ply)
 end
 function space.Tick()
     for ply,hold in pairs(holds) do
-        if not IsValid(ply) or ply.HVM_SpawnSerial~=hold.Serial or physical(ply)~=hold.Entity then
+        if not IsValid(ply) or ply.HVM_SpawnSerial~=hold.Serial or physical(ply)~=hold.Entity
+            or HVM.AdminDuty and HVM.AdminDuty.IsRestricted and HVM.AdminDuty.IsRestricted(ply) then
             space.Unlock(ply)
         else
             local ent=hold.Entity
@@ -236,6 +367,7 @@ function space.Tick()
     end
 end
 function space.Clear()
+    space.Plan=nil
     local players={}
     for ply in pairs(holds) do players[#players+1]=ply end
     for _,ply in ipairs(players) do space.Unlock(ply) end

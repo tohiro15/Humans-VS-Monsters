@@ -38,23 +38,27 @@ local function write_slot(index,slot)
 end
 
 local function send(ply, index)
-    if not IsValid(ply) then return end
-    local state=state_for(ply)
+    if not IsValid(ply) or ply.IsBot and ply:IsBot() then return end
+    -- Sending a blank HUD must not allocate a persistent slot registry
+    -- for every connected spectator or non-builder after cleanup.
+    local state=building.States[ply]
+    local slots=state and state.slots
     net.Start(snapshotName)
     net.WriteBool(index==nil)
     net.WriteUInt(index and 1 or count,6)
-    if index then write_slot(index,state.slots[index])
-    else for i=1,count do write_slot(i,state.slots[i]) end end
+    if index then write_slot(index,slots and slots[index])
+    else for i=1,count do write_slot(i,slots and slots[i]) end end
     net.Send(ply)
 end
 
 local function clear_slot(ply,state,index,slot,recovery)
     if building.States[ply]~=state or state.slots[index]~=slot then return end
     if slot.ent then building.Entities[slot.ent]=nil end
-    if recovery and (tonumber(config.RecoverySeconds) or 0)>0 then
-        local wait={untilTime=CurTime()+config.RecoverySeconds}
+    local seconds=tonumber(config.RecoverySeconds) or 0
+    if recovery and seconds>0 and seconds<math.huge then
+        local wait={untilTime=CurTime()+seconds}
         state.slots[index]=wait
-        timer.Simple(config.RecoverySeconds,function()
+        timer.Simple(seconds,function()
             if building.States[ply]~=state or state.slots[index]~=wait then return end
             state.slots[index]=nil
             send(ply,index)
@@ -195,6 +199,7 @@ function building.Register(ply,model,ent)
     state.slots[index]=slot
     building.Entities[ent]=slot
     bind_removal(ply,state,index,slot)
+    if HVM.Stats and HVM.Stats.PropBuilt then HVM.Stats.PropBuilt(ply) end
     send(ply,index)
 end
 
@@ -243,6 +248,7 @@ hook.Add("EntityTakeDamage","HVM.Building.Damage",function(ent,damage)
     damage:SetDamage(0)
     if slot.hp==0 then
         slot.destroying=true
+        if HVM.Stats and HVM.Stats.PropDestroyed then HVM.Stats.PropDestroyed(owner,slot.owner) end
         local recovery
         if owner then recovery=owner~=slot.owner or config.SelfDamageCooldown==true
         elseif IsValid(attacker) and (attacker:IsNPC() or attacker:IsNextBot()) then recovery=true

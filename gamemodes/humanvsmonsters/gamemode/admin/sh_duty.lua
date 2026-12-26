@@ -112,6 +112,28 @@ if CLIENT then
         duty.FilterCommand(LocalPlayer(),cmd)
     end)
 end
+-- Extended observation is a private staff overlay, never a duty/role change.
+-- Shared policy controls presentation too; only the server grants packets.
+function duty.CanUseAdminSpectate(ply,legacyPermission)
+    local config=(HVM.Config.Administration or {}).Spectate or {}
+    if config.Enabled~=true or not IsValid(ply) or not ply:IsPlayer() or ply:IsBot()
+        or duty.IsRestricted(ply) or duty.IsSuspended(ply)
+        or not duty.HasModeAccess(ply) or not duty.HasPermission(ply,"hvm_admin_spectate")
+        or legacyPermission and not duty.HasPermission(ply,legacyPermission) then return false end
+    if duty.IsAdministrative(ply) then
+        return ply:Alive() and (not SERVER or duty.IsAuthorizedDuty and duty.IsAuthorizedDuty(ply)) or false
+    end
+    if not duty.HasPermission(ply,duty.NoclipOutsidePermission)
+        or ply:GetNW2Bool("HVM.Round.Blackout",false) then return false end
+    local round=HVM.Round
+    local free=round and (SERVER and round.CanFreeObserve or CLIENT and round.IsClientFreeObserver)
+    if free and TEAM_SPECTATOR~=nil and ply:Team()==TEAM_SPECTATOR and free(ply) then return true end
+    if not ply:Alive() or ply.HVM_PendingSelection or not HVM.Teams.IsPlayableTeam(ply:Team()) then return false end
+    local record=SERVER and round and round.GetParticipant and round.GetParticipant(ply)
+    local status=record and record.Status or CLIENT and ply:GetNW2String("HVM.Round.Status","")
+    return not status or status=="" or status=="alive"
+end
+
 function duty.CanNoClip(ply)
     if not IsValid(ply) or not ply:IsPlayer() or not ply:Alive() or ply:InVehicle()
         or duty.IsRestricted(ply) or not duty.HasPermission(ply,"can_noclip") then return false end
@@ -166,6 +188,8 @@ local function register()
         local state=duty.PhysgunHook or {}
         local original=native==state.callback and state.original or native
         local callback=function(ply,target,...)
+            -- The SAM hook only owns player targets; let HVM prop ownership run.
+            if not IsValid(target) or not target:IsPlayer() then return original(ply,target,...) end
             -- Duty may use authorized SAM physgun moderation; a suspended
             -- punishment return must never acquire tool access.
             if duty.IsSuspended(ply) or duty.IsSuspended(target)

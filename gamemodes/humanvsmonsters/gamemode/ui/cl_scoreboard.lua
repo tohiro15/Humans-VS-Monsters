@@ -255,10 +255,11 @@ local function player_signature(ply)
     local label,kind,rank=player_rank(ply)
     -- UserID distinguishes a newly joined bot/player reusing an entity index;
     -- length-safe nickname quoting avoids separator collisions.
+    local nick=ply:Nick()
     return table.concat({tostring(ply:Team()),tostring(ply:EntIndex()),tostring(ply:UserID()),
-        ply:SteamID64() or "",string.format("%q",ply:Nick()),tostring(get_model_path(ply)),
+        ply:SteamID64() or "",string.format("%q",nick),tostring(get_model_path(ply)),
         portraitID or "",class and class.ID or "",class and class.Name or "",
-        string.format("%q",rank),string.format("%q",label),kind},"\31")
+        string.format("%q",rank),string.format("%q",label),kind},"\31"),nick
 end
 
 local function profile_signature(ply, rowSignature)
@@ -284,19 +285,29 @@ local function roster_snapshot()
     local spectator=HVM.Round and HVM.Round.GetSpectatorConfig and HVM.Round.GetSpectatorConfig()
     if spectator then teams[#teams+1]=spectator end
     for _,config in ipairs(teams) do grouped[config.ID]={} end
-    local players=player.GetAll()
-    local admins=0
-    for _,ply in ipairs(players) do
-        if IsValid(ply) and ply:IsAdmin() then admins=admins+1 end
-        local group=IsValid(ply) and grouped[ply:Team()]
-        if group then group[#group+1]=ply;signatures[ply]=player_signature(ply) end
+    -- Resolve sort keys once per refresh, not on every comparison. Keep
+    -- UserID as the deterministic tie-breaker for identical nicknames.
+    local names={}
+    local total,admins=0,0
+    for _,ply in player.Iterator() do
+        total=total+1
+        if IsValid(ply) then
+            if ply:IsAdmin() then admins=admins+1 end
+            local group=grouped[ply:Team()]
+            if group then
+                group[#group+1]=ply
+                local signature,nick=player_signature(ply)
+                signatures[ply]=signature
+                names[ply]=string.lower(nick)
+            end
+        end
+    end
+    local function by_name(a,b)
+        if names[a]==names[b] then return a:UserID()<b:UserID() end
+        return names[a]<names[b]
     end
     for _,group in pairs(grouped) do
-        table.sort(group,function(a,b)
-            local an,bn=string.lower(a:Nick()),string.lower(b:Nick())
-            if an==bn then return a:UserID()<b:UserID() end
-            return an<bn
-        end)
+        if #group>1 then table.sort(group,by_name) end
     end
     -- A rank count is not a duty roster. Hide an empty administrative
     -- section so the approved two-team layout remains unchanged.
@@ -304,7 +315,7 @@ local function roster_snapshot()
     for _,side in ipairs(teams) do
         if (side.IsAdministrative~=true and side.IsSpectator~=true) or #grouped[side.ID]>0 then visible[#visible+1]=side end
     end
-    return visible,grouped,signatures,#players,admins
+    return visible,grouped,signatures,total,admins
 end
 local function header_height()
     return math.max(32,tonumber(HVM.Config.UI.Scoreboard.TeamHeaderHeight) or 40)
@@ -411,17 +422,29 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     local config=HVM.Config.UI.Scoreboard
     local monster=teamConfig.ID==HVM.Constants.Team.MONSTERS
     local size=math.max(12,math.min(tonumber(monster and config.MonsterIconSize or config.IconSize) or 36,row:GetTall()-4))
-    if model then
-        local class=HVM.Classes.GetPortrait(targetPlayer)
-        -- If the manifest isn't present yet, still animate the authoritative
-        -- NPC preview with generic idle candidates, not a stock SpawnIcon.
-        local icon = HVM.UI.ModelIcon(row,model,size,monster and config.MonsterIconZoom or 1,
-            monster and (class or {}) or nil,
-            monster and function() return HVM.Monsters.GetBody(targetPlayer) end or nil)
+    if model and not monster then
+        local icon = HVM.UI.ModelIcon(row,model,size,1)
         icon:SetPos(5,(row:GetTall()-size)/2)
         row.ModelIcon = icon
         nameLeft = size+12
     elseif monster then
+        -- Keep a cheap placeholder in every row. Instantiate the expensive
+        -- animated NPC portrait only while its row intersects the viewport.
+        row.HVMUpdatePortrait=function(self,visible)
+            if not visible or not model then
+                if IsValid(self.ModelIcon) then self.ModelIcon:Remove() end
+                self.ModelIcon=nil
+            elseif not IsValid(self.ModelIcon) and IsValid(targetPlayer) then
+                local class=HVM.Classes.GetPortrait(targetPlayer)
+                local icon=HVM.UI.ModelIcon(self,model,size,config.MonsterIconZoom or 1,
+                    class or {},function()
+                        if IsValid(targetPlayer) then return HVM.Monsters.GetBody(targetPlayer) end
+                    end)
+                icon:SetPos(5,(self:GetTall()-size)/2)
+                self.ModelIcon=icon
+            end
+            if IsValid(self.ModelPlaceholder) then self.ModelPlaceholder:SetVisible(not IsValid(self.ModelIcon)) end
+        end
         local placeholder=vgui.Create("DPanel",row)
         placeholder:SetPos(5,(row:GetTall()-size)/2)
         placeholder:SetSize(size,size);placeholder:SetMouseInputEnabled(false)
@@ -971,6 +994,25 @@ function scoreboard.BuildProfile(ply)
     restore_scroll(profile,position)
 end
 
+-- Rows have uniform height and a four-pixel DockMargin. Use the scroll
+-- offset rather than relying on panel layout having run this frame.
+local function sync_visible_portraits(section)
+    if section.TeamConfig.ID~=HVM.Constants.Team.MONSTERS then return end
+    local scroll=section.Scroll
+    if not IsValid(scroll) then return end
+    local height=section.Expanded and scroll:GetTall() or 0
+    local pitch=math.max(1,(tonumber(HVM.Config.UI.Scoreboard.RowHeight) or 48)+4)
+    local offset=get_scroll(scroll)
+    local first=height>2 and math.max(1,math.floor(offset/pitch)) or 1
+    local last=height>2 and math.min(#section.Rows,math.ceil((offset+height)/pitch)+1) or 0
+    if section.HVMPortraitFirst==first and section.HVMPortraitLast==last
+        and section.HVMPortraitSignature==section.Signature then return end
+    section.HVMPortraitFirst,section.HVMPortraitLast,section.HVMPortraitSignature=first,last,section.Signature
+    for i,row in ipairs(section.Rows) do
+        if IsValid(row) and row.HVMUpdatePortrait then row:HVMUpdatePortrait(i>=first and i<=last) end
+    end
+end
+
 local function layout_sections()
     -- Preserve the two-side layout. Administrative teams always come
     -- after gameplay teams (even for staff viewers); keep local gameplay
@@ -1031,6 +1073,7 @@ local function layout_sections()
             section.Scroll:SetPos(0, header)
             section.Scroll:SetSize(w, math.max(0, height - header))
             section.Scroll:SetVisible(height > header)
+            sync_visible_portraits(section)
             y = y + height + 8
         end
         return
@@ -1099,6 +1142,7 @@ local function layout_sections()
             scroll:SetSize(w, math.max(0, section:GetTall() - headerHeight))
             scroll:SetVisible(section.Expanded and section.PlayerCount > 0
                 and section:GetTall() > headerHeight + 2)
+            sync_visible_portraits(section)
         end
     end
 end

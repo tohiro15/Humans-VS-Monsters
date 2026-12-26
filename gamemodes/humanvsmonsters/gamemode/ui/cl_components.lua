@@ -290,8 +290,8 @@ function ui.Button(parent, text, callback, accent)
             ui.AngularPanel(0,0,w,h,enabled == false and theme.Raised
                 or (accent and color or (self:IsHovered() and theme.Raised or theme.Surface)))
         end
-        draw.SimpleText(text,"HVM.UI.Body",w/2,h/2,
-            enabled ~= false and accent and theme.Background or color,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(self.HVMText or text,"HVM.UI.Body",w/2,h/2,
+            (enabled==false and self.HVMDisabledTextColor) or self.HVMTextColor or (enabled ~= false and accent and theme.Background or color),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
     button.DoClick = callback
     return button
@@ -306,19 +306,42 @@ function ui.EntranceProgress(elapsed, delay, duration)
     return ui.Ease((elapsed-delay)/math.max(0.01,duration))
 end
 
-function ui.DrawPickerSteps(stage,x,y,width,opacity,accent)
-    local active = stage=="sides" and 1 or stage=="classes" and 2 or 3
-    local labels = {"Сторона","Класс","В игру"}
-    local gap = 6
-    local cell = (math.min(450,width)-gap*2)/3
-    local left = x-(cell*3+gap*2)/2
+-- Compatible two-step or legacy three-step tab strip. Callers own navigation.
+local legacyPickerSteps={"Сторона","Класс","В игру"}
+function ui.DrawPickerSteps(stage,x,y,width,opacity,accent,labels)
+    labels=labels or legacyPickerSteps
+    local count=#labels
+    local active=count==2 and (stage=="classes" and 1 or 2) or (stage=="sides" and 1 or stage=="classes" and 2 or 3)
+    local gap=6
+    local cell=(math.min(450,width)-gap*(count-1))/count
+    local left=x-(cell*count+gap*(count-1))/2
     for i,name in ipairs(labels) do
-        local tint = i==active and accent or theme.Muted
-        local px = left+(i-1)*(cell+gap)
+        local tint=i==active and accent or theme.Muted
+        local px=left+(i-1)*(cell+gap)
         draw.RoundedBox(5,px,y-12,cell,24,Color(tint.r,tint.g,tint.b,(i==active and 45 or 12)*opacity))
         draw.SimpleText(i.." · "..name,"HVM.UI.Small",px+cell/2,y,
             Color(tint.r,tint.g,tint.b,255*opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
+end
+
+-- A bounded keyed text cache: each panel owns only its current entry per key.
+-- Width/font/text/layout revision invalidate; stable Paint never remeasures.
+function ui.CachedFitText(owner,key,value,font,width)
+    width=math.max(1,math.floor(width))
+    owner.HVMTextCache=owner.HVMTextCache or {}
+    local row=owner.HVMTextCache[key]
+    local revision=ui.TextLayoutRevision or 0
+    if not row or row.Text~=value or row.Font~=font or row.Width~=width or row.Revision~=revision or row.Scale~=owner.S then
+        row={Text=value,Font=font,Width=width,Revision=revision,Scale=owner.S,Value=ui.FitText(value,font,width)}
+        owner.HVMTextCache[key]=row
+    end
+    return row.Value
+end
+function ui.ProgressMeter(x,y,w,h,amount,tint,background)
+    if w<=0 or h<=0 then return end
+    amount=math.max(0,math.min(1,tonumber(amount) or 0))
+    surface.SetDrawColor(background or theme.Border);surface.DrawRect(x,y,w,h)
+    if amount>0 then surface.SetDrawColor(tint);surface.DrawRect(x,y,w*amount,h) end
 end
 
 -- Text, not a raster logo: stays sharp at every screen size and during entrance.

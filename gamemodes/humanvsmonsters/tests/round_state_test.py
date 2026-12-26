@@ -81,3 +81,39 @@ server.execute("assert(HVM.Round.GetState().Phase=='idle' and not HVM.Round.Begi
 client.globals().wire=server.globals().wire
 client.execute("assert(HVM.Round.GetState().Phase=='idle')")
 print("PASS: passive disabled mode, explicit server-only phase/score API, atomic snapshot, late join, expiry, refresh, validation and reset")
+
+# Version 3 publishes a preparation substage and its deadline atomically.
+server.execute(r"""
+local r=HVM.Round;HVM.Config.Rounds.Enabled=true
+assert(r.Decode('2|preparation|1|120.000|0|0|1|3').PrepStage=='grace')
+assert(not r.Decode('3|preparation|1|120.000|0|0|1|3|none'))
+assert(not r.Decode('3|active|1|120.000|0|0|1|3|grace'))
+assert(r.Begin(1));assert(r.SetPhase('preparation',30,'selection'))
+local a=r.GetState();local n=writes
+assert(a.PrepStage=='selection' and wire:sub(1,2)=='3|')
+assert(not r.SetPreparationStage('release',now+10) and writes==n)
+assert(r.SetPreparationStage('setup',now+3));local b=r.Decode(wire)
+assert(b.PrepStage=='setup' and b.EndsAt==now+3 and b.Revision==a.Revision+1 and writes==n+1)
+assert(r.SetPreparationStage('reveal',now+3));local reveal=r.Decode(wire)
+assert(reveal.PrepStage=='reveal' and reveal.EndsAt==now+3 and reveal.Revision==b.Revision+1 and writes==n+2)
+assert(r.SetPreparationStage('grace',now+20));local c=r.Decode(wire)
+assert(c.PrepStage=='grace' and c.EndsAt==now+20 and c.Revision==reveal.Revision+1 and writes==n+3)
+assert(r.SetPreparationStage('release',now+6));assert(r.SetPhase('active',20))
+assert(r.GetState().PrepStage=='none')
+""")
+client.globals().wire=server.globals().wire
+client.execute("assert(HVM.Round.GetState().Phase=='active' and HVM.Round.GetState().PrepStage=='none')")
+print("PASS: v3 preparation stage/deadline atomicity, invalid transition and v2 compatibility")
+
+server.execute(r"""
+local r=HVM.Round;local a=r.GetState();local n=writes
+assert(a.Phase=="active")
+assert(not r.Finish(15,0,-1,3) and not r.Finish(15,0,1,21) and not r.Finish(-1,1,0,3))
+assert(writes==n and r.GetState().Revision==a.Revision)
+assert(r.Finish(15,2,1,4))
+local b=r.Decode(wire)
+assert(writes==n+1 and b.Revision==a.Revision+1 and b.Phase=="finished" and b.EndsAt==now+15)
+assert(b.HumanScore==2 and b.MonsterScore==1 and b.PlannedRounds==4)
+assert(not r.Finish(15,5,0,4) and writes==n+1)
+""")
+print("PASS: atomic finish phase/score/planned/deadline one revision; failed and duplicate transitions do not write")

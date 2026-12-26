@@ -7,7 +7,7 @@ lua=LuaRuntime(unpack_returned_tuples=True)
 lua.execute(r'''
 CLIENT=true SERVER=false
 TEAM_SPECTATOR=1002 TEAM_UNASSIGNED=0
-IN_ATTACK=1 IN_ATTACK2=2048
+IN_ATTACK=1 IN_ATTACK2=2048 IN_JUMP=2 IN_USE=32
 now=100
 hook={events={}}
 function hook.Add(n,k,f)hook.events[n]=hook.events[n] or {};hook.events[n][k]=f end
@@ -40,13 +40,13 @@ function p:GetNW2Bool(k,d)if self.nw[k]==nil then return d end return self.nw[k]
 function p:GetNW2String(k,d)return self.nw[k] or d end
 function p:GetNW2Angle(k,d)return self.nw[k] or d end
 function LocalPlayer()return p end
-function state(phase,team,status,held,blackout)
+function state(phase,team,status,held,blackout,stage)
  p.team=team
  p.nw["HVM.Round.Participant"]=status~=nil
  p.nw["HVM.Round.Status"]=status
  p.nw["HVM.Round.HuntLocked"]=held==true
  p.nw["HVM.Round.Blackout"]=blackout==true
- wire=HVM.Round.Encode({Phase=phase,Round=1,Revision=1,EndsAt=130,HumanScore=0,MonsterScore=0})
+ wire=HVM.Round.Encode({Phase=phase,Round=1,Revision=1,EndsAt=130,HumanScore=0,MonsterScore=0,PrepStage=stage})
 end
 function cmd()
  local c={buttons=1+2+2048+32,move=100,impulse=5,ang={id=9}}
@@ -78,6 +78,16 @@ lua.execute(r'''
 local round=HVM.Round
 state("preparation",1,"alive",false,false)
 local c=cmd();hook.Run("CreateMove",c);assert(c.move==100 and c.buttons~=0)
+state("preparation",1,"alive",false,false,"selection")
+c=cmd();hook.Run("CreateMove",c);assert(c.move==100 and round.CanClientInteract(p))
+for _,stage in ipairs({"setup","reveal"}) do
+ state("preparation",1,"alive",false,false,stage)
+ c=cmd();hook.Run("CreateMove",c);assert(c.move==0 and c.buttons==0 and not round.CanClientInteract(p))
+end
+state("preparation",1,"alive",false,false,"release")
+c=cmd();hook.Run("CreateMove",c);assert(c.move==100 and c.buttons==IN_JUMP and c.impulse==0 and not round.CanClientInteract(p))
+local flight=movedata();hook.Run("SetupMove",p,flight);hook.Run("FinishMove",p,flight)
+assert(flight.velocity.z==100 and flight.forward==10 and hook.Run("InputMouseApply",c)==nil)
 state("preparation",2,"alive",true,true)
 p.nw["HVM.Round.LockAngle"]={id=7}
 c=cmd();hook.Run("CreateMove",c);assert(c.move==0 and c.buttons==0 and c.impulse==0 and c.ang.id==7)
@@ -103,8 +113,11 @@ state("finished",1,"alive",true,false);p.suspended=true
 c=cmd();hook.Run("CreateMove",c);assert(c.move==100)
 p.suspended=false
 state("active",TEAM_SPECTATOR,"dead",false,false)
-c=cmd();hook.Run("CreateMove",c);assert(c.move==0 and c.buttons==IN_ATTACK+IN_ATTACK2 and c.ang.id==9)
-assert(hook.Run("InputMouseApply",c)==nil)
+c=cmd();hook.Run("CreateMove",c);assert(c.move==0 and c.buttons==0)
+p.nw["HVM.Round.FreeObserver"]=true
+c=cmd();hook.Run("CreateMove",c);assert(c.move==100 and c.buttons==IN_JUMP and c.impulse==0 and c.ang.id==9)
+assert(hook.Run("InputMouseApply",c)==nil and not round.CanClientInteract(p))
+p.nw["HVM.Round.FreeObserver"]=false
 state("finished",TEAM_SPECTATOR,"dead",false,false)
 c=cmd();hook.Run("CreateMove",c);assert(c.move==0 and c.buttons==0)
 assert(hook.Run("InputMouseApply",c)==true)
@@ -116,6 +129,93 @@ c=cmd();hook.Run("StartCommand",p,c);assert(c.move==100)
 state("finished",1,"alive",true,false);HVM.Config.Rounds.Enabled=false
 c=cmd();hook.Run("CreateMove",c);assert(c.move==100)
 ''')
+# The blackout remains opaque during class selection but waiting text appears
+# only once the assigned picker has actually closed; no overlay during a hunt.
+lua.execute(r'''
+HVM.Config.Rounds.Enabled=true
+local rects,texts=0,{}
+local alpha
+surface={SetDrawColor=function(_,_,_,a)alpha=a end,DrawRect=function()assert(alpha==255);rects=rects+1 end}
+draw={SimpleText=function(s)texts[#texts+1]=s end}
+function ScrW()return 2048 end
+function ScrH()return 864 end
+HVM.TeamPicker={IsAssignedOpen=function()return pickerOpen==true end}
+local function render()
+ rects,texts=0,{}
+ hook.Run("PostDrawHUD")
+ return rects,#texts
+end
+local function expect(r,t)local a,b=render();assert(a==r and b==t)end
+state("preparation",TEAM_SPECTATOR,"selecting_monster",true,true)
+pickerOpen=true;expect(1,0)
+pickerOpen=false;expect(1,0) -- OPEN packet is late: never reveal the map or the waiting caption
+state("preparation",TEAM_SPECTATOR,"waiting_monster",true,true)
+pickerOpen=true;expect(1,0) -- chosen acknowledgement has not closed the VGUI yet
+pickerOpen=false;expect(1,3)
+assert(texts[1]=="ОХОТА СКОРО НАЧНЁТСЯ" and texts[2]=="30")
+state("active",2,"alive",false,false);expect(0,0)
+state("finished",2,"alive",false,false);expect(0,0)
+state("preparation",TEAM_UNASSIGNED,nil,false,false);expect(1,3)
+assert(texts[1]=="РАУНД УЖЕ ИДЁТ")
+''')
+print("PASS: assigned picker and waiting blackout never layer competing captions; active clears overlay")
+# Ground markers: trace only when the snapshot arrives; actual 3D2D ring
+# honors normal depth, bounded geometry, and Source-unit distance conversion.
+lua.execute(r'''
+local vmt={};vmt.__index=vmt
+function Vector(x,y,z)return setmetatable({x=x,y=y,z=z},vmt)end
+function vmt.__add(a,b)return Vector(a.x+b.x,a.y+b.y,a.z+b.z)end
+function vmt.__sub(a,b)return Vector(a.x-b.x,a.y-b.y,a.z-b.z)end
+function vmt:DistToSqr(o)return (self.x-o.x)^2+(self.y-o.y)^2+(self.z-o.z)^2 end
+function vmt:ToScreen()return {x=200+self.x,y=200,visible=true}end
+function Angle(...)return {...}end
+function Color(r,g,b,a)return {r=r,g=g,b=b,a=a or 255}end
+RealTime=CurTime
+function p:GetPos()return Vector(0,0,0)end
+local points={Vector(100,0,0),Vector(200,0,0)}
+traceCalls=0;ringStarts=0;ringEnds=0;polys=0;icons=0;markerTexts={}
+MASK_SOLID_BRUSHONLY=77
+util={TraceLine=function(info)
+ assert(info.mask==77);traceCalls=traceCalls+1
+ return {Hit=true,HitNormal=Vector(0,0,1),HitPos=Vector(info.start.x,info.start.y,0)}
+end}
+net={receivers={},Receive=function(name,f)net.receivers[name]=f end,ReadUInt=function()return #points end}
+function net.ReadVector()local value=points[1];table.remove(points,1);return value end
+function send_empty()points={};net.receivers['HVM.Round.MonsterMarkersV1']()end
+function send_points(values)points=values;net.receivers['HVM.Round.MonsterMarkersV1']()end
+local activeScale=0
+ringPositions={}
+cam={Start3D2D=function(pos,angle,scale)assert(pos.z==2 and scale>=.45 and scale<=.59);ringStarts=ringStarts+1;activeScale=scale;ringPositions[#ringPositions+1]=pos.x end,
+ End3D2D=function()ringEnds=ringEnds+1 end}
+HVM.UI={DrawMonsterRevealIcon=function(x,y,size,tint)assert(size==30 and tint.r>tint.g);icons=icons+1 end}
+draw={NoTexture=function()end,SimpleText=function(s)markerTexts[#markerTexts+1]=s end}
+surface.SetDrawColor=function()end
+surface.DrawPoly=function(points)assert(#points==4);local v=points[1];local worldRadius=math.sqrt(v.x*v.x+v.y*v.y)*activeScale;assert(worldRadius>=44.99 and worldRadius<=59.01);polys=polys+1 end
+''')
+load("ui/cl_round_den.lua")
+lua.execute(r'''
+net.receivers['HVM.Round.MonsterMarkersV1']();assert(traceCalls==2)
+state('preparation',1,'alive',false,false)
+local world=hook.events.PostDrawTranslucentRenderables['HVM.Round.MonsterGroundMarkers']
+local hud=hook.events.HUDPaint['HVM.Round.MonsterMarkers']
+for _,stage in ipairs({'selection','setup','reveal'}) do
+ state('preparation',1,'alive',false,false,stage);world(false,false,false);hud();assert(ringStarts==0 and icons==0)
+end
+state('preparation',1,'alive',false,false,'grace')
+world(true,false,false);world(false,true,false);assert(ringStarts==0)
+world(false,false,false);assert(ringStarts==2 and ringEnds==2 and polys==48)
+hud();assert(icons==2 and markerTexts[1]=='Монстр' and markerTexts[2]=='3 м' and markerTexts[4]=='5 м')
+for i=1,120 do world(false,false,false);hud()end
+assert(traceCalls==2 and ringStarts==ringEnds)
+local preRelease=ringStarts;state('preparation',1,'alive',false,false,'release');world(false,false,false);hud();assert(ringStarts==preRelease+2)
+local old=ringStarts;state('active',1,'alive',false,false);world(false,false,false);assert(ringStarts==old)
+state('preparation',1,'alive',false,false);send_empty();world(false,false,false);assert(ringStarts==old)
+local many={};for i=15,1,-1 do many[#many+1]=Vector(i*50,0,0)end
+send_points(many);ringPositions={};world(false,false,false)
+assert(#ringPositions==12 and ringPositions[1]==50 and ringPositions[12]==600 and traceCalls==17)
+
+''')
+print("PASS: pulsing depth-tested marker geometry, cached floor traces, monster icons, real meter labels, phase clear")
 load("monsters/sv_drg.lua")
 lua.execute(r'''
 local blocked,look=false,false

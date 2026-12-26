@@ -40,6 +40,87 @@ function HVM.UI.DrawAdminCrown(x,y,size,tint)
     surface.DrawRect(x+size*.21,y+size*.82,size*.58,size*.11)
 end
 
+-- Original monarch mask. Triangles avoid concave surface.DrawPoly input;
+-- shared by large role reveal and the small world marker.
+local monsterShape={
+    {{.05,.07},{.09,.12},{.16,.22},{.25,.25},{.18,.43},{.10,.34},{.06,.22}},
+    {{.95,.07},{.94,.22},{.90,.34},{.82,.43},{.75,.25},{.84,.22},{.91,.12}},
+    {{.36,.27},{.35,.20},{.42,.09},{.50,.04},{.58,.09},{.65,.20},{.64,.27}},
+    {{.18,.35},{.25,.25},{.39,.19},{.50,.21},{.61,.19},{.75,.25},{.82,.35},{.83,.56},{.76,.70},{.65,.82},{.50,.94},{.35,.82},{.24,.70},{.17,.56}},
+}
+local monsterEyes={
+    {{.26,.45},{.31,.43},{.46,.49},{.43,.54},{.38,.56},{.30,.52}},
+    {{.74,.45},{.70,.52},{.62,.56},{.57,.54},{.54,.49},{.69,.43}},
+}
+-- Precompute triangulation and reusable mutable draw vertices once, never
+-- allocate per-frame geometry. Keep a compact five-piece silhouette for HUD.
+local function geometry(shapes,triangulate)
+    local out={}
+    local function add(points)
+        local verts={}
+        for i=1,#points do verts[i]={x=0,y=0} end
+        out[#out+1]={points=points,verts=verts}
+    end
+    for _,points in ipairs(shapes) do
+        if not triangulate then add(points)
+        else
+            local cx,cy=0,0
+            for _,p in ipairs(points) do cx=cx+p[1];cy=cy+p[2] end
+            cx,cy=cx/#points,cy/#points
+            for i,p in ipairs(points) do add({{cx,cy},p,points[i%#points+1]}) end
+        end
+    end
+    return out
+end
+local function draw_shape(shapes,x,y,size)
+    for _,part in ipairs(shapes) do
+        for i,p in ipairs(part.points) do local v=part.verts[i];v.x=x+p[1]*size;v.y=y+p[2]*size end
+        surface.DrawPoly(part.verts)
+    end
+end
+local largeMonster=geometry(monsterShape,true)
+local largeEyes=geometry(monsterEyes,true)
+local compactMonster=geometry({
+    {{.07,.08},{.34,.27},{.18,.43}},{{.93,.08},{.82,.43},{.66,.27}},
+    {{.36,.27},{.50,.06},{.64,.27}},
+    {{.16,.33},{.34,.23},{.66,.23},{.84,.33},{.81,.61},{.68,.78},{.50,.93},{.32,.78},{.19,.61}},
+},false)
+local compactEyes=geometry({{{.27,.43},{.46,.49},{.36,.56}},{{.73,.43},{.64,.56},{.54,.49}}},false)
+function HVM.UI.DrawMonsterRevealIcon(x,y,size,tint)
+    draw.NoTexture();surface.SetDrawColor(tint)
+    draw_shape(size<=48 and compactMonster or largeMonster,x,y,size)
+    surface.SetDrawColor(11,7,10,tint.a or 255)
+    draw_shape(size<=48 and compactEyes or largeEyes,x,y,size)
+end
+local human=geometry({
+    {{.38,.08},{.62,.08},{.70,.20},{.70,.36},{.60,.46},{.40,.46},{.30,.36},{.30,.20}},
+    {{.28,.49},{.40,.53},{.60,.53},{.72,.49},{.86,.64},{.94,.84},{.06,.84},{.14,.64}},
+},true)
+function HVM.UI.DrawHumanRevealIcon(x,y,size,tint)
+    draw.NoTexture();surface.SetDrawColor(tint);draw_shape(human,x,y,size)
+end
+
+-- Shared role introduction visual: no asset loading, no world rendering.
+function HVM.UI.DrawRoleReveal(monster,w,h,elapsed,duration)
+    local t=math.max(0,elapsed/math.max(.1,duration)*3)
+    local function smooth(v) v=math.Clamp(v,0,1);return v*v*(3-2*v) end
+    local reduced=HVM.Config.UI.ReducedMotion==true
+    local fade=smooth((t-.20)/1.15)
+    local motion=smooth((t-.28)/1.1)
+    local scale=reduced and 1 or .58+.42*motion+.12*math.sin(math.pi*motion)
+    local size=math.min(190,h*.28,w*.30)*scale
+    local tint=monster and Color(215,55,66,255*fade) or Color(91,179,237,255*fade)
+    surface.SetDrawColor(monster and 9 or 7,monster and 5 or 14,monster and 11 or 26,255)
+    surface.DrawRect(0,0,w,h)
+    local y=h*(monster and .37 or .40)
+    if monster then HVM.UI.DrawMonsterRevealIcon(w/2-size/2,y-size/2,size,tint)
+    else HVM.UI.DrawHumanRevealIcon(w/2-size/2,y-size/2,size,tint) end
+    local heading=smooth((t-.9)/.75)
+    local sub=smooth((t-1.4)/.8)
+    draw.SimpleText(monster and "ТЬМА ВЫБРАЛА ТЕБЯ" or "ТВОЯ РОЛЬ: ЧЕЛОВЕК","HVM.UI.RoleRevealTitle",w/2,h*.57,Color(tint.r,tint.g,tint.b,255*heading),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    draw.SimpleText(monster and "В этом раунде ты — монстр" or "ПОСТАРАЙТЕСЬ ВЫЖИТЬ","HVM.UI.ClassBody",w/2,h*.57+42*math.min(1,h/780),Color(232,237,245,255*sub),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+end
+
 function HVM.UI.DrawClaw(x, y, size, tint)
     draw.NoTexture()
     surface.SetDrawColor(tint)

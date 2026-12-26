@@ -9,7 +9,9 @@ local function face(ply,source,destination)
     ply:SetEyeAngles((destination:EyePos()-source:EyePos()):Angle())
 end
 local function failure(ply)
-    return ply:sam_send_message("Тело персонажа недоступно или рядом нет безопасного места.")
+    local message="Тело персонажа недоступно или рядом нет безопасного места."
+    if IsValid(ply) and ply.sam_send_message then return ply:sam_send_message(message) end
+    return sam.player.send_message(ply,message)
 end
 local function goto_body(original,ply,targets)
     local target=targets[1]
@@ -82,13 +84,75 @@ local function return_body(original,ply,targets)
     sam.player.send_message(nil,"returned",{A=ply,T=targets})
 end
 
-local executors={["goto"]=goto_body,bring=bring_body,["return"]=return_body}
+-- SAM already parsed the arguments, permissions and target immunity. Retain
+-- all target-list metadata and run the original executor for ordinary players.
+local function target_list(targets)
+    local copy={}
+    for key,value in pairs(targets) do
+        if type(key)~="number" then copy[key]=value end
+    end
+    return copy
+end
+local function physical_action(message,action,hasAmount)
+    return function(original,ply,targets,amount,...)
+        local ordinary,successful=target_list(targets),target_list(targets)
+        local managedAmount
+        local anyManaged=false
+        for _,target in ipairs(targets) do
+            local body,managed=monsters.AdminPhysical(target)
+            if not managed then ordinary[#ordinary+1]=target
+            else
+                anyManaged=true
+                if IsValid(body) and target:Alive() and body:Health()>0 then
+                    local ok,value=action(target,body,amount)
+                    if ok then
+                        successful[#successful+1]=target
+                        managedAmount=value or amount
+                    else failure(ply) end
+                else failure(ply) end
+            end
+        end
+        if not anyManaged then return original(ply,targets,amount,...) end
+        if #ordinary>0 then original(ply,ordinary,amount,...) end
+        if #successful>0 then
+            local data={A=ply,T=successful}
+            if hasAmount then data.V=managedAmount end
+            sam.player.send_message(nil,message,data)
+        end
+    end
+end
+local function finite(n) return type(n)=="number" and n==n and math.abs(n)<math.huge end
+local hp_body=physical_action("set_hp",function(owner,body,amount)
+    if not finite(amount) then return false end
+    local health=math.floor(math.max(1,math.min(2147483647,amount)))
+    body:SetHealth(health)
+    if body.IsVJBaseSNPC then
+        owner:SetNW2Int("HVM.BodyHealth",body:Health())
+        owner:SetNW2Int("HVM.BodyMaxHealth",body:GetMaxHealth())
+    end
+    return true,health
+end,true)
+local armor_body=physical_action("set_armor",function(owner,body,amount)
+    return monsters.SetManagedArmor(owner,amount)
+end,true)
+local ignite_body=physical_action("ignite",function(owner,body,amount)
+    if not finite(amount) then return false end
+    if body:IsOnFire() then body:Extinguish() end
+    body:Ignite(amount)
+    return true,amount
+end,true)
+local unignite_body=physical_action("unignite",function(owner,body)
+    body:Extinguish()
+    return true
+end,false)
+local executors={["goto"]=goto_body,bring=bring_body,["return"]=return_body,
+    hp=hp_body,armor=armor_body,ignite=ignite_body,unignite=unignite_body}
 local function bind(name,cmd)
-    local executor=executors[name]
+    local executor=executors[cmd and cmd.name or name]
     if not executor or not cmd or not isfunction(cmd.on_execute) then return end
     local prior=wrapped[cmd]
     local original=prior and cmd.on_execute==prior.callback and prior.original or cmd.on_execute
-    local callback=function(ply,targets) return executor(original,ply,targets) end
+    local callback=function(ply,targets,...) return executor(original,ply,targets,...) end
     wrapped[cmd]={original=original,callback=callback}
     cmd.on_execute=callback
 end

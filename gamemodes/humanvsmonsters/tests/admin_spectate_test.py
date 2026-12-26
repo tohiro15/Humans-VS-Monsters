@@ -1,4 +1,4 @@
-"""Duty-only observation: targeted snapshots + mocked GLua halo/HUD state.
+"""Duty and extended-permission observation: private GLua halo/HUD state.
 
 No game camera/observer/PVS mutations, no live dedicated server.
 """
@@ -25,14 +25,19 @@ local teams={[1]={ID=1,Name='Humans',Color=Color(40,100,220)},
 HVM={Config={Administration={Spectate={Enabled=true,UpdateSeconds=.25,MaxTargets=3,MaxDistance=10000,ShowGaze=true}}},
  Teams={GetConfig=function(id)return teams[id]end,IsAdministrativeTeam=function(id)return id==3 end,IsPlayableTeam=function(id)return id==1 or id==2 end},
  Classes={Get=function(id)return ({human={Team=1,Name='Fighter',Backend='player'},npc={Team=2,Name='Huggy',Backend='drgbase',EntityClass='npc_test'}})[id]end},
- Monsters={GetBody=function(ply)return ply.body end},AdminDuty={},
+ Monsters={GetBody=function(ply)return ply.body end,
+ AdminPhysical=function(ply)if ply.missingBody then return nil,true end return ply.body or ply,ply.body~=nil end,
+ GetManagedArmor=function(p,body)return p.HVM_BodySession.Armor or 0 end},
+ AdminDuty={},Round={CanFreeObserve=function(p)return p.free==true end,IsClientFreeObserver=function(p)return p.free==true end},
  UI={Accent=function(id)return teams[id].Color end,FitText=function(text)return text end},
  Events={},Log={Warn=function()end}}
 HVM.AdminDuty.IsAuthorizedDuty=function(p)return p.team==3 and p.duty==true end
 HVM.AdminDuty.IsAdministrative=function(p)return p.team==3 end
-HVM.AdminDuty.HasModeAccess=function(p)return p.duty==true end
-HVM.AdminDuty.IsRestricted=function(p)return p.restricted==true end
-HVM.AdminDuty.HasPermission=function(p,name)return name=='hvm_admin_spectate' and p.perm==true end
+-- Load the shared real policy after setting up the minimal GMod/SAM API.
+TEAM_SPECTATOR=10
+HVM.Teams.GetAdministrativeTeam=function()return 3 end
+HVM.Round.GetParticipant=function(p)return p.rec end
+function isfunction(f)return type(f)=='function' end
 entities={};players={}
 function make(index,uid,team,x,isplayer)
  local e={index=index,uid=uid,team=team,pos=Vector(x,150,10),player=isplayer~=false,alive=true,valid=true,hp=100}
@@ -45,6 +50,13 @@ function make(index,uid,team,x,isplayer)
  function e:sam_getrank()return self.rank or 'user' end
  function e:GetUserGroup()return self.rank or 'user' end
  function e:Team()return self.team end
+ function e:GetNW2Bool(k,d)return self[k]~=nil and self[k] or d end
+ function e:GetNW2String(k,d)return self[k] or d end
+ function e:HasPermission(k)
+  return k=='admin_mode' and (self.mode==true or self.duty==true)
+   or k=='hvm_admin_spectate' and self.perm==true
+   or k=='hvm_noclip_outside_duty' and self.extended==true
+ end
  function e:EntIndex()return self.index end
  function e:UserID()return self.uid end
  function e:GetPos()return self.pos end
@@ -57,7 +69,7 @@ function make(index,uid,team,x,isplayer)
  function e:GetForward()return Vector(0,1,0)end
  function e:Nick()return 'Player '..self.uid end
  function e:SteamID()return self.bot and 'BOT' or 'STEAM_0:1:'..self.uid end
- function e:sam_get_nwvar(k,d)if k=='cloaked' then return self.cloak==true end return d end
+ function e:sam_get_nwvar(k,d)if k=='cloaked' then return self.cloak==true end if k=='jailed' then return self.restricted==true end return d end
  function e:ChatPrint(s)self.lastMessage=s end
  entities[index]=e
  if e.player then players[#players+1]=e end
@@ -86,7 +98,7 @@ function net.ReadBool()return table.remove(net.read,1)end
 function net.ReadUInt(b)return table.remove(net.read,1)end
 function net.ReadString()return table.remove(net.read,1)end
 function net.ReadVector()return table.remove(net.read,1)end
-commands={};permissions={}
+commands={};permissions={admin_mode={}}
 sam={permissions={exists=function(p)return permissions[p]~=nil end,add=function(p,c,r)permissions[p]={category=c,rank=r}end},command={}}
 function sam.command.get_command(n)return commands[n]end
 function sam.command.new(n)
@@ -104,12 +116,14 @@ viewer=make(1,1,3,0);viewer.duty=true;viewer.perm=true
 server=LuaRuntime(unpack_returned_tuples=True)
 server.execute("SERVER=true CLIENT=false")
 server.execute(common)
+server.execute((ROOT/"sh_duty.lua").read_text("utf-8-sig"))
+server.execute((ROOT/"sh_spectate.lua").read_text("utf-8-sig"))
 server.execute(r'''
 ordinaryAdmin=make(2,2,1,50);ordinaryAdmin.perm=true;ordinaryAdmin.duty=false;ordinaryAdmin.HVM_ClassID='human'
 human=make(3,3,1,80);human.HVM_ClassID='human'
 npc=make(4,4,2,1);npc.nodraw=true;npc.HVM_ClassID='npc'
 body=make(100,0,2,100,false);body.HVM_BodyOwner=npc
-npc.body=body;npc.HVM_BodySession={body=body};npc.hp=999;npc.armor=80;body.hp=350
+npc.body=body;npc.HVM_BodySession={body=body,linked=true};npc.hp=999;npc.armor=80;body.hp=350
 human.hp=75;human.armor=25;human.rank='vip';ordinaryAdmin.admin=true;ordinaryAdmin.rank='admin'
 pending=make(5,5,2,20);pending.HVM_ClassID='npc';pending.HVM_PendingSelection=true
 cloak=make(6,6,3,30);cloak.duty=true;cloak.cloak=true
@@ -118,7 +132,7 @@ otherDuty=make(8,8,3,200);otherDuty.duty=true
 dead=make(9,9,1,10);dead.alive=false;dead.HVM_ClassID='human'
 hiddenNpc=make(10,10,2,10);hiddenNpc.HVM_ClassID='npc';hiddenNpc.cloak=true
 hiddenBody=make(101,0,2,10,false);hiddenBody.HVM_BodyOwner=hiddenNpc
-hiddenNpc.body=hiddenBody;hiddenNpc.HVM_BodySession={body=hiddenBody}
+hiddenNpc.body=hiddenBody;hiddenNpc.HVM_BodySession={body=hiddenBody,linked=true}
 unlinked=make(11,11,2,5);unlinked.HVM_ClassID='npc'
 ''')
 server.execute((ROOT/"sv_spectate.lua").read_text("utf-8-sig"))
@@ -141,6 +155,9 @@ local third=5+2*16
 assert(p[third]==4 and p[third+1]==100 and p[third+2]==4 and p[third+3]==true and p[third+4]==2)
 assert(p[third+6]=='Huggy' and p[third+8]=='STEAM_0:1:4')
 assert(p[third+11]==350 and p[third+12]==0)
+npc.HVM_BodySession.Armor=17.5;o.Tick()
+p=net.sent[#net.sent].values;assert(p[third+12]==18)
+npc.HVM_BodySession.Armor=0;p=net.sent[1].values
 assert(p[third+14].x==100 and p[third+15].x==260)
 HVM.Config.Administration.Spectate.MaxTargets=64
 o.Tick();p=net.sent[#net.sent].values
@@ -160,6 +177,21 @@ viewer.perm=true;assert(o.Enable(viewer));viewer.uid=99;o.Tick();assert(not o.Vi
 viewer.uid=1;assert(o.Enable(viewer));commands.unspectate.on_execute(viewer);assert(not o.Viewers[viewer])
 assert(o.Enable(viewer));hook.Run('PlayerDisconnected',viewer);assert(not o.Viewers[viewer])
 local count=#net.sent;o.Disable(viewer);assert(#net.sent==count+1 and net.sent[#net.sent].values[2]==false)
+-- Only explicit extended+spectate+mode permission authorizes outside duty.
+ordinaryAdmin.mode=true;ordinaryAdmin.extended=false
+assert(not o.Enable(ordinaryAdmin))
+ordinaryAdmin.extended=true;assert(o.Enable(ordinaryAdmin))
+assert(ordinaryAdmin.team==1 and ordinaryAdmin.alive and net.sent[#net.sent].p==ordinaryAdmin)
+ordinaryAdmin.extended=false;o.Tick();assert(not o.Viewers[ordinaryAdmin])
+ordinaryAdmin.extended=true;ordinaryAdmin.perm=false;assert(not o.Enable(ordinaryAdmin))
+ordinaryAdmin.perm=true;ordinaryAdmin.rec={Status="selecting_monster"};assert(not o.Enable(ordinaryAdmin))
+ordinaryAdmin.rec=nil;ordinaryAdmin.team=TEAM_SPECTATOR;ordinaryAdmin.alive=false
+assert(not o.Enable(ordinaryAdmin));ordinaryAdmin.free=true;ordinaryAdmin.missingBody=true;assert(o.Enable(ordinaryAdmin))
+ordinaryAdmin["HVM.Round.Blackout"]=true;assert(not o.Enable(ordinaryAdmin));ordinaryAdmin["HVM.Round.Blackout"]=false;ordinaryAdmin.missingBody=false;assert(o.Enable(ordinaryAdmin))
+ordinaryAdmin.free=false;o.Tick();assert(not o.Viewers[ordinaryAdmin])
+ordinaryAdmin.team=1;ordinaryAdmin.alive=true;ordinaryAdmin.restricted=true;assert(not o.Enable(ordinaryAdmin))
+ordinaryAdmin.restricted=false;ordinaryAdmin.HVM_DutyRestrictedReturn={};assert(not o.Enable(ordinaryAdmin))
+ordinaryAdmin.HVM_DutyRestrictedReturn=nil;ordinaryAdmin.mode=false;assert(not o.Enable(ordinaryAdmin))
 assert(not hook.events.SetupPlayerVisibility and not next(net.receivers))
 ''')
 print("PASS: duty + permission gate, SAM command descriptors, private bounded snapshots, actual NPC identity/gaze, cloak/pending/dead/far exclusion, duty exit/death/revoke/reconnect")
@@ -167,6 +199,8 @@ print("PASS: duty + permission gate, SAM command descriptors, private bounded sn
 client=LuaRuntime(unpack_returned_tuples=True)
 client.execute("SERVER=false CLIENT=true")
 client.execute(common)
+client.execute((ROOT/"sh_duty.lua").read_text("utf-8-sig"))
+client.execute((ROOT/"sh_spectate.lua").read_text("utf-8-sig"))
 client.execute(r'''
 function LocalPlayer()return viewer end
 screenW=1920
@@ -250,6 +284,11 @@ viewer.perm=true;packet(true);viewer.team=1;hook.Run('Think');assert(not o.IsAct
 packet(true);assert(not o.IsActive())
 viewer.team=3;packet(true);viewer.alive=false;hook.Run('Think');assert(not o.IsActive())
 viewer.alive=true;packet(true);net.read={false};net.receivers['HVM.AdminSpectate.SnapshotV2']();assert(not o.IsActive())
+viewer.team=1;viewer.mode=true;viewer.extended=true;packet(true);assert(o.IsActive())
+viewer.extended=false;hook.Run('Think');assert(not o.IsActive())
+viewer.extended=true;viewer["HVM.Round.Status"]="waiting_monster";packet(true);assert(not o.IsActive())
+viewer["HVM.Round.Status"]="";viewer.team=TEAM_SPECTATOR;viewer.alive=false;viewer.free=true
+packet(true);assert(o.IsActive());viewer.free=false;hook.Run('Think');assert(not o.IsActive())
 assert(not hook.events.CalcView and not hook.events.SetupPlayerVisibility)
 ''')
 print("PASS: official halo batches for matching transmitted identities, projected dormant targets, 2D gaze, stale/cloaked hidden, no camera/PVS override, timeout and local permission/duty/death clear")
