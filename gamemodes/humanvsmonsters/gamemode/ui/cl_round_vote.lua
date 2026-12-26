@@ -13,7 +13,6 @@ ui.VoteFrame=nil
 local WHITE,GRAY=ui.Text,ui.Muted
 local EDGE=ui.Edge
 local HUMAN,MONSTER=ui.Human,ui.Monster
-local FACE_BG=Color(17,29,39,255)
 local materialCache={}
 local function material(path)
     if type(path)~="string" or path=="" then return end
@@ -86,8 +85,7 @@ local function stamp_size(panel,face,labelW,labelH)
     panel:SetSize(w,h)
     local r=face/2
     panel.Halo=ui.Circle(w/2,r,r)
-    panel.Ring=ui.Circle(w/2,r,math.max(1,r-2))
-    panel.Inner=ui.Circle(w/2,r,math.max(1,r-4))
+    panel.Portrait=ui.PortraitGeometry(w/2,r,math.max(1,r-2),panel.Name)
     panel.LabelY=face+1
 end
 local function stamp_panel(card)
@@ -105,12 +103,7 @@ local function stamp_panel(card)
             surface.SetDrawColor(tint.r,tint.g,tint.b,math.floor(60+100*pulse))
             surface.DrawPoly(self.Halo)
         end
-        surface.SetDrawColor(tint);surface.DrawPoly(self.Ring)
-        if self.Art then
-            surface.SetMaterial(self.Art);surface.SetDrawColor(255,255,255,255)
-        else draw.NoTexture();surface.SetDrawColor(FACE_BG) end
-        surface.DrawPoly(self.Inner)
-        if not self.Art then draw.SimpleText(self.Initial or "?",ui.Font("Small"),w/2,self.Face/2,WHITE,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER) end
+        ui.DrawPortrait(self.Portrait,tint,1)
         local label=self.DisplayName or "—"
         surface.SetDrawColor(8,15,22,215)
         surface.DrawRect(1,self.LabelY,w-2,h-self.LabelY)
@@ -119,17 +112,16 @@ local function stamp_panel(card)
     end
     return p
 end
-local function stamp_row(panel,row,players,face,labelW,labelH)
+local function stamp_row(panel,row,face,labelW,labelH)
     stamp_size(panel,face,labelW,labelH)
     panel.Side=row.Team;panel.Own=row.Own==true
-    -- A repeated position-only vote must not reload the model/material.
-    local artKey=tostring(row.SteamID64)..":"..tostring(row.Team)
-    if panel.ArtKey~=artKey then panel.ArtKey=artKey;panel.Art=ui.PortraitMaterial(row,players) end
+    -- Keep the same native avatar across movement, label and size updates.
+    panel.Avatar=ui.SyncSteamAvatar(panel,panel.Avatar,row.SteamID64,panel.Portrait,64)
     local name=ui.SafeText(row.Name)
     if panel.Name~=name or panel.LabelW~=labelW then
         panel.Name,panel.LabelW=name,labelW
         panel.DisplayName=ui.Fit(name,"Tiny",labelW-5)
-        panel.Initial=utf8 and utf8.sub and utf8.sub(name,1,1) or "?"
+        panel.Portrait.Initial=utf8 and utf8.sub and utf8.sub(name,1,1) or "?"
     end
     local z=panel.Own and 512 or 3
     if panel.RoundZ~=z then panel.RoundZ=z;panel:SetZPos(z) end
@@ -144,7 +136,7 @@ local function clamp_position(x,y,w,h,face,labelW,labelH,s)
     local py=math.Clamp(y*h,low,high)
     return px,py
 end
-local function layout_stamps(card,rows,players,s,animate,pulseOwn)
+local function layout_stamps(card,rows,s,animate,pulseOwn)
     local w,h=card:GetWide(),card:GetTall()
     local face=math.floor(math.Clamp(math.sqrt(w*h/math.max(1,#rows))*.56,18*s,45*s))
     face=math.max(14,face)
@@ -175,7 +167,7 @@ local function layout_stamps(card,rows,players,s,animate,pulseOwn)
         local panel=card.Stamps[id]
         local created=not IsValid(panel)
         if created then panel=stamp_panel(card);card.Stamps[id]=panel end
-        stamp_row(panel,row,players,face,labelW,labelH)
+        stamp_row(panel,row,face,labelW,labelH)
         local px,py=math.floor(cx-labelW/2+.5),math.floor(cy-face/2+.5)
         if panel.TargetX~=px or panel.TargetY~=py then
             if not created and animate and not row.Own and not ui.Reduced() then
@@ -223,11 +215,10 @@ local function prepared_rows(data,index)
 end
 
 local function update_stamps(f,animate,pulseOwn)
-    local players=f.Players or {}
-    for i,card in ipairs(f.Cards) do layout_stamps(card,prepared_rows(f.Data,i),players,f.S,animate,pulseOwn) end
+    for i,card in ipairs(f.Cards) do layout_stamps(card,prepared_rows(f.Data,i),f.S,animate,pulseOwn) end
 end
 local function update_cards(f,data,animate)
-    f.Data=data;f.Players=ui.PlayersByID()
+    f.Data=data
     f.Total=0
     for _,option in ipairs(data.Options) do f.Total=f.Total+(ui.Number(option.Votes) or 0) end
     for i,card in ipairs(f.Cards) do

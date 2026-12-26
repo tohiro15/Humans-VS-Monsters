@@ -6,7 +6,7 @@ from pathlib import Path
 from lupa.lua51 import LuaRuntime
 
 ROOT=Path(__file__).resolve().parents[1]/"gamemode"/"rounds"
-FILES=("sh_round_state.lua","sv_round_state.lua","sv_map_vote.lua","sv_round_results.lua","sv_round_roster.lua","sv_round_driver.lua")
+FILES=("sh_round_state.lua","sv_round_state.lua","sv_map_vote.lua","sv_round_results.lua","sv_round_roster.lua","sv_round_driver.lua","sv_round_metrics.lua")
 COMMON=r'''
 SERVER=true CLIENT=false
 TEAM_UNASSIGNED=0;TEAM_SPECTATOR=1002;MOVETYPE_NONE=0;OBS_MODE_FIXED=3;OBS_MODE_CHASE=5;OBS_MODE_ROAMING=6;MOVETYPE_OBSERVER=10
@@ -122,7 +122,7 @@ function choose(p,id,index)
 end
 function last(p,key)
  for i=#net.sent,1,-1 do local e=net.sent[i]
-  if e.p==p and (e.values[1]==key or key=="HVM.Round.ResultsV2" and e.values[1]=="HVM.Round.MatchResultsV3") then return e.values end
+  if e.p==p and (e.values[1]==key or key=="HVM.Round.ResultsV5" and e.values[1]=="HVM.Round.MatchResultsV5") then return e.values end
  end
 end
 function tick(t)now=t;HVM.Round.Driver.Tick(now)end
@@ -244,10 +244,10 @@ assert(command(m).buttons and command(h2).buttons) -- observer native controls c
 assert(round.Space.GetHold(h1).HardLook and round.Space.GetHold(m).HardLook)
 assert(command(h1).angles and command(m).angles and command(h2).angles) -- spectators also hard-lock during results
 assert(command(h3).angles and h3.HVM_RoundQueuedJoin)
-local packet=last(h1,'HVM.Round.ResultsV2')
+local packet=last(h1,'HVM.Round.ResultsV5')
 assert(packet[2]==1 and packet[3]==1 and packet[4]==131 and packet[5]==1 and packet[6]==0 and packet[13]==11)
-assert(last(h2,'HVM.Round.ResultsV2')[8]==1 and last(m,'HVM.Round.ResultsV2')[7]==1)
-assert(last(bot,'HVM.Round.ResultsV2') and not last(h3,'HVM.Round.ResultsV2') and not last(late,'HVM.Round.ResultsV2'))
+assert(last(h2,'HVM.Round.ResultsV5')[8]==1 and last(m,'HVM.Round.ResultsV5')[7]==1)
+assert(last(bot,'HVM.Round.ResultsV5') and not last(h3,'HVM.Round.ResultsV5') and not last(late,'HVM.Round.ResultsV5'))
 tick(131);snapshot('mapvote',1,161,1,0)
 local voteID=driver.VoteID
 assert(last(h2,'HVM.Round.VoteState') and not last(bot,'HVM.Round.VoteState')
@@ -283,7 +283,7 @@ if failure=='timeout' then tick(104)
 elseif failure=='release' then tick(105) end
 snapshot('idle',0,0,0,0)
 assert(not next(round.Driver.Records) and not next(round.Driver.Permits))
-assert(warnings>0 and propClears>=2 and not last(h,'HVM.Round.ResultsV2') and changes==0)
+assert(warnings>0 and propClears>=2 and not last(h,'HVM.Round.ResultsV5') and changes==0)
 m.spawnFail=false;m:Commit();assert(not round.GetParticipant(m))
 ''')
 print("PASS: transactional spawn exception/timeout/failure, unsafe den and exit cancel without extra life or results")
@@ -300,7 +300,7 @@ local serial=h.HVM_SpawnSerial;h:Spawn()
 assert(h.HVM_SpawnSerial==serial and h.HVM_RoundQueuedJoin and round.Driver.Records[h].Status=='withdrawn')
 assert(round.GetParticipant(h)==nil and not round.CanCombat(h))
 now=106;die(h2,m);tick(106);snapshot('finished',1,109,0,1)
-assert(not last(h,'HVM.Round.ResultsV2') and last(h2,'HVM.Round.ResultsV2')[3]==2)
+assert(not last(h,'HVM.Round.ResultsV5') and last(h2,'HVM.Round.ResultsV5')[3]==2)
 maplist={'current.lua'};tick(109);snapshot('idle',0,0,0,0)
 assert(round.Driver.Completed==0 and changes==0 and h.team==1 and h2.team==1)
 -- Driver disable while active clears published state, props, participants.
@@ -324,7 +324,7 @@ tick(102);tick(105);snapshot('active',1,125,0,0)
 now=127;h.duty=true;h:SetTeam(3)
 assert(round.Driver.Records[h].Stats.Survival==20)
 tick(127);snapshot('finished',1,130,1,0)
-assert(last(h2,'HVM.Round.ResultsV2')[13]==20 and not last(h,'HVM.Round.ResultsV2'))
+assert(last(h2,'HVM.Round.ResultsV5')[13]==20 and not last(h,'HVM.Round.ResultsV5'))
 ''')
 print("PASS: delayed driver tick caps survival at the published hunt deadline")
 
@@ -346,12 +346,12 @@ elseif event=='disconnect' then hook.Run('PlayerDisconnected',h);h.valid=false
 else die(h,m);round.HandleDeath(h,m);timers() end
 assert(rec.Stats.Survival==20 and rec.Stats.Deaths==0 and round.GetParticipant(m).Stats.Kills==0)
 tick(127);snapshot('finished',1,130,1,0)
-local mp=last(m,'HVM.Round.ResultsV2')
+local mp=last(m,'HVM.Round.ResultsV5')
 assert(mp and mp[3]==1 and mp[7]==0)
 if event=='death' then
- local hp=last(h,'HVM.Round.ResultsV2')
+ local hp=last(h,'HVM.Round.ResultsV5')
  assert(hp and hp[3]==1 and hp[8]==0 and hp[13]==20)
-else assert(not last(h,'HVM.Round.ResultsV2')) end
+else assert(not last(h,'HVM.Round.ResultsV5')) end
 ''')
 print("PASS: last-human duty/disconnect/external death after cutoff cannot change team outcome or personal deaths/kills")
 
@@ -419,7 +419,7 @@ local session={deathCredit={attacker=h}}
 round.NoteBodyFatal(m,session)
 assert(round.GetParticipant(m).PendingBodyFatal.At==124.9 and not round.IsFinalizing(m))
 tick(125);snapshot('active',1,125,0,0)
-assert(round.Driver.FatalWaitUntil==125.5 and not round.IsHuntOpen() and not last(h,'HVM.Round.ResultsV2'))
+assert(round.Driver.FatalWaitUntil==125.5 and not round.IsHuntOpen() and not last(h,'HVM.Round.ResultsV5'))
 if transfer then
  now=125.25;m.HVM_RoundBodyDeathTransfer=true
  assert(round.IsFinalizing(m));die(m,nil);round.HandleDeath(m,h)
@@ -430,7 +430,7 @@ else
 end
 assert(round.GetParticipant(h).Stats.Kills==1 and round.GetParticipant(m).Stats.Deaths==1
  and round.GetParticipant(m).DeathAt==124.9 and not m:Alive())
-assert(last(h,'HVM.Round.ResultsV2')[7]==1 and last(m,'HVM.Round.ResultsV2')[8]==1)
+assert(last(h,'HVM.Round.ResultsV5')[7]==1 and last(m,'HVM.Round.ResultsV5')[8]==1)
 ''')
 print("PASS: physical body fatal before cutoff, bounded native transfer wait, actual kill credit once and timeout fallback")
 
@@ -446,9 +446,9 @@ now=107
 if final_death then die(m,h) else hook.Run('PlayerDisconnected',m);m.valid=false end
 tick(107)
 if final_death then
- snapshot('finished',1,110,1,0);assert(round.Driver.Completed==1 and last(h,'HVM.Round.ResultsV2')[3]==1)
+ snapshot('finished',1,110,1,0);assert(round.Driver.Completed==1 and last(h,'HVM.Round.ResultsV5')[3]==1)
 else
- snapshot('finished',1,110,0,0);assert(round.Driver.Completed==0 and last(h,'HVM.Round.ResultsV2')[3]==0)
+ snapshot('finished',1,110,0,0);assert(round.Driver.Completed==0 and last(h,'HVM.Round.ResultsV5')[3]==0)
 end
 ''')
 print("PASS: elimination of last nonrespawning monster wins early; all-monster withdrawal is draw")
@@ -499,7 +499,7 @@ m:Commit()
 assert(not round.GetParticipant(m) and round.Driver.Records[m].Status=='withdrawn'
  and m.HVM_RoundQueuedJoin and not round.CanCombat(m))
 tick(103);snapshot('idle',0,0,0,0)
-assert(not last(m,'HVM.Round.ResultsV2') and not next(round.Driver.Records))
+assert(not last(m,'HVM.Round.ResultsV5') and not next(round.Driver.Records))
 ''')
 print("PASS: stale cross-team class excluded, mismatched committed class/loadout withdraw and cancel")
 
@@ -549,14 +549,14 @@ em.on_execute(admin);snapshot("warmup",1,102,0,0) -- do not award an unplayed ro
 tick(102);h:Commit();m:Commit();tick(102);tick(105);snapshot("active",1,125,0,0)
 now=110;er.on_execute(admin);assert(round.GetState().EndsAt==110)
 er.on_execute(admin);tick(110);snapshot("finished",1,113,1,0)
-assert(round.Driver.Completed==1 and last(h,"HVM.Round.ResultsV2")[1]=="HVM.Round.ResultsV2")
+assert(round.Driver.Completed==1 and last(h,"HVM.Round.ResultsV5")[1]=="HVM.Round.ResultsV5")
 tick(113);snapshot("idle",1,0,1,0) -- endround is not endmatch
 tick(114);tick(116);h:Commit();m:Commit();tick(116);tick(119)
 snapshot("active",2,139,1,0)
 now=121;em.on_execute(admin);assert(round.GetState().EndsAt==121)
 em.on_execute(admin);tick(121);snapshot("finished",2,124,2,0)
-assert(round.Driver.Completed==2 and last(h,"HVM.Round.MatchResultsV3"))
-assert(not last(admin,"HVM.Round.MatchResultsV3"))
+assert(round.Driver.Completed==2 and last(h,"HVM.Round.MatchResultsV5"))
+assert(not last(admin,"HVM.Round.MatchResultsV5"))
 em.on_execute(admin);snapshot("finished",2,124,2,0)
 tick(124);snapshot("mapvote",2,154,2,0)
 assert(last(h,"HVM.Round.VoteState") and last(m,"HVM.Round.VoteState") and not last(admin,"HVM.Round.VoteState"))
@@ -571,7 +571,7 @@ h=make(1,1);m=make(2,2)
 hook.Run("InitPostEntity");tick(100);tick(102);h:Commit();m:Commit();tick(102);tick(105)
 tick(125);snapshot("finished",1,128,1,0)
 now=126;assert(round.AdminEndMatch());snapshot("finished",1,129,1,0)
-assert(round.Driver.Completed==1 and last(h,"HVM.Round.MatchResultsV3"))
+assert(round.Driver.Completed==1 and last(h,"HVM.Round.MatchResultsV5"))
 assert(not round.AdminEndMatch())
 -- If there is no other valid map, the match still resets safely.
 maplist={"current.lua"}
@@ -583,9 +583,9 @@ print("PASS: promote displayed results without duplicate score, safe reset when 
 r=runtime("HVM.Config.Maps.ByName.current.Round.RoundsPerMap=3")
 r.execute(r"""
 local round=HVM.Round
-local rounds,match={},{}
+local rounds,match,forced={},{},{}
 local resets=0
-HVM.Stats={RoundFinished=function(records,winner,options)rounds[#rounds+1]=options.Competitive end,
+HVM.Stats={RoundFinished=function(records,winner,options)rounds[#rounds+1]=options.Competitive;forced[#forced+1]=options.Forced end,
  MatchFinished=function(competitive)match[#match+1]=competitive end,
  ResetMatch=function()resets=resets+1 end}
 local h,m=make(1,1),make(2,2)
@@ -597,14 +597,14 @@ end
 start(100);tick(125);assert(rounds[1] and #match==0)
 tick(128);start(129);now=135
 assert(round.AdminEndRound());tick(135)
-assert(rounds[2]==false and #match==0 and round.Driver.CompetitiveTainted)
+assert(rounds[2]==true and forced[2]==true and #match==0)
 tick(138);start(139);tick(164)
-assert(rounds[3] and #rounds==3 and #match==1 and match[1]==false)
-assert(round.Driver.LastFinal and round.Driver.CompetitiveTainted)
+assert(rounds[3] and not forced[3] and #rounds==3 and #match==1 and match[1]==true)
+assert(round.Driver.LastFinal)
 maplist={"current.lua"};tick(167)
 assert(resets==1 and not round.Driver.CompetitiveTainted)
 """)
-print("PASS: genuine rounds retain competitive credit, forced intermediate round taints entire match only, real series reset clears taint")
+print("PASS: active admin endround records played round with Forced flag and preserves valid match credit; real reset once")
 
 r=runtime("HVM.Config.Maps.ByName.current.Round.RoundsPerMap=3")
 r.execute(r"""
@@ -618,8 +618,13 @@ SetGlobalString=function(k,v)
  if state.Phase=="finished" then events[#events+1]="snapshot" end
  set(k,v)
 end
+HVM.Stats={RoundFinished=function(records,winner,options)
+ events[#events+1]="stats";assert(options.Competitive and options.Cutoff==125)
+ records[h].XPAward=42
+end}
 local pub=round.Results.Publish
 round.Results.Publish=function(records,state,winner,final)
+ assert(records[h].XPAward==42)
  assert(state.Revision==prior.Revision+1 and state.HumanScore==1 and state.Phase=="finished")
  assert(not round.CanCombat(h) and not round.CanInteract(h) and winner=="humans")
  events[#events+1]="results"
@@ -630,7 +635,51 @@ round.Space.Lock=function(...)events[#events+1]="lock";return lock(...) end
 local clear=HVM.Building.ClearRoundProps
 HVM.Building.ClearRoundProps=function()events[#events+1]="clear";return clear() end
 tick(125);assert(round.GetState().Revision==prior.Revision+1)
-assert(events[1]=="snapshot" and events[2]=="results" and events[3]=="lock" and events[#events]=="clear")
+assert(events[1]=="snapshot" and events[2]=="stats" and events[3]=="results" and events[4]=="lock" and events[#events]=="clear")
 local n=#events;tick(125.1);assert(#events==n)
 """)
-print("PASS: FINISHED atomic snapshot then matching result before physical locks/props; duplicate tick cannot republish")
+print("PASS: FINISHED atomic snapshot then authoritative XP settlement before matching result and physical locks/props; duplicate tick cannot republish")
+
+r=runtime("HVM.Config.Maps.ByName.current.Round.RoundsPerMap=3")
+r.execute(r"""
+local round=HVM.Round;local a,b,m=make(1,1),make(2,1),make(3,2)
+HVM.Progression={Record=function(rec,event,n,key)
+    rec.ObservedXP=rec.ObservedXP or {};rec.ObservedXP[event]=(rec.ObservedXP[event] or 0)+n
+    rec.ObservedXPKeys=rec.ObservedXPKeys or {};rec.ObservedXPKeys[event]=key
+end}
+hook.Run("InitPostEntity");tick(100);tick(102);a:Commit();b:Commit();m:Commit();tick(102);tick(105)
+local A,B,M=round.GetParticipant(a),round.GetParticipant(b),round.GetParticipant(m)
+A.Identity="a";B.Identity="b";M.Identity="m"
+command(a);for i=1,20 do command(a) end
+assert(A.ObservedXP.ActivitySample==1)
+now=106;command(a);assert(A.ObservedXP.ActivitySample==2)
+assert(round.DirectAction(m,a))
+assert(M.ObservedXP.EnemyDamage==99 and A.ObservedXP.DamageTaken==99 and M.ObservedXP.DownEnemy==1 and A.ObservedXP.Downed==1)
+assert(round.DirectAction(m,a) and M.ObservedXP.EnemyDamage==99)
+assert(round.SetRevived(a,b,35) and not round.SetRevived(a,b,35))
+assert(B.ObservedXP.Revive==1 and B.ObservedXP.AllyHeal==35)
+round.RecordDamage(a,b,20);round.RecordDamage(a,a,20);round.RecordDamage(game.GetWorld(),a,20)
+assert(not A.ObservedXP.EnemyDamage and not B.ObservedXP.DamageTaken)
+die(m,a);assert(A.ObservedXP.KillMonster==1 and A.ObservedXPKeys.KillMonster=="m" and M.ObservedXP.Death==1)
+round.HandleDeath(m,a);assert(A.ObservedXP.KillMonster==1 and not A.ObservedXP.EnemyKill and not A.ObservedXP.KillHuman)
+tick(now+3);assert(not M.ObservedXP.MonsterRespawn);m:Commit()
+assert(M.ObservedXP.MonsterRespawn==1)
+m:Commit();assert(M.ObservedXP.MonsterRespawn==1)
+die(a,m);assert(M.ObservedXP.KillHuman==1 and M.ObservedXPKeys.KillHuman=="a" and A.ObservedXP.Death==1)
+round.HandleDeath(a,m);assert(M.ObservedXP.KillHuman==1 and not M.ObservedXP.KillMonster and not M.ObservedXP.EnemyKill)
+""")
+print("PASS: verified direct down/damage/revive/death/respawn events, stable no duplicate, voluntary activity throttled")
+
+for cause in ("ally","self","world","admin"):
+    r=runtime()
+    r.globals().cause=cause
+    r.execute(r"""
+local round=HVM.Round;local a,b,m,admin=make(1,1),make(2,1),make(3,2),make(4,3)
+HVM.Progression={Record=function(rec,event,n,key)
+    if event=="KillMonster" or event=="KillHuman" or event=="EnemyKill" or event=="Death" then error("invalid kill XP "..cause) end
+end}
+hook.Run("InitPostEntity");tick(100);tick(102);a:Commit();b:Commit();m:Commit();tick(102);tick(105)
+die(a,cause=="ally" and b or cause=="self" and a or cause=="admin" and admin or game.GetWorld())
+assert(round.GetParticipant(a).Status=="dead")
+""")
+print("PASS: role-specific XP kill keys with stable victim ID, no old duplicate or ally/self/world/admin reward")

@@ -16,7 +16,18 @@ local function read_row()
         Survival=net.ReadUInt(32),Kills=net.ReadUInt(32),Points=net.ReadUInt(32)}
 end
 local awardKinds={"survival","revives","damage","kills","healing"}
-local function receive(withAwards,matchFinal)
+local function receipt()
+    if not net.ReadBool() then return nil,true end
+    local amount=net.ReadUInt(32)
+    local value={Amount=amount}
+    if net.ReadBool() then
+        local before,after=net.ReadUInt(7),net.ReadUInt(7)
+        if before>100 or after>100 or after<before then return nil,false end
+        value.LevelBefore,value.LevelAfter=before,after
+    end
+    return value,true
+end
+local function receive(withAwards,matchFinal,withXP,withPersonalTeam)
     local number,side=net.ReadUInt(31),net.ReadUInt(2)
     if side>2 then return end
     local ending,human,monster=net.ReadFloat(),net.ReadUInt(16),net.ReadUInt(16)
@@ -42,6 +53,17 @@ local function receive(withAwards,matchFinal)
             value.Awards[i]={Kind=kind,Name=name,SteamID64=id,Team=team,Value=metric}
         end
     end
+    if withXP then
+        local xp,valid=receipt()
+        if not valid then return end
+        value.XP=xp
+        if matchFinal then
+            local match,ok=receipt()
+            if not ok then return end
+            value.MatchXP=match
+        end
+    end
+    if withPersonalTeam then value.PersonalTeam=net.ReadBool() and "monsters" or "humans" end
     results._ClientState=value
     results._SeenFinished=false
 end
@@ -50,6 +72,10 @@ end
 net.Receive("HVM.Round.Results",function() receive(false) end)
 net.Receive("HVM.Round.ResultsV2",function() receive(true) end)
 net.Receive("HVM.Round.MatchResultsV3",function() receive(true,true) end)
+net.Receive("HVM.Round.ResultsV4",function() receive(true,false,true) end)
+net.Receive("HVM.Round.MatchResultsV4",function() receive(true,true,true) end)
+net.Receive("HVM.Round.ResultsV5",function() receive(true,false,true,true) end)
+net.Receive("HVM.Round.MatchResultsV5",function() receive(true,true,true,true) end)
 local function copy(t)
     local result={}
     for k,v in pairs(t) do result[k]=type(v)=="table" and copy(v) or v end

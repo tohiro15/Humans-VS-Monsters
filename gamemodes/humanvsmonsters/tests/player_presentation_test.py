@@ -24,6 +24,8 @@ function math.Clamp(x,a,b) return math.max(a,math.min(b,x)) end
 function Lerp(t,a,b) return a+(b-a)*t end
 function FrameTime() return 1/60 end
 now=0;function RealTime() return now end
+function CurTime()return now end
+frameCounter=0;function FrameNumber()return frameCounter end
 commands={};concommand={Add=function(name,fn) commands[name]=fn end}
 played={};sound={Play=function(path,_,level,pitch,volume) played[#played+1]={path=path,level=level,pitch=pitch,volume=volume} end}
 local vm={};vm.__index=vm
@@ -55,7 +57,24 @@ local entityMethods={}
 function entityMethods:GetPos() return self.pos end
 function entityMethods:GetModel() return self.model end
 function entityMethods:GetNW2Entity() return self.body end
-function entityMethods:GetNW2String() return self.class and self.class.ID or "" end
+function entityMethods:GetNWInt(key,default)
+ if key=="HVM.PublicProfile.Level" then return self.publicLevel or default end
+ return default
+end
+function entityMethods:GetNW2String(key,default)
+ if key=="HVM.Round.Status" then return self.roundStatus or default end
+ return self.class and self.class.ID or ""
+end
+function entityMethods:GetNW2Bool(key,default)
+ if key=="HVM.Round.Participant" then return self.participant==true end
+ if key=="HVM.Round.Downed" then return self.downed==true end
+ return default
+end
+function entityMethods:GetNW2Float(key,default)
+ if key=="HVM.Round.BleedEnd" then return self.bleedEnd or default end
+ if key=="HVM.Round.BleedPausedRemaining" then return self.bleedPaused or default end
+ return default
+end
 function entityMethods:GetNWString(key,default)
  if key=="HVM.Portrait" then return self.portrait or default end
  if key=="HVM.NameplateRole" then return self.nameplateRole or default end
@@ -133,7 +152,7 @@ g.HVM.Config.UI.Scoreboard = lua.execute((ROOT / "config/ui/scoreboard.lua").rea
 g.HVM.Config.UI.Sounds = lua.execute((ROOT / "config/ui/sounds.lua").read_text("utf-8-sig"))
 lua.execute((ROOT / "classes/sh_classes.lua").read_text("utf-8-sig"))
 lua.execute("HVM.Classes.Register('medic',human); HVM.Classes.Register('monster',monster); HVM.Classes.IsAvailable=function() return true end")
-for path in ("monsters/sh_providers.lua", "core/sh_assets.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_icons.lua", "ui/cl_player_names.lua"):
+for path in ("monsters/sh_providers.lua", "players/sh_public_profile.lua", "core/sh_assets.lua", "ui/cl_theme.lua", "ui/cl_components.lua", "ui/cl_icons.lua", "ui/cl_player_names.lua"):
     lua.execute((ROOT / path).read_text("utf-8-sig"))
 lua.execute(r'''
 assert(HVM.UI.PlayerModel(target)=='actual_drg.mdl')
@@ -273,6 +292,126 @@ target.body.dormant=false;target.body=nil;render(false,false,false);assert(#text
 target.body=realBody
 ''')
 print("PASS: actual NPC model/fallback, friendly class labels, hidden owner bodies, range, occlusion and render passes")
+
+# Wounded marker follows the actual existing overhead, HUD and halo hooks.
+lua.execute(r"""
+local render=hook.events.PostDrawTranslucentRenderables['HVM.PlayerNames.DrawFriendlyNames']
+local hud=hook.events.HUDPaint['HVM.PlayerNames.WoundedHUD']
+local glow=hook.events.PreDrawHalos['HVM.PlayerNames.WoundedGlow']
+local oldRound,oldCfg,oldDuty=HVM.Round,HVM.Config.Rounds,HVM.AdminDuty
+local oldBody,oldPos,oldSide,oldClass=viewer.body,viewer.pos,viewer.side,viewer.class
+local oldFriend,oldFar=friend.pos,far.pos
+local oldIterator=player.Iterator
+local vm=getmetatable(friend.pos).__index
+local oldProjection=vm.ToScreen
+local oldNames=HVM.Config.UI.PlayerNames.Enabled
+local oldGlow=HVM.Config.UI.PlayerNames.Wounded.Glow
+local oldRange=HVM.Config.UI.PlayerNames.Wounded.DistanceMeters
+local state={Phase="active",Round=1,EndsAt=100}
+HVM.Round={GetState=function()return state end,UnitsToMeters=function(v)return v*.0254 end,MetersToUnits=function(v)return v/.0254 end}
+HVM.Config.Rounds={Enabled=true,Downed={Enabled=true}}
+HVM.AdminDuty={IsAdministrative=function(p)return p.side==3 end,IsNonCombatant=function(p)return p.staff==true end,
+ IsRestricted=function(p)return p.restricted==true end,CanEnter=function()return false end}
+viewer.body=nil;viewer.pos=Vector(0,0,0);viewer.side=1;viewer.class=human;viewer.participant=true;viewer.roundStatus="alive"
+ friend.participant=true;friend.downed=true;friend.roundStatus="downed";friend.bleedEnd=now+27
+far.participant=true;far.downed=true;far.roundStatus="downed"
+target.participant=true;target.downed=true;target.roundStatus="downed" -- wrong team never appears
+friend.pos=Vector(1000,0,0);far.pos=Vector(2000,0,0)
+ local projectedZ
+ vm.ToScreen=function(self)projectedZ=self.z;return {x=960+self.y*3,y=540-self.z,visible=not projectedOffscreen}end
+playerScans=0;player.Iterator=function()playerScans=playerScans+1;return ipairs(players)end
+ local glows,medical={},{0}
+halo={Add=function(entities,color,bx,by,passes,additive,ignoreZ)
+  assert(ignoreZ and additive and passes==1 and bx==1 and by==1 and color.r>color.g)
+ glows[#glows+1]=entities
+end}
+ local originalRect=surface.DrawRect
+ surface.DrawRect=function(...) medical[1]=medical[1]+1;return originalRect(...) end
+local function has(prefix)
+ for _,t in ipairs(texts)do if string.find(t,prefix,1,true) then return true end end
+ return false
+end
+local function step()
+ frameCounter=frameCounter+1;texts={};glows={};traceCalls=0
+ render(false,false,false);glow();hud()
+end
+ step();assert(has("РАНЕН") and has("25 м") and has("00:27") and not has("51 м") and #glows==1 and #glows[1]==1 and glows[1][1]==friend)
+ assert(traceCalls==0 and playerScans==1 and medical[1]==2 and not has("Medic"))
+ assert(projectedZ==HVM.Config.UI.PlayerNames.Wounded.AnchorHeight,"prone marker anchored low instead of above standing hull")
+ -- Authoritative pause remains static as local/server time advances; resume
+ -- follows the new server deadline rather than the outdated pre-rescue one.
+ local originalNow=now
+ now=now+2;step();assert(has("00:25"))
+ friend.bleedPaused=25;now=now+4;step();assert(has("ПОДЪЁМ") and has("00:25") and not has("РАНЕН"))
+ now=now+3;step();assert(has("00:25"))
+ friend.bleedPaused=-1;friend.bleedEnd=now+25;now=now+1;step();assert(has("00:24") and has("РАНЕН"))
+ now=originalNow;friend.bleedEnd=now+27
+local scans,traces=playerScans,traceCalls
+for i=1,120 do hud();glow()end
+assert(playerScans==scans and traceCalls==traces,"no second scan/trace for HUD or halo")
+-- At close range replace the normal nameplate, don't draw two labels.
+ friend.pos=Vector(100,0,0);step();assert(has("РАНЕН") and has("Medic") and traceCalls==0)
+local names=0;for _,t in ipairs(texts)do if t=="Medic" then names=names+1 end end;assert(names==1)
+ -- Two overlapping wounded allies: near marker wins instead of stacking;
+ -- both retain glow, and a configured halo cap keeps the nearest only.
+ local oldMarkerCap=HVM.Config.UI.PlayerNames.Wounded.MaxMarkers
+ local oldGlowCap=HVM.Config.UI.PlayerNames.Wounded.MaxGlowTargets
+ far.pos=Vector(1000,0,0);far.bleedEnd=now+12;step()
+ assert(has("Medic") and not has("00:12") and #glows==1 and #glows[1]==2 and glows[1][1]==friend)
+ HVM.Config.UI.PlayerNames.Wounded.MaxGlowTargets=1;step();assert(#glows[1]==1 and glows[1][1]==friend)
+ HVM.Config.UI.PlayerNames.Wounded.MaxGlowTargets=oldGlowCap
+ far.pos=Vector(1000,80,0);step();assert(has("Medic") and has("00:12"))
+ HVM.Config.UI.PlayerNames.Wounded.MaxMarkers=1;step();assert(has("Medic") and not has("00:12"))
+ HVM.Config.UI.PlayerNames.Wounded.MaxMarkers=oldMarkerCap;far.pos=Vector(2000,0,0)
+ -- Deliberate rescue exception: walls don't hide a wounded ally; ordinary
+ -- nameplates still respect LOS and revival immediately removes the marker.
+ occluded=true;step();assert(has("РАНЕН") and #glows==1 and traceCalls==0)
+ friend.downed=false;friend.roundStatus="alive";step();assert(not has("РАНЕН") and #glows==0 and not has("Medic") and traceCalls==1)
+ occluded=false;step();assert(has("Medic") and #glows==0)
+friend.downed=true;friend.roundStatus="downed";step();assert(has("РАНЕН"))
+frameCounter=frameCounter+1;texts={};glows={};glow();hud();assert(not has("РАНЕН") and #glows==0,"no stale frame")
+step();friend.downed=false;texts={};glows={};glow();hud();assert(not has("РАНЕН") and #glows==0,"revive between hooks")
+friend.downed=true
+-- Downed self, non-participant, spectator/monster, admin/restricted and phase cutoff.
+for _,case in ipairs({"monster","spectator","self","participant","staff","restricted","phase","cutoff","cloak","targetstatus","targetparticipant","dead","dormant","picker","offscreen"})do
+ viewer.side=1;viewer.downed=false;viewer.roundStatus="alive";viewer.participant=true;viewer.staff=false;viewer.restricted=false
+ friend.cloaked=false;friend.roundStatus="downed";friend.participant=true;friend.dead=false;friend.dormant=false
+ state.Phase="active";state.EndsAt=100;HVM.TeamPicker.IsOpen=false;projectedOffscreen=false
+ if case=="monster" then viewer.side=2
+ elseif case=="spectator" then viewer.side=1002
+ elseif case=="self" then viewer.downed=true;viewer.roundStatus="downed"
+ elseif case=="participant" then viewer.participant=false
+ elseif case=="staff" then viewer.staff=true
+ elseif case=="restricted" then viewer.restricted=true
+ elseif case=="phase" then state.Phase="finished"
+ elseif case=="cutoff" then state.EndsAt=now
+ elseif case=="cloak" then friend.cloaked=true
+ elseif case=="targetstatus" then friend.roundStatus="alive"
+ elseif case=="targetparticipant" then friend.participant=false
+ elseif case=="dead" then friend.dead=true
+ elseif case=="dormant" then friend.dormant=true
+ elseif case=="picker" then HVM.TeamPicker.IsOpen=true
+ else projectedOffscreen=true end
+ step();assert(not has("РАНЕН") and #glows==0,case)
+end
+projectedOffscreen=false;HVM.TeamPicker.IsOpen=false
+viewer.side=1;viewer.downed=false;viewer.roundStatus="alive";viewer.participant=true
+friend.cloaked=false;friend.roundStatus="downed";friend.participant=true;friend.dead=false;friend.dormant=false
+state.Phase="active";state.EndsAt=100
+HVM.Config.UI.PlayerNames.Enabled=false;step();assert(has("РАНЕН") and not has("Medic") and #glows==1)
+HVM.Config.UI.PlayerNames.Wounded.Glow=false;step();assert(has("РАНЕН") and #glows==0)
+HVM.Config.UI.PlayerNames.Wounded.DistanceMeters=5;friend.pos=Vector(500,0,0);step();assert(not has("РАНЕН") and #glows==0)
+-- Restore the original scoreboard/player presentation fixture.
+HVM.Config.UI.PlayerNames.Enabled=oldNames;HVM.Config.UI.PlayerNames.Wounded.Glow=oldGlow;HVM.Config.UI.PlayerNames.Wounded.DistanceMeters=oldRange
+HVM.Round,HVM.Config.Rounds,HVM.AdminDuty=oldRound,oldCfg,oldDuty
+viewer.body,viewer.pos,viewer.side,viewer.class=oldBody,oldPos,oldSide,oldClass
+viewer.participant=nil;viewer.roundStatus=nil;viewer.downed=nil;viewer.staff=nil;viewer.restricted=nil
+ for _,p in ipairs({friend,far,target})do p.participant=nil;p.roundStatus=nil;p.downed=nil;p.bleedEnd=nil;p.bleedPaused=nil end
+friend.pos,far.pos=oldFriend,oldFar;vm.ToScreen=oldProjection;player.Iterator=oldIterator
+ surface.DrawRect=originalRect;halo=nil
+""")
+print("PASS: wounded low HUD marker + through-wall ally glow: paused authoritative timer, human privacy, ordinary LOS, range, cleanup, no duplicate scans")
+
 
 # Exercise real scoreboard row/profile creation, not only the shared resolver.
 lua.execute(r'''
@@ -447,6 +586,40 @@ humanMute:DoClick();assert(far:IsMuted() and far.localMuteCalls==1 and nativeBot
 far.voiceMuted=false;humanMute:Think();assert(not humanMute.LocalMuteState)
 humanMute:DoClick();humanMute:DoClick();assert(not far:IsMuted() and far.localMuteCalls==3)
 assert(not HVM.Scoreboard.BotVoiceMuted[far])
+ -- Public levels update in-place without rebuilding the row or its model.
+ local realRow=rowFor(far);far.publicLevel=7;callbacks['HVM.Scoreboard.Refresh']()
+ assert(rowFor(far)==realRow and realRow.LevelBadge.Caption=='УР. 7')
+ far.publicLevel=3;callbacks['HVM.Scoreboard.Refresh']()
+ assert(rowFor(far)==realRow and realRow.LevelBadge.Caption=='УР. 3')
+ assert(rowFor(friend).LevelBadge.Caption=='БОТ')
+ realRow:PerformLayout(300,56)
+ assert(realRow.RoleLabel.x+realRow.RoleLabel.w<=realRow.LevelBadge.x and realRow.LevelBadge.x+realRow.LevelBadge.w<=realRow.PingIcon.x)
+ local opened
+ HVM.PublicProfile.Open=function(p)opened=p end
+ realRow.SelectButton:DoClick()
+ local function publicButton()
+  for _,child in ipairs(HVM.Scoreboard.Profile:GetCanvas():GetChildren())do if IsValid(child) and child.HVMPublicStats then return child end end
+ end
+ local detail=publicButton();assert(IsValid(detail) and detail.enabled);detail:DoClick();assert(opened==far)
+ local profile=HVM.Scoreboard.Profile;local badge=profile.LevelBadge
+ assert(IsValid(badge) and badge.Caption=='УР. 3' and profile.NameLabel.x+profile.NameLabel.w<badge.x)
+ far.publicLevel=8;callbacks['HVM.Scoreboard.Refresh']();assert(profile.LevelBadge==badge and badge.Caption=='УР. 8')
+ assert(profile.StatsHeader.y==detail.y and profile.StatsHeader.x+profile.StatsHeader.w<detail.x)
+ assert(profile.KillsValue:GetParent().y>=detail.y+detail.h+8,"details action separated from stat cards")
+ -- Actual small-screen TAB layout: detail action remains visible without
+ -- requiring a separate 32px outlined row; name/level/header never collide.
+ local oldW,oldH=ScrW,ScrH
+ HVM.Scoreboard.Close();ScrW=function()return 960 end;ScrH=function()return 540 end
+ HVM.Scoreboard.Open();rowFor(far).SelectButton:DoClick()
+ profile=HVM.Scoreboard.Profile;badge=profile.LevelBadge;detail=publicButton()
+ assert(badge.Caption=='УР. 8' and profile.NameLabel.x+profile.NameLabel.w<badge.x and badge.x+badge.w<profile:GetWide())
+ assert(detail.y+detail.h<=profile:GetTall() and profile.StatsHeader.y==detail.y and profile.StatsHeader.x+profile.StatsHeader.w<detail.x)
+ assert(profile.KillsValue:GetParent().y>=detail.y+detail.h+8)
+ HVM.Scoreboard.Close();ScrW,ScrH=oldW,oldH;HVM.Scoreboard.Open()
+ rowFor(friend).SelectButton:DoClick();detail=publicButton();assert(IsValid(detail) and not detail.enabled)
+ assert(HVM.Scoreboard.Profile.LevelBadge.Caption=='БОТ' and not HVM.Scoreboard.Profile.LevelBadge.HasLevel)
+ opened=nil;detail:DoClick();assert(not opened,"bot action cannot request persistent data")
+ HVM.PublicProfile.Open=nil
 far.IsBot=nil;far.uid=nil;callbacks['HVM.Scoreboard.Refresh']()
 RunConsoleCommand=oldRun
 voiceButton:Paint(28,28)
@@ -624,7 +797,11 @@ action('goto'):DoClick()
 assert(#calls==4 and calls[4][3]=='76561198000000003')
 -- Single authoritative SAM freeze switch; clicking does not fake a state.
 permissions.freeze=true;permissions.unfreeze=true
-target.sam_get_nwvar=function(self,key,default) assert(key=='frozen');return self.frozen==true end
+target.sam_get_nwvar=function(self,key,default)
+ if key=='frozen' then return self.frozen==true end
+ if key=='cloaked' then return self.cloaked==true end
+ return default
+end
 callbacks['HVM.Scoreboard.Refresh']()
 local freeze=action('freeze')
 assert(freeze and not action('unfreeze') and freeze.HVMIcon=='freeze')

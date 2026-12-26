@@ -49,7 +49,8 @@ function methods:AddFunction(lib,name,fn)assert(self.ready and lib=='hvmProfile'
 function methods:QueueJavascript(js)
  if js:find("HVMProfileReady",1,true) then if self.actual then self.bridge.ready()end
  elseif js:find("HVMProfileShow",1,true) then self.epoch=tonumber(js:match("Show%((%d+),"))
- elseif js:find("HVMProfileSetData",1,true) then self.dataUpdates=(self.dataUpdates or 0)+1
+ elseif js:find("HVMProfilePrimeXP",1,true) then self.primeUpdates=(rawget(self,'primeUpdates') or 0)+1;self.lastPrime=js
+ elseif js:find("HVMProfileSetData",1,true) then self.dataUpdates=(self.dataUpdates or 0)+1;self.lastData=js
  elseif js:find("HVMProfileRefreshAvatar",1,true) then self.avatarRefreshes=(self.avatarRefreshes or 0)+1
  else error('unexpected JS')end
 end
@@ -78,11 +79,11 @@ file={Read=function(path,mount)
  assert(mount=='GAME' and (path=='resource/fonts/RussoOne-Regular.ttf' or path=='resource/fonts/PT_Sans-Web-Regular.ttf'))
  reads=reads+1;return 'fixture font'
 end}
-util={Base64Encode=function(bytes,inline)assert(inline);return 'Zm9udA=='end,
- JSONToTable=function()return snapshotFixture end,TableToJSON=function(value)lastEncoded=value;return 'fixture json'end}
+util={Base64Encode=function(bytes,inline)assert(inline);if bytes:find('fixture json:',1,true)==1 then return 'snapshot'..bytes:match(':(%d+)$') end;return 'Zm9udA=='end,
+ JSONToTable=function()return snapshotFixture end,TableToJSON=function(value)lastEncoded=value;return 'fixture json:'..value.revision end}
 function snapshot(revision)
  local result={won=1,lost=0,drawn=0};local role={starts=1,won=1,lost=0,drawn=0,kills=2,deaths=1,damage=12,points=4,bestPoints=4,propsBuilt=1,repairs=0,revives=0,healed=0,survived=1,propsDestroyed=2}
- return {v=1,revision=revision,ready=true,profile={nickname='Test',rank='user',team='Human',className='Builder',steamID=player:SteamID(),steamID64=player:SteamID64(),playSeconds=10,xp=50,level=0},chance={state='estimate',percent=34.25,waitRounds=1},overall={kills=2,deaths=1,damage=12,points=4,bestPoints=4,rounds=result,matches=result},human=role,monster=role}
+ return {v=1,revision=revision,ready=true,profile={nickname='Test',rank='user',team='Human',className='Builder',steamID=player:SteamID(),steamID64=player:SteamID64(),playSeconds=10,xp=50,level=0,maxLevel=100,levelXP=50,nextLevelXP=100},chance={state='estimate',percent=34.25,waitRounds=1},overall={kills=2,deaths=1,damage=12,points=4,bestPoints=4,rounds=result,matches=result},human=role,monster=role}
 end
 HVM={LuaRoot='hvm/',UI={PlaySound=function(key)sounds[#sounds+1]=key end},Log={Warn=function()warnings=warnings+1 end},
  Round={GetState=function()return {Phase=phase or 'active'}end},Chat={},TeamPicker={},Scoreboard={},Onboarding={}}
@@ -108,10 +109,14 @@ local f=p.Frame;assert(f.x<0 and not f.mouse and not f.keyboard and p.Pending an
 assert(f.popup and f.keyboard and f.mouse and b.keyboard and b.mouse and b.focus and b.noLua)
 assert(adds==10 and b.source:find('data:font/ttf;base64,Zm9udA==',1,true))
 assert(not b.source:find('Личное дело',1,true) and not b.source:find('id="sound"',1,true))
-deliver(snapshot(1));assert(b.dataUpdates==1 and lastEncoded.profile.xp==50 and requests==1)
+deliver(snapshot(1));assert(b.dataUpdates==1 and lastEncoded.profile.xp==50 and lastEncoded.profile.level==0 and lastEncoded.profile.nextLevelXP==100 and requests==1)
 deliver(snapshot(1));assert(b.dataUpdates==1)
 local wrong=snapshot(2);wrong.profile.steamID64='76561199999999999';deliver(wrong);assert(b.dataUpdates==1)
 packetSize=8193;deliver(snapshot(3));packetSize=nil;assert(b.dataUpdates==1)
+local invalid=snapshot(2);invalid.profile.level=101;deliver(invalid);assert(b.dataUpdates==1)
+invalid=snapshot(2);invalid.profile.nextLevelXP=50;deliver(invalid);assert(b.dataUpdates==1)
+invalid=snapshot(2);invalid.profile.maxLevel=nil;deliver(invalid);assert(b.dataUpdates==1)
+invalid=snapshot(2);invalid.profile.level=1.5;deliver(invalid);assert(b.dataUpdates==1)
 b.bridge.avatarRect(b.epoch,50,80,84,84,2048,864);assert(f.HVMAvatar.visible and f.HVMAvatar.w==80 and f.HVMAvatar.h==80)
 local moves,sizes=f.HVMAvatar.positionCalls,f.HVMAvatar.sizeCalls
 for i=1,20 do b.bridge.avatarRect(b.epoch,50,80,84,84,2048,864) end
@@ -133,6 +138,14 @@ for i=1,20 do
  browser.bridge.close(browser.epoch);assert(not p.IsOpen() and not f.visible);advance(.2)
 end
 assert(reads==2 and includes==1 and created==3 and destroyed==0 and htmlSets==1 and requests<=3 and b.dataUpdates==1)
+assert(p.Open());local high=snapshot(2);high.profile.xp=100000000000;high.profile.level=42;high.profile.levelXP=4294967296;high.profile.nextLevelXP=8589934592;deliver(high)
+assert(b.dataUpdates==2 and lastEncoded.profile.xp==100000000000 and lastEncoded.profile.levelXP==4294967296 and lastEncoded.profile.nextLevelXP==8589934592)
+local over=snapshot(3);over.profile.xp=9007199254740992;deliver(over);assert(b.dataUpdates==2)
+local known=snapshot(3);known.profile.xp=9007199254740991;known.profile.level=nil;known.profile.maxLevel=nil;known.profile.levelXP=nil;known.profile.nextLevelXP=nil;deliver(known)
+assert(b.dataUpdates==3 and lastEncoded.profile.xp==9007199254740991 and lastEncoded.profile.level==nil and lastEncoded.ready)
+local unknown=snapshot(4);unknown.profile.xp=nil;unknown.profile.level=nil;unknown.profile.maxLevel=nil;unknown.profile.levelXP=nil;unknown.profile.nextLevelXP=nil;deliver(unknown)
+assert(b.dataUpdates==4 and lastEncoded.profile.xp==nil and lastEncoded.profile.level==nil and lastEncoded.ready)
+b.bridge.close(b.epoch);advance(.2)
 """)
 print("PASS: lazy local fonts/markup, exact small payload, whitelisted sound bridge, 20 open/close cycles and ultrawide resizing")
 r.execute(r"""
@@ -219,3 +232,47 @@ local count=created;run('HUDPaint');assert(created==count and not HVM.Profile.Is
 -- Opening/closing the F4 page does not alter the shortcut preference.
 assert(cookie.GetString('hvm_hints_visible','1')=='0')
 """)
+
+# Private HUD gain notices consume only validated, newer, self-only snapshots.
+r.execute(module)
+r.execute(r"""
+local p=HVM.Profile;sw,sh=2048,864;phase='active';menu=false;console=false;blackout=false;selecting=false
+HVM.Config={UI={ReducedMotion=false}}
+math.Clamp=function(v,a,b)return math.max(a,math.min(b,v))end
+local labels,rects,fonts={}, {},0
+surface={CreateFont=function()fonts=fonts+1 end,SetFont=function()end,GetTextSize=function(v)return #v*7,16 end,SetDrawColor=function()end,DrawRect=function()end}
+draw={RoundedBox=function(radius,x,y,w,h,tint)rects[#rects+1]={x=x,y=y,w=w,h=h}end,
+ SimpleText=function(v,...)labels[#labels+1]=v end}
+local paint=hooks.HUDPaint['HVM.Profile.XPGain']
+local function render()labels,rects={},{};paint()end
+local function has(v)for _,label in ipairs(labels)do if label==v then return true end end return false end
+local function newer(revision,xp,level,within,cost)
+ local s=snapshot(revision);s.profile.xp=xp;s.profile.level=level;s.profile.levelXP=within;s.profile.nextLevelXP=cost
+ return s
+end
+local beforeSounds=#sounds
+deliver(snapshot(1));render();assert(#labels==0,"first ready baseline is silent")
+phase='finished';deliver(newer(2,80,0,80,100));render();assert(#labels==0,"result overlay holds toast")
+now=now+15;phase='active';render();now=now+.3;render();assert(has('ПОЛУЧЕН ОПЫТ') and has('+30 XP') and #sounds==beforeSounds)
+deliver(newer(3,160,1,60,200));render();assert(has('УРОВЕНЬ ПОВЫШЕН') and has('+110 XP') and has('Уровень 0 → 1') and #sounds==beforeSounds)
+deliver(newer(3,160,1,60,200));render();assert(has('+110 XP') and #sounds==beforeSounds)
+for i=1,120 do render() end;assert(fonts==4 and #sounds==beforeSounds)
+assert(p.Open());local b=ready();render();assert(#labels==0)
+assert(b.lastPrime:find('snapshot1',1,true) and b.lastData:find('snapshot3',1,true),"prime real earlier snapshot before first F4 show")
+local count=#sounds
+b.bridge.sound('level',b.epoch,1,160);assert(#sounds==count,"progression audio removed from native bridge")
+p.Close();advance(.2);render();assert(has('+110 XP') and #sounds==count,"F4 adds no gain/audio")
+now=now+9;render();assert(#labels==0)
+deliver(newer(4,50,0,50,100));render();assert(#labels==0,"decrease is never a reward")
+local unknown=snapshot(5);unknown.ready=false;unknown.profile.xp=nil;unknown.profile.level=nil;unknown.profile.maxLevel=nil;unknown.profile.levelXP=nil;unknown.profile.nextLevelXP=nil;deliver(unknown)
+deliver(newer(6,200,1,100,200));render();assert(#labels==0,"new baseline after unknown is silent")
+local wrong=newer(7,220,1,120,200);wrong.profile.steamID64='76561199999999999';deliver(wrong);render();assert(#labels==0)
+HVM.Config.UI.ReducedMotion=true;deliver(newer(7,250,1,150,200));render();assert(has('+50 XP') and has('ПОЛУЧЕН ОПЫТ'))
+sw,sh=960,540;render();assert(fonts==8 and has('+50 XP'));for _,b in ipairs(rects)do assert(b.x>=0 and b.y>=0 and b.x+b.w<=sw and b.y+b.h<=sh)end
+-- A new level arrives while the modal is open. HUD waits, both remain silent.
+now=now+9;render();assert(p.Open());local b=p.Browser
+local count=#sounds;deliver(newer(8,400,2,100,300));render();assert(#labels==0 and #sounds==count)
+b.bridge.sound('level',b.epoch,2,400);assert(#sounds==count)
+p.Close();advance(.2);render();assert(has('УРОВЕНЬ ПОВЫШЕН') and #sounds==count)
+""")
+print("PASS: self-only XP toast baseline, coalesced gain/level, delayed overlays, F4 earlier seed, no progression audio or duplicate HUD reward")

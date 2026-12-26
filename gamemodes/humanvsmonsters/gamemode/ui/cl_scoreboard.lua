@@ -331,12 +331,25 @@ local function restore_scroll(panel,position)
     if IsValid(bar) and bar.SetScroll then bar:SetScroll(position) end
 end
 
+local function update_public_level(badge,ply)
+    if not IsValid(badge) or not IsValid(ply) then return end
+    local public=HVM.PublicProfile
+    local bot=ply:IsBot()
+    local level=not bot and public and public.Level and public.Level(ply) or nil
+    if badge.LastLevel~=level or badge.LastBot~=bot then
+        badge.LastLevel,badge.LastBot=level,bot
+        badge.Caption=bot and "БОТ" or level==nil and "—" or "УР. "..level
+        badge.HasLevel=level~=nil
+    end
+end
+
 local function update_row_state(row)
     if not IsValid(row) or not IsValid(row.Player) then return end
 
     if IsValid(row.PingLabel) then
         row.PingLabel:SetText(tostring(row.Player:Ping()) .. " ms")
     end
+    update_public_level(row.LevelBadge,row.Player)
 end
 
 local function select_player(ply)
@@ -557,6 +570,21 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     role:SetMouseInputEnabled(false)
     row.RoleLabel = role
 
+    -- Public level is not a roster-signature field; XP changes do not
+    -- recreate row portraits.
+    local levelBadge
+    if teamConfig.ID==HVM.Constants.Team.HUMANS or teamConfig.ID==HVM.Constants.Team.MONSTERS then
+        levelBadge=vgui.Create("DPanel",row)
+        levelBadge:SetMouseInputEnabled(false)
+        levelBadge.Caption="—"
+        levelBadge.Paint=function(self,w,h)
+            local tint=self.HasLevel and row.TextColor or C.MutedText
+            draw.RoundedBox(4,0,0,w,h,opacity(tint,self.HasLevel and 40 or 18))
+            draw.SimpleText(self.Caption or "—","HVM.Scoreboard.Meta",w/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        end
+        row.LevelBadge=levelBadge
+    end
+
     -- The rank occupies its own measured slot, not the class or ping column.
     local rankText,rankKind=player_rank(targetPlayer)
     local rank=vgui.Create("DPanel",row)
@@ -577,7 +605,12 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
         rank:SetPos(nameLeft+room-rankWidth,8);rank:SetSize(rankWidth,20)
         name:SetSize(nameWidth,22)
         name:SetText(ui.FitText(targetPlayer:Nick(),"HVM.Scoreboard.PlayerName",nameWidth))
-        local roleWidth=math.max(1,w-nameLeft-108-voiceReserve)
+        local badgeWidth=IsValid(levelBadge) and (room>=96 and 54 or room>=65 and 44 or 0) or 0
+        if IsValid(levelBadge) then
+            levelBadge:SetVisible(badgeWidth>0)
+            levelBadge:SetPos(nameLeft+room-badgeWidth,30);levelBadge:SetSize(badgeWidth,18)
+        end
+        local roleWidth=math.max(1,w-nameLeft-108-voiceReserve-(badgeWidth>0 and badgeWidth+5 or 0))
         role:SetSize(roleWidth,18)
         role:SetText(ui.FitText(class and class.Name or teamConfig.Name,"HVM.UI.ScoreboardRole",roleWidth))
         ping:SetPos(math.max(0,w-57-voiceReserve),0)
@@ -717,6 +750,7 @@ local function update_profile_values()
     local profile = scoreboard.Profile
     local ply = scoreboard.SelectedPlayer
     if not IsValid(profile) or not IsValid(ply) then return end
+    update_public_level(profile.LevelBadge,ply)
 
     if IsValid(profile.PingValue) then
         profile.PingValue:SetText(tostring(ply:Ping()) .. " ms")
@@ -778,6 +812,7 @@ function scoreboard.BuildProfile(ply)
         if IsValid(child) then child:Remove() end
     end
     profile.SelectedPlayer = ply
+    profile.LevelBadge,profile.NameLabel,profile.StatsHeader,profile.PublicStatsButton=nil,nil,nil,nil
 
     if not IsValid(ply) then
         profile.Paint = function(_, w, h)
@@ -825,13 +860,31 @@ function scoreboard.BuildProfile(ply)
         y = y + previewHeight + 8
     end
 
+    local gameplay=teamID==HVM.Constants.Team.HUMANS or teamID==HVM.Constants.Team.MONSTERS
+    local levelWidth=gameplay and math.max(0,math.min(76,math.floor((profile:GetWide()-32)*.40))) or 0
+    local nameWidth=math.max(1,profile:GetWide()-32-(levelWidth>0 and levelWidth+8 or 0))
     local name = vgui.Create("DLabel", canvas)
     name:SetPos(16, y)
-    name:SetSize(profile:GetWide() - 32, 28)
+    name:SetSize(nameWidth,28)
     name:SetFont("HVM.Scoreboard.ProfileName")
     name:SetTextColor(C.Text)
-    name:SetText(HVM.UI.FitText(ply:Nick(),"HVM.Scoreboard.ProfileName",profile:GetWide()-32))
+    name:SetText(HVM.UI.FitText(ply:Nick(),"HVM.Scoreboard.ProfileName",nameWidth))
     name:SetMouseInputEnabled(false)
+    profile.NameLabel=name
+    if gameplay and levelWidth>0 then
+        local badge=vgui.Create("DPanel",canvas)
+        badge:SetPos(profile:GetWide()-16-levelWidth,y);badge:SetSize(levelWidth,28)
+        badge:SetMouseInputEnabled(false)
+        badge.Caption="—"
+        local accent=teamID==HVM.Constants.Team.MONSTERS and C.RedText or C.BlueText
+        badge.Paint=function(self,w,h)
+            local tint=self.HasLevel and accent or C.MutedText
+            draw.RoundedBox(6,0,0,w,h,opacity(tint,self.HasLevel and 55 or 18))
+            draw.SimpleText(self.Caption or "—","HVM.Scoreboard.PlayerName",w/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        end
+        profile.LevelBadge=badge
+        update_public_level(badge,ply)
+    end
     y = y + 31
 
     local teamConfig = HVM.Teams.GetConfig(teamID)
@@ -905,16 +958,51 @@ function scoreboard.BuildProfile(ply)
             end
         end
     end
-    y = y + 54
+    y = y + 57
 
+    -- One coherent statistics header. The public-detail action is visually
+    -- distinct from SAM admin actions and no longer crowds the cards below.
+    local buttonWidth=gameplay and math.min(118,math.floor((profile:GetWide()-32)*.48)) or 0
+    local titleWidth=math.max(1,profile:GetWide()-32-(buttonWidth>0 and buttonWidth+8 or 0))
     local statsTitle = vgui.Create("DLabel", canvas)
-    statsTitle:SetPos(16, y)
-    statsTitle:SetSize(profile:GetWide() - 32, 20)
+    statsTitle:SetPos(16,y)
+    statsTitle:SetSize(titleWidth,27)
     statsTitle:SetFont("HVM.Scoreboard.Section")
     statsTitle:SetTextColor(C.MutedText)
-    statsTitle:SetText(teamConfig and teamConfig.IsAdministrative and "ВНЕ ИГРОВОГО ЗАЧЁТА" or "СТАТИСТИКА")
+    statsTitle:SetText(ui.FitText(teamConfig and teamConfig.IsAdministrative and "ВНЕ ИГРОВОГО ЗАЧЁТА" or "СТАТИСТИКА","HVM.Scoreboard.Section",titleWidth))
     statsTitle:SetMouseInputEnabled(false)
-    y = y + 25
+    profile.StatsHeader=statsTitle
+    if gameplay then
+        local targetID=ply:UserID()
+        local caption=ply:IsBot() and "Без истории" or "Подробнее"
+        local function available()
+            local public=HVM.PublicProfile
+            return IsValid(ply) and ply:UserID()==targetID and public and public.IsTarget and public.IsTarget(ply)
+        end
+        local statsButton=HVM.UI.Button(canvas,caption,function()
+            if available() and HVM.PublicProfile.Open then play_ui_sound("ScoreboardPlayerSelect");HVM.PublicProfile.Open(ply) end
+        end)
+        statsButton.HVMPublicStats=true
+        statsButton.Paint=function(self,w,h)
+            local enabled=self:IsEnabled()
+            local tint=enabled and C.BlueText or C.MutedText
+            draw.RoundedBox(6,0,0,w,h,opacity(tint,enabled and (self:IsHovered() and 84 or 55) or 15))
+            local icon=enabled and w>=78
+            if icon then draw_icon("score",6,(h-15)/2,15,tint) end
+            local left=icon and 25 or 6
+            draw.SimpleText(ui.FitText(caption,"HVM.Scoreboard.Meta",math.max(1,w-left-6)),"HVM.Scoreboard.Meta",(w+left-6)/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        end
+        statsButton.OnCursorEntered=function()if statsButton:IsEnabled() then play_ui_sound("ScoreboardPlayerHover") end end
+        statsButton:SetTooltip(ply:IsBot() and "У ботов нет постоянной статистики" or "Посмотреть полную статистику игрока")
+        statsButton:SetPos(profile:GetWide()-16-buttonWidth,y);statsButton:SetSize(buttonWidth,27)
+        statsButton:SetEnabled(available()==true)
+        statsButton.Think=function(self)
+            local enabled=available()==true
+            if self:IsEnabled()~=enabled then self:SetEnabled(enabled) end
+        end
+        profile.PublicStatsButton=statsButton
+    end
+    y = y + 37
 
     local statItems = {
         { key = "KillsValue", title = "УБИЙСТВА", icon="kills", value = ply:Frags() },
@@ -1281,6 +1369,7 @@ end
 
 function scoreboard.Close()
     timer.Remove("HVM.Scoreboard.Refresh")
+    if HVM.PublicProfile and HVM.PublicProfile.Close then HVM.PublicProfile.Close() end
     if IsValid(scoreboard.Frame) then
         scoreboard.Frame:Remove()
     end

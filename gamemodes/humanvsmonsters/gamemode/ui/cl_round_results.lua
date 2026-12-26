@@ -17,6 +17,10 @@ local METRICS={
     {"Damage","Урон"},
 }
 local EXTRA={{"Healing","Лечение"},{"Revives","Подъёмы"},{"Repairs","Ремонт"},{"Deaths","Смерти"}}
+local COMBAT_METRICS={
+    {"Kills","Убийства"},{"Points","Очки раунда"},{"Damage","Урон"},{"Deaths","Смерти"},
+}
+local NO_EXTRA={}
 local AWARDS={
     survival={humans="Стойкий выживший",unit="time"},
     revives={humans="Сердце команды",suffix="подъёмов"},
@@ -68,10 +72,29 @@ hook.Add("PostDrawHUD",HOOK..".Pending",function()
     draw.SimpleText("Раунд завершён",ui.Font("Winner"),w/2,h/2,ui.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
 end)
 
+-- V5 carries the role in the result itself. For a legacy payload only a
+-- matching immutable result row may identify the role; never ask ply:Team().
+local function personal_team(data)
+    if data.PersonalTeam=="humans" or data.PersonalTeam=="monsters" then return data.PersonalTeam end
+    local ply=LocalPlayer()
+    local id=IsValid(ply) and ply.SteamID64 and ply:SteamID64()
+    if type(id)~="string" or #id~=17 then return end
+    local function match(row)
+        if type(row)=="table" and row.SteamID64==id and (row.Team=="humans" or row.Team=="monsters") then return row.Team end
+    end
+    local team=match(data.MVP)
+    if team then return team end
+    for _,rows in ipairs({data.Top or {},data.Awards or {}}) do
+        if type(rows)=="table" then for _,row in ipairs(rows) do team=match(row);if team then return team end end end
+    end
+end
 local function describe(data)
-    local p={tostring(data.Round),tostring(data.EndsAt),tostring(data.Winner),tostring(data.HumanScore),tostring(data.MonsterScore),tostring(data.MatchFinal)}
+    local p={tostring(data.Round),tostring(data.EndsAt),tostring(data.Winner),tostring(data.HumanScore),tostring(data.MonsterScore),tostring(data.MatchFinal),tostring(personal_team(data))}
     for _,m in ipairs(METRICS) do p[#p+1]=tostring(value_of(data.Personal,m[1])) end
     for _,m in ipairs(EXTRA) do p[#p+1]=tostring(value_of(data.Personal,m[1])) end
+    for _,receipt in ipairs({data.XP or {},data.MatchXP or {}}) do
+        p[#p+1]=tostring(receipt.Amount);p[#p+1]=tostring(receipt.LevelBefore);p[#p+1]=tostring(receipt.LevelAfter)
+    end
     local function row(r)
         if type(r)~="table" then return end
         p[#p+1]=ui.SafeText(r.Name);p[#p+1]=tostring(r.Team);p[#p+1]=tostring(r.SteamID64)
@@ -121,11 +144,20 @@ local function layout(f,w,h)
     local cw=math.min(w*.78,h*1.62,1400*s)
     local left=(w-cw)/2
     local header=f.IsMatchFinal and 176 or 154
-    local total=header+168+(f.MVP and 96 or 0)+(#f.Awards>0 and 112 or 0)+168+72
+    local base=#f.PersonalExtra>0 and 168 or 140
+    local personal=base+(f.XPLabel and 31 or 0)
+    f.PersonalXPY=base-10
+    local total=header+personal+(f.MVP and 96 or 0)+(#f.Awards>0 and 112 or 0)+168+72
     local top=math.max(22*s,(h-total*s)*.43)
     f.S,f.W,f.H,f.Left,f.ContentW,f.Top,f.Header=s,w,h,left,cw,top,header
     f.PersonalY=top+header*s
-    f.MVPY=f.PersonalY+168*s
+    f.PersonalHeight=personal
+    f.MVPY=f.PersonalY+personal*s
+    if f.XPLabel then
+        local width=f.XPLevelLabel and cw*.62 or cw
+        f.XPDisplay=ui.Fit(f.XPLabel,"ResultMeta",width-8*s)
+        f.XPLevelDisplay=f.XPLevelLabel and ui.Fit(f.XPLevelLabel,"ResultMeta",cw*.38-8*s) or nil
+    end
     f.AwardsY=f.MVPY+(f.MVP and 96*s or 0)
     f.LeadersY=f.AwardsY+(#f.Awards>0 and 112*s or 0)
     f.FooterY=math.min(f.LeadersY+168*s,h-67*s)
@@ -153,6 +185,30 @@ local function prepare(f,data)
         f.Accent=ui.TeamColor(winner)
     end
     f.Personal=type(data.Personal)=="table" and data.Personal or nil
+    f.PersonalTeam=personal_team(data)
+    -- If a legacy snapshot cannot identify the role, only present metrics
+    -- common to both sides. A monster never has a survival-time card.
+    f.PersonalMetrics=f.PersonalTeam=="humans" and METRICS or COMBAT_METRICS
+    f.PersonalExtra=f.PersonalTeam=="humans" and EXTRA or NO_EXTRA
+    f.XPLabel,f.XPLevelLabel,f.XPDisplay,f.XPLevelDisplay=nil,nil,nil,nil
+    local function award(receipt)
+        if type(receipt)~="table" then return end
+        return ui.Number(receipt.Amount)
+    end
+    local roundXP,matchXP=award(data.XP),data.MatchFinal and award(data.MatchXP) or nil
+    if roundXP~=nil or matchXP~=nil then
+        local labels={}
+        if roundXP~=nil then labels[#labels+1]="+"..roundXP.." XP за раунд" end
+        if matchXP~=nil then labels[#labels+1]="+"..matchXP.." XP за матч" end
+        f.XPLabel=table.concat(labels,"   ·   ")
+        -- Both endpoints must be authoritative; do not infer missing levels.
+        local first=roundXP~=nil and data.XP or data.MatchXP
+        local last=matchXP~=nil and data.MatchXP or data.XP
+        local before,after=ui.Number(first and first.LevelBefore),ui.Number(last and last.LevelAfter)
+        if before and after and before<=100 and after<=100 and after>=before then
+            f.XPLevelLabel="Уровень "..before..(after>before and " → "..after or "")
+        end
+    end
     f.TeamRows={humans={},monsters={}}
     local list=type(data.Top)=="table" and data.Top or {}
     for i=1,math.min(#list,6) do
@@ -178,15 +234,21 @@ local function prepare(f,data)
             local actual=value_of(row,"Value")
             if kind and not seen[row.Kind] and actual and actual>0 and kind[row.Team] and type(row.Name)=="string" then
                 seen[row.Kind]=true
-                f.Awards[#f.Awards+1]={Name=ui.SafeText(row.Name),SteamID64=row.SteamID64,Team=row.Team,
+                f.Awards[#f.Awards+1]={Kind=row.Kind,Name=ui.SafeText(row.Name),SteamID64=row.SteamID64,Team=row.Team,
                     Title=kind[row.Team],Value=kind.unit=="time" and ui.Time(actual) or (actual.." "..kind.suffix)}
             end
         end
     end
     layout(f,ScrW(),ScrH())
     local half=f.ContentW/2
-    local players=ui.PlayersByID()
-    f.PortraitTasks={}
+    f.SteamAvatars=f.SteamAvatars or {}
+    local used={}
+    local function face(slot,row,x,y,r,size)
+        used[slot]=true
+        local geometry=ui.PortraitGeometry(x,y,r,row.Name)
+        f.SteamAvatars[slot]=ui.SyncSteamAvatar(f,f.SteamAvatars[slot],row.SteamID64,geometry,size)
+        return geometry
+    end
     local ply=LocalPlayer()
     local ownID=IsValid(ply) and ply.SteamID64 and ply:SteamID64() or nil
     local s=f.S
@@ -197,21 +259,31 @@ local function prepare(f,data)
             r.Own=ownID and ownID~="" and r.SteamID64==ownID or false
             r.DisplayName=ui.Fit(r.Name..(r.Own and " (ты)" or ""),"Body",cell-14*s)
             local cx=f.Left+(i-1)*half+(n-.5)*cell
-            r.Face=ui.PortraitGeometry(cx,f.LeadersY+78*s,20*s,nil)
-            f.PortraitTasks[#f.PortraitTasks+1]={Row=r,Players=players}
+            r.Face=face(team..n,r,cx,f.LeadersY+78*s,20*s,64)
         end
     end
     if f.MVP then
         f.MVP.Own=ownID and ownID~="" and f.MVP.SteamID64==ownID or false
         f.MVP.DisplayName=ui.Fit(f.MVP.Name,"Subhead",f.ContentW*.50)
-        f.MVP.Face=ui.PortraitGeometry(f.Left+36*s,f.MVPY+41*s,32*s,nil)
-        table.insert(f.PortraitTasks,1,{Row=f.MVP,Players=players})
+        f.MVP.Face=face("mvp",f.MVP,f.Left+36*s,f.MVPY+41*s,32*s,184)
     end
-    for _,r in ipairs(f.Awards) do
+    local awardCell=f.ContentW/math.max(1,#f.Awards)
+    for i,r in ipairs(f.Awards) do
         r.Own=ownID and ownID~="" and r.SteamID64==ownID or false
-        local width=f.ContentW/math.max(1,#f.Awards)-14*s
-        r.DisplayTitle=ui.Fit(r.Title,"ResultLabel",width)
+        local cx=f.Left+(i-.5)*awardCell
+        local group=math.min(awardCell-14*s,230*s)
+        local radius=math.min(18*s,group*.15)
+        local left=cx-group/2
+        local textLeft=left+radius*2+9*s
+        local width=math.max(1,left+group-textLeft)
+        r.TextX=textLeft+width/2
+        r.Face=face("award:"..r.Kind,r,left+radius,f.AwardsY+73*s,radius,64)
+        r.DisplayTitle=ui.Fit(r.Title,"ResultLabel",awardCell-14*s)
         r.DisplayName=ui.Fit(r.Name..(r.Own and " (ты)" or ""),"Body",width)
+        r.DisplayValue=ui.Fit(r.Value,"ResultLabel",width)
+    end
+    for slot,avatar in pairs(f.SteamAvatars) do
+        if not used[slot] then if IsValid(avatar) then avatar:Remove() end;f.SteamAvatars[slot]=nil end
     end
 end
 local function stats(f,y,a)
@@ -219,14 +291,14 @@ local function stats(f,y,a)
     text(f.IsMatchFinal and "ТВОИ РЕЗУЛЬТАТЫ ПОСЛЕДНЕГО РАУНДА" or "ТВОИ РЕЗУЛЬТАТЫ","Heading",x,y,WHITE,a)
     if not f.Personal then
         text("Личные данные раунда недоступны.","Body",x,y+50*s,GRAY,a)
-        rule(x,y+156*s,cw,a);return
+        rule(x,y+(f.PersonalHeight-12)*s,cw,a);return
     end
     local pointAnim=1
     if not f.SkipVisual and not ui.Reduced() and f.AnimScale>0 then
         pointAnim=ease((RealTime()-f.Opened-1.10*f.AnimScale)/(.60*f.AnimScale))
     end
     local cell=cw/4
-    for i,m in ipairs(METRICS) do
+    for i,m in ipairs(f.PersonalMetrics) do
         local cx=x+(i-.5)*cell
         if i>1 then vertical(x+(i-1)*cell,y+47*s,67*s,a) end
         local val=value_of(f.Personal,m[1])
@@ -234,11 +306,15 @@ local function stats(f,y,a)
             (i==1 or i==2) and f.Accent or WHITE,a,TEXT_ALIGN_CENTER)
         text(m[2],"Body",cx,y+98*s,GRAY,a,TEXT_ALIGN_CENTER)
     end
-    for i,m in ipairs(EXTRA) do
+    for i,m in ipairs(f.PersonalExtra) do
         local val=value_of(f.Personal,m[1])
         if val~=nil then text(m[2]..": "..val,"ResultMeta",x+(i-.5)*cell,y+130*s,GRAY,a,TEXT_ALIGN_CENTER) end
     end
-    rule(x,y+156*s,cw,a)
+    if f.XPDisplay then
+        text(f.XPDisplay,"ResultMeta",x,y+f.PersonalXPY*s,f.Accent,a)
+        if f.XPLevelDisplay then text(f.XPLevelDisplay,"ResultMeta",x+cw,y+f.PersonalXPY*s,WHITE,a,TEXT_ALIGN_RIGHT) end
+    end
+    rule(x,y+(f.PersonalHeight-12)*s,cw,a)
 end
 
 local function mvp(f,y,a)
@@ -253,7 +329,7 @@ local function mvp(f,y,a)
     local parts={}
     if m.Points~=nil then parts[#parts+1]=m.Points.." очк." end
     if m.Kills~=nil then parts[#parts+1]=m.Kills.." убийств" end
-    if m.Survival~=nil then parts[#parts+1]=ui.Time(m.Survival).." выживания" end
+    if m.Team=="humans" and m.Survival~=nil then parts[#parts+1]=ui.Time(m.Survival).." выживания" end
     if #parts>0 then text(table.concat(parts,"   ·   "),"Body",contentX,y+55*s,GRAY,a) end
     if m.Own then
         text("Это ты!","Subhead",x+cw,y+26*s,color,a,TEXT_ALIGN_RIGHT)
@@ -273,8 +349,9 @@ local function nominations(f,y,a)
         local cx=x+(i-.5)*cell
         if i>1 then vertical(x+(i-1)*cell,y+36*s,60*s,a) end
         text(r.DisplayTitle,"ResultLabel",cx,y+33*s,ui.TeamColor(r.Team),a,TEXT_ALIGN_CENTER)
-        text(r.DisplayName,"Body",cx,y+55*s,r.Own and ui.TeamColor(r.Team) or WHITE,a,TEXT_ALIGN_CENTER)
-        text(r.Value,"ResultLabel",cx,y+80*s,GRAY,a,TEXT_ALIGN_CENTER)
+        ui.DrawPortrait(r.Face,ui.TeamColor(r.Team),a)
+        text(r.DisplayName,"Body",r.TextX,y+55*s,r.Own and ui.TeamColor(r.Team) or WHITE,a,TEXT_ALIGN_CENTER)
+        text(r.DisplayValue,"ResultLabel",r.TextX,y+80*s,GRAY,a,TEXT_ALIGN_CENTER)
     end
     rule(x,y+104*s,cw,a)
 end
@@ -397,18 +474,17 @@ end
 local nextPoll=0
 hook.Add("Think",HOOK..".Poll",function()
     local now=RealTime()
-    -- Lightweight portrait material loads are spread across visible frames.
-    if IsValid(frame) and frame.HVMRoundVisible and ui.CanUse("finished") and frame.PortraitTasks and #frame.PortraitTasks>0 then
-        local task=table.remove(frame.PortraitTasks,1)
-        if task.Row.Face then task.Row.Face.Art=ui.PortraitMaterial(task.Row,task.Players) end
-    end
     if now<nextPoll and (IsValid(frame) or not ui.CanUse("finished")) then return end
     nextPoll=now+.10
     local data=actual_payload()
     if not data then if IsValid(frame) then close() end return end
     local id=tostring(data.Round)..":"..tostring(data.EndsAt)
     local sig=describe(data)
-    if not IsValid(frame) or id~=key then
+    if IsValid(frame) and id~=key and frame.Data.Round==data.Round and not frame.IsMatchFinal and data.MatchFinal then
+        -- Admin promotion of the same finished round may change its deadline.
+        -- Keep the existing animation clock and cached award presentation.
+        key=id;signature=sig;prepare(frame,data)
+    elseif not IsValid(frame) or id~=key then
         close();key=id;signature=sig;frame=make(data)
     elseif frame.W~=ScrW() or frame.H~=ScrH() then
         prepare(frame,data);signature=sig

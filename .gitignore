@@ -52,3 +52,6 @@ Thumbs.db
 
 # Server-local HVM MySQL credentials. Never tracked.
 /gamemodes/humanvsmonsters/gamemode/config/server/storage.local.lua
+
+# Private HVM live XP balance; only server deployment.
+/gamemodes/humanvsmonsters/gamemode/config/server/progression.local.lua

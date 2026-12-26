@@ -21,7 +21,7 @@ header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:20
 .closed{min-height:85vh;display:grid;place-items:center;text-align:center}.closed h2{font-family:"Russo HVM",sans-serif;font-size:24px;color:var(--muted);font-weight:400}.closed .btn-outline{font-size:14px;padding:12px 20px}.closed small{display:block;margin-top:16px;color:var(--muted)}.sr-only{position:absolute;clip:rect(0,0,0,0);white-space:nowrap;width:1px;height:1px;overflow:hidden}
 @keyframes open{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}@media(min-width:1700px){.page{max-width:1440px;padding-top:50px}.hero{margin-bottom:19px}.identity,.chance{min-height:155px}.stat-panel{padding:20px}.kpi{padding:17px}.role-panel{padding:19px 22px}.overview-top,.kpis{margin-bottom:15px}.role-metric b{font-size:24px}.detail-grid .detail-metric{min-height:125px}}@media(max-width:1000px){.page{padding:22px 24px}.header-label{display:none}.hero{grid-template-columns:1fr 1fr}.identity{grid-template-columns:62px 1fr;padding:16px;gap:12px}.avatar{width:62px;height:62px}.avatar svg{width:40px;height:40px}.identity-data{gap:7px}.data-pipe{display:none}.chance{grid-template-columns:1fr 90px;padding:14px}.chance-ring{width:90px;height:90px}.ring-value strong{font-size:23px}.chance h2{font-size:18px}.overview-top{grid-template-columns:1fr 1fr}.points-panel{grid-column:span 2}.points-panel .metric-split{margin-top:8px}.kpis{grid-template-columns:repeat(2,1fr)}.role-metrics{grid-template-columns:repeat(2,1fr)}.role-metric:nth-child(3){border-top:1px solid var(--edge);padding-top:10px}.detail-top{grid-template-columns:1fr 1fr}.detail-intro{grid-column:span 2}.detail-grid{grid-template-columns:repeat(2,1fr)}}@media(max-width:680px){.page{padding:16px}.brand{font-size:11px;gap:3px}.header-left{display:none}header{grid-template-columns:1fr auto;gap:6px}.brand{justify-content:flex-start}.btn-outline{font-size:11px;padding:7px}.heading-row{align-items:flex-start;gap:10px;flex-direction:column}.heading-row h1{font-size:25px}.hero,.roles,.overview-top,.detail-top,.detail-grid{grid-template-columns:1fr}.points-panel,.detail-intro{grid-column:auto}.chance{grid-template-columns:1fr 100px}.chance-ring{width:100px;height:100px}.identity{min-height:115px}.chance{min-height:120px}.tabs{width:100%;gap:2px}.tab{min-width:0;flex:1;padding:10px 5px;gap:4px;font-size:13px}.tab svg{width:16px;height:16px}.kpis{gap:7px}.kpi{padding:12px 10px;gap:7px}.kpi svg{width:18px;height:18px}.kpi strong{font-size:19px}.kpi span{font-size:11px}.role-panel{padding:14px 15px}.role-metrics{grid-template-columns:repeat(3,1fr)}.detail-grid{grid-template-columns:repeat(2,1fr)}.detail-grid .detail-metric{padding:13px}.detail-metric b{font-size:21px}}
 @media(prefers-reduced-motion:reduce){*,*:after,*:before{animation:none!important;transition:none!important}.chance-ring .arc{stroke-dasharray:0 100}}
-.page.hvm-enter{animation:profileOpen .26s ease-out both}@keyframes profileOpen{from{opacity:.82}to{opacity:1}} .hero{grid-template-columns:1.1fr .85fr .65fr}.xp-card{padding:18px 19px;min-height:146px;background:radial-gradient(ellipse at 85% 12%,#456b8050,transparent 70%),linear-gradient(140deg,#253849,#202d3b);border-color:#8ebcd655}.xp-card .eyebrow{color:var(--blue)} .xp-top{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:center;gap:14px;margin:12px 0 10px}.xp-top>div{min-width:0}.level-badge{width:96px;height:96px;border-radius:50%;border:1px solid #8ebcd6a0;background:radial-gradient(circle,#405d7385 0,#223548 65%,#1a2a3a 100%);box-shadow:0 0 20px #8ebcd61b,inset 0 0 0 5px #1e3246,inset 0 0 0 6px #8ebcd64a;position:relative;display:grid;place-content:center;text-align:center}.level-badge:before,.level-badge:after{content:"";position:absolute;left:50%;width:7px;height:7px;background:#a5c7dc;border-radius:1px;transform:translateX(-50%) rotate(45deg)}.level-badge:before{top:-3px}.level-badge:after{bottom:-3px}.level-badge strong{font:400 42px "Russo HVM",sans-serif;line-height:1;color:#f0f7fa;text-shadow:0 0 18px #9dc8df55}.level-badge span{font-size:10px;font-weight:700;color:var(--blue);letter-spacing:1.3px;margin-top:3px}.xp-readout span{display:block;color:var(--muted);font-size:11px;letter-spacing:1px}.xp-readout strong{display:block;color:var(--blue);font:400 27px "Russo HVM",sans-serif;line-height:1.3;overflow-wrap:anywhere}#xpGain{display:block;min-height:14px;color:#b6dfb9;font-size:12px;font-weight:700;letter-spacing:.3px}.xp-card[data-earned=true]{border-color:#a6cedb;transition:border-color .4s}.xp-readout strong,.level-badge{transition:color .25s,box-shadow .3s}.xp-card[data-earned=true] .xp-readout strong{color:#e0f1f8}.xp-card[data-earned=true] .level-badge{box-shadow:0 0 24px #8ebcd655,inset 0 0 0 5px #1e3246,inset 0 0 0 6px #8ebcd68a}@media(max-width:1250px){.xp-top{grid-template-columns:86px minmax(0,1fr);gap:9px}.level-badge{width:80px;height:80px}.level-badge strong{font-size:35px}.xp-readout strong{font-size:23px}}@media(max-width:1100px){.hero{grid-template-columns:1fr 1fr}.identity{grid-column:span 2}}@media(max-width:680px){.hero{grid-template-columns:1fr}.identity{grid-column:auto}.xp-card{min-height:120px}}
+.page.hvm-enter{animation:profileOpen .26s ease-out both}@keyframes profileOpen{from{opacity:.82}to{opacity:1}} .hero{grid-template-columns:1.1fr .85fr .65fr}.xp-card{padding:18px 19px;min-height:146px;background:radial-gradient(ellipse at 85% 12%,#456b8050,transparent 70%),linear-gradient(140deg,#253849,#202d3b);border-color:#8ebcd655}.xp-card .eyebrow{color:var(--blue)} .xp-top{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:center;gap:14px;margin:12px 0 10px}.xp-top>div{min-width:0}.level-badge{width:96px;height:96px;border-radius:50%;border:1px solid #8ebcd6a0;background:radial-gradient(circle,#405d7385 0,#223548 65%,#1a2a3a 100%);box-shadow:0 0 20px #8ebcd61b,inset 0 0 0 5px #1e3246,inset 0 0 0 6px #8ebcd64a;position:relative;display:grid;place-content:center;text-align:center}.level-badge:before,.level-badge:after{content:"";position:absolute;left:50%;width:7px;height:7px;background:#a5c7dc;border-radius:1px;transform:translateX(-50%) rotate(45deg)}.level-badge:before{top:-3px}.level-badge:after{bottom:-3px}.level-badge strong{font:400 42px "Russo HVM",sans-serif;line-height:1;color:#f0f7fa;text-shadow:0 0 18px #9dc8df55}.level-ring{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);pointer-events:none}.level-ring circle{fill:none;stroke-width:3}.level-track{stroke:#8ebcd62a}.level-arc{stroke:#a8defa;stroke-linecap:round;stroke-dasharray:0 100;filter:drop-shadow(0 0 2px #8ebcd6)}.level-badge strong{position:relative;transition:transform .15s ease,text-shadow .18s ease}.level-badge[data-flash=true]{border-color:#fff;box-shadow:0 0 34px #fff9,inset 0 0 20px #e0f6ff77!important}.level-badge[data-flash=true] strong{color:white;transform:scale(1.09);text-shadow:0 0 20px white}.level-badge[data-flash=true] .level-arc{stroke:white;filter:drop-shadow(0 0 5px white)}.page[data-reduced=true] .level-badge,.page[data-reduced=true] .level-badge strong{transition:none!important}.level-badge span{font-size:10px;font-weight:700;color:var(--blue);letter-spacing:1.3px;margin-top:3px}.xp-readout span{display:block;color:var(--muted);font-size:11px;letter-spacing:1px}.xp-readout strong{display:block;color:var(--blue);font:400 27px "Russo HVM",sans-serif;line-height:1.3;overflow-wrap:anywhere}#xpGain{display:block;min-height:14px;color:#b6dfb9;font-size:12px;font-weight:700;letter-spacing:.3px}.xp-progress{margin-top:7px}.xp-progress-label{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:11px;line-height:1.2}.xp-progress-label strong{font-weight:700;color:var(--blue);white-space:nowrap}.xp-progress-track{margin-top:6px;border-radius:4px;height:7px;background:#102234;overflow:hidden;border:1px solid #8ebcd630}.xp-progress-track>div{height:100%;width:0;background:linear-gradient(90deg,#527e98,#b2d9ed);transition:none;border-radius:3px}.page[data-reduced=true] .xp-progress-track>div{transition:none}.xp-card[data-earned=true]{border-color:#a6cedb;transition:border-color .4s}.xp-readout strong,.level-badge{transition:color .25s,box-shadow .3s}.xp-card[data-earned=true] .xp-readout strong{color:#e0f1f8}.xp-card[data-earned=true] .level-badge{box-shadow:0 0 24px #8ebcd655,inset 0 0 0 5px #1e3246,inset 0 0 0 6px #8ebcd68a}@media(max-width:1250px){.xp-top{grid-template-columns:86px minmax(0,1fr);gap:9px}.level-badge{width:80px;height:80px}.level-badge strong{font-size:35px}.xp-readout strong{font-size:23px}}@media(max-width:1100px){.hero{grid-template-columns:1fr 1fr}.identity{grid-column:span 2}}@media(max-width:680px){.hero{grid-template-columns:1fr}.identity{grid-column:auto}.xp-card{min-height:120px}}
 .steam-copy{background:none;border:0;padding:0;color:var(--muted);font:inherit;text-align:left;overflow-wrap:anywhere}.steam-copy:hover b{color:var(--blue)}.steam-copy:active{transform:translateY(1px)} .demo[data-ready="true"]{display:none}.big-num [data-stat]{display:inline} </style>
 </head>
 <body>
@@ -58,7 +58,7 @@ header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:20
 <div><div class="eyebrow">Прогноз следующего раунда</div><h2>ШАНС СТАТЬ МОНСТРОМ</h2><p data-stat="chanceNote">Расчёт пока недоступен.</p></div>
 <div class="chance-ring" id="chanceRing" aria-hidden="true"><svg viewBox="0 0 120 120"><circle class="track" cx="60" cy="60" r="50"/><circle class="arc" cx="60" cy="60" r="50" pathLength="100"/></svg><div class="ring-value"><strong data-stat="chancePercent">—</strong><small data-stat="chanceState">НЕТ ДАННЫХ</small></div></div>
 </section>
-<section class="panel xp-card" aria-label="Уровень и опыт"><div class="eyebrow">Твой прогресс</div><div class="xp-top"><div class="level-badge"><strong data-stat="level">0</strong><span>УРОВЕНЬ</span></div><div class="xp-readout"><span>НАКОПЛЕНО ОПЫТА</span><strong data-stat="xp">—</strong><small id="xpGain" aria-live="polite"></small></div></div></section>
+<section class="panel xp-card" aria-label="Уровень и опыт"><div class="eyebrow">Твой прогресс</div><div class="xp-top"><div class="level-badge" id="levelBadge"><svg class="level-ring" viewBox="0 0 100 100" aria-hidden="true"><circle class="level-track" cx="50" cy="50" r="46"/><circle id="levelArc" class="level-arc" cx="50" cy="50" r="46" pathLength="100"/></svg><strong data-stat="level">—</strong><span>УРОВЕНЬ</span></div><div class="xp-readout"><span>НАКОПЛЕНО ОПЫТА</span><strong data-stat="xp">—</strong><small id="xpGain" aria-live="polite"></small></div></div><div class="xp-progress"><div class="xp-progress-label"><span data-stat="levelProgressLabel">Прогресс уровня</span><strong data-stat="levelProgress">—</strong></div><div class="xp-progress-track" aria-hidden="true"><div data-bar="levelProgress"></div></div></div></section>
 </div>
 <nav class="tabbar" aria-label="Разделы статистики">
 <div class="tabs" role="tablist">
@@ -129,20 +129,132 @@ header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:20
   var tabEntries=Object.create(null);
   for(var ti=0;ti<tabs.length;ti++){var tabName=tabs[ti].getAttribute('data-tab');tabEntries[tabName]={tab:tabs[ti],panel:null};}
   for(var pi=0;pi<panels.length;pi++){var viewName=panels[pi].id.replace(/^view-/, '');if(tabEntries[viewName])tabEntries[viewName].panel=panels[pi];}
-  var revision=-1,visible=false,reduced=false,xpTarget=null,xpShown=null,xpToken=0;
+  var revision=-1,visible=false,reduced=false,xpTarget=null,xpShown=null,xpToken=0,animatingXP=false;
+  var progressTarget=null,progressShown=null;
+  var levelBadge=document.getElementById('levelBadge'),levelArc=document.getElementById('levelArc');
+  var gain=document.getElementById('xpGain'),xpCard=document.querySelector('.xp-card'),lastLevelArc=null;
   function xpText(value){var text=value===null?'—':fmt(value)+' XP';for(var i=0;i<xpNodes.length;i++)if(xpNodes[i].textContent!==text)xpNodes[i].textContent=text;}
+  function writeStat(key,value){var item=stats[key];if(!item||item.last===value)return;item.last=value;for(var i=0;i<item.nodes.length;i++)if(item.nodes[i].textContent!==value)item.nodes[i].textContent=value;}
+  function readProgress(p,total){
+    var level=number(p.level),max=number(p.maxLevel),within=number(p.levelXP),cost=number(p.nextLevelXP);
+    if(total===null||level===null||max===null||max<1||max>100||level>max||within===null||within>total||cost===null)return null;
+    if(level===max){if(within!==0||cost!==0)return null;}
+    else if(cost===0||within>=cost)return null;
+    return {level:level,max:max,within:within,cost:cost,base:total-within,atMax:level===max};
+  }
+  function sameProgress(a,b){return a===b||!!(a&&b&&a.level===b.level&&a.max===b.max&&a.within===b.within&&a.cost===b.cost&&a.base===b.base);}
+  function setFlash(on){if(levelBadge)levelBadge.setAttribute('data-flash',String(on));}
+  function setEarned(on){if(xpCard)xpCard.setAttribute('data-earned',String(on));}
+  function paintFill(fill){
+    var pct=Math.max(0,Math.min(100,fill)),bar=bars.levelProgress,width=pct+'%',arc=pct+' 100';
+    if(bar&&bar.last!==width){bar.last=width;for(var i=0;i<bar.nodes.length;i++)bar.nodes[i].style.width=width;}
+    if(levelArc&&lastLevelArc!==arc){lastLevelArc=arc;levelArc.style.strokeDasharray=arc;}
+  }
+  function paintProgress(p,within,fill){
+    if(!p){progressShown=null;writeStat('level','—');writeStat('levelProgressLabel','Прогресс уровня');writeStat('levelProgress','—');fill=0;}
+    else {
+      var actual=p.atMax?0:Math.min(p.cost,Math.max(0,within===undefined?p.within:within));
+      within=Math.floor(actual);
+      progressShown={level:p.level,max:p.max,within:within,visualWithin:actual,cost:p.cost,base:p.base,atMax:p.atMax};
+      writeStat('level',fmt(p.level));writeStat('levelProgressLabel',p.atMax?'Максимальный уровень':'Прогресс уровня');
+      writeStat('levelProgress',p.atMax?'MAX':fmt(within)+' / '+fmt(p.cost)+' XP');
+      // The integer readout is honest; the graphical indicators interpolate
+      // continuously, even when the earned delta is only one point.
+      if(fill===undefined)fill=p.atMax?100:actual/p.cost*100;
+    }
+    paintFill(fill);
+  }
+  function paintIntermediate(level,fill){
+    // These are actual reached levels, but their private costs aren't known.
+    // This is explicitly a transition indicator, not fabricated XP progress.
+    progressShown=null;writeStat('level',fmt(level));writeStat('levelProgressLabel','Переход уровня');writeStat('levelProgress','—');paintFill(fill);
+  }
+  function showXP(n){xpShown=n;xpText(n);}
+  function snapXP(clearGain){animatingXP=false;showXP(xpTarget);paintProgress(progressTarget);setFlash(false);setEarned(false);if(clearGain&&gain)gain.textContent='';scheduleRect();}
+  function ease(t){t=Math.min(1,Math.max(0,t));return t*t*(3-2*t);}
+  function visualBetween(a,b,t){return Math.min(b,Math.max(a,a+(b-a)*ease(t)));}
+  function between(a,b,t){return Math.floor(visualBetween(a,b,t));}
   function animateXP(){
-    var token=++xpToken,gain=document.getElementById('xpGain'),card=document.querySelector('.xp-card');
-    if(!visible||xpTarget===null)return;
-    if(xpShown===null||xpTarget<=xpShown||reduced){xpShown=xpTarget;xpText(xpShown);if(gain)gain.textContent='';if(card)card.setAttribute('data-earned','false');scheduleRect();return;}
-    var start=xpShown,delta=xpTarget-start,end=xpTarget,began=Date.now(),duration=720;
-    if(gain)gain.textContent='+'+fmt(delta)+' XP';if(card)card.setAttribute('data-earned','true');
-    function step(){if(!visible||token!==xpToken)return;var t=Math.min(1,Math.max(0,(Date.now()-began)/duration));xpShown=Math.floor(start+delta*(1-Math.pow(1-t,3)));xpText(xpShown);if(t<1)raf(step);else{xpShown=end;xpText(end);if(card)card.setAttribute('data-earned','false');scheduleRect();}}
+    if(!visible||animatingXP)return;
+    var token=++xpToken,start=xpShown,end=xpTarget,old=progressShown,next=progressTarget;
+    if(end===null||start===null||end<=start||reduced){snapXP(true);return;}
+    var delta=end-start,began=Date.now();
+    var same=old&&next&&!old.atMax&&!next.atMax&&old.level===next.level&&old.max===next.max&&old.cost===next.cost&&old.base===next.base&&next.within>=old.within;
+    var boundary=old&&next&&!old.atMax&&next.level>old.level&&next.max===old.max&&old.base<=9007199254740991-old.cost&&old.base+old.cost<=next.base&&old.base+old.cost>=start;
+    var duration=900,segments=[];
+    function segment(kind,ms,level){segments.push({kind:kind,from:duration,to:duration+ms,ms:ms,level:level});duration+=ms;}
+    if(boundary){
+      duration=0;segment('first',780,old.level);
+      var count=next.level-old.level;
+      // Each small jump gets a full transition. A large gain uses one
+      // accelerating counter through reached levels instead of jumping to MAX
+      // or animating 97 separate fills. The sweep is explicitly visual, with
+      // no invented intermediate thresholds or per-level XP amounts.
+      if(count>3){
+        segment('hold',100,old.level+1);
+        segment('flip',160,old.level+1);
+        segment('sweep',Math.min(2400,Math.max(1000,count*42)),next.level-1);
+        segment('hold',100,next.level);
+        segment('flip',160,next.level);
+      }else for(var level=old.level+1;level<=next.level;level++){
+        segment('hold',100,level);
+        segment('flip',160,level);
+        if(level<next.level)segment('middle',650,level);
+      }
+      segment('final',850,next.level);
+    }
+    animatingXP=true;
+    if(gain)gain.textContent='+'+fmt(delta)+' XP';setEarned(true);setFlash(false);
+    if(!same&&!boundary)paintProgress(next);
+    function finish(){
+      showXP(end);paintProgress(next);setFlash(false);setEarned(false);animatingXP=false;scheduleRect();
+      // Concurrent dirty snapshots coalesce behind the in-flight visual; a
+      // decrease or invalid snapshot cancels it immediately in setXP.
+      if(xpTarget!==end||!sameProgress(progressTarget,next))animateXP();
+    }
+    function step(){
+      if(!visible||token!==xpToken)return;
+      var elapsed=Math.max(0,Date.now()-began);
+      if(elapsed>=duration){finish();return;}
+      if(boundary){
+        var seg=segments[0];for(var i=1;i<segments.length&&elapsed>=segments[i].from;i++)seg=segments[i];
+        var t=(elapsed-seg.from)/seg.ms,at=old.base+old.cost;
+        if(seg.kind==='first'){
+          var v=visualBetween(old.visualWithin,old.cost,t);showXP(Math.max(start,old.base+Math.floor(v)));paintProgress(old,v);setFlash(false);
+        }else if(seg.kind==='hold'){
+          if(seg.level===old.level+1){showXP(at);paintProgress(old,old.cost,100);}
+          else {showXP(next.level-old.level>3?next.base:at);paintIntermediate(seg.level-1,100);}
+          setFlash(true);
+        }else if(seg.kind==='flip'){
+          if(seg.level===next.level){showXP(next.base);paintProgress(next,0,0);}
+          else {showXP(at);paintIntermediate(seg.level,0);}
+          setFlash(true);
+        }else if(seg.kind==='middle'){
+          showXP(at);paintIntermediate(seg.level,100*ease(t));setFlash(false);
+        }else if(seg.kind==='sweep'){
+          var amount=ease(t),level=Math.min(seg.level,old.level+1+Math.floor((seg.level-old.level-1)*amount));
+          showXP(Math.floor(at+(next.base-at)*amount));paintIntermediate(level,100*amount);setFlash(false);
+        }else{
+          var v=visualBetween(0,next.within,t);showXP(next.atMax?end:next.base+Math.floor(v));paintProgress(next,v,next.atMax?100*ease(t):undefined);setFlash(false);
+        }
+      }else if(same){
+        var v=visualBetween(old.visualWithin,next.within,elapsed/duration);
+        showXP(next.base+Math.floor(v));paintProgress(next,v);
+      }else showXP(between(start,end,elapsed/duration));
+      raf(step);
+    }
     raf(step);
   }
-  function setXP(value){var n=number(value);if(n===null){if(xpShown===null)xpText(null);return;}if(xpTarget===n)return;xpTarget=n;if(visible)animateXP();}
+  function setXP(p){
+    var n=number(p.xp),next=readProgress(p,n),prior=xpTarget;
+    if(prior===n&&sameProgress(progressTarget,next))return;
+    xpTarget=n;progressTarget=next;
+    // Compare against the last authoritative total, not a lagging render.
+    if(n===null||(prior!==null&&n<=prior)){xpToken++;snapXP(true);return;}
+    if(visible)animateXP();
+  }
 
-  function number(n){return typeof n==='number'&&isFinite(n)&&n>=0?Math.floor(n):null;}
+  function number(n){return typeof n==='number'&&isFinite(n)&&n>=0&&n<=9007199254740991&&Math.floor(n)===n?n:null;}
   function fmt(n){return number(n)===null?'—':String(Math.floor(n)).replace(/\B(?=(\d{3})+(?!\d))/g,' ');}
   function ratio(a,b){if(number(a)===null||number(b)===null)return '—';if(b===0)return a>0?'Без смертей':'—';return (a/b).toFixed(2).replace('.',',');}
   function duration(n){if(number(n)===null)return '—';return Math.floor(n/3600)+' ч '+Math.floor(n%3600/60)+' мин';}
@@ -168,21 +280,23 @@ header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:20
       f[key+'.completed']=fmt(total);f[key+'.won']=fmt(v.won);f[key+'.lost']=fmt(v.lost);f[key+'.drawn']=fmt(v.drawn);f[key+'.winRate']=total>0?Math.round(v.won/total*100)+'%':'—';
       widths[key+'.won']=total>0?v.won/total*100:0;widths[key+'.lost']=total>0?v.lost/total*100:0;widths[key+'.draw']=total>0?v.drawn/total*100:0;return total;}
     function group(key,obj,fields){for(var i=0;i<fields.length;i++)f[key+'.'+fields[i]]=fmt(obj[fields[i]]);}
-    f.nickname=p.nickname||'—';f.rank=p.rank||'—';f.role=[p.team,p.className].filter(function(x){return typeof x==='string'&&x.length;}).join(' · ')||'—';f.steamID=p.steamID||'—';f.level='0';f.playSeconds=duration(p.playSeconds);setXP(p.xp);
+    f.nickname=p.nickname||'—';f.rank=p.rank||'—';f.role=[p.team,p.className].filter(function(x){return typeof x==='string'&&x.length;}).join(' · ')||'—';f.steamID=p.steamID||'—';f.playSeconds=duration(p.playSeconds);setXP(p);
     if(d.ready){group('overall',o,['kills','deaths','damage','points','bestPoints']);group('human',h,['starts','kills','deaths','damage','points','bestPoints','propsBuilt','repairs','revives','healed','survived']);group('monster',m,['starts','kills','deaths','damage','points','bestPoints','propsDestroyed']);
       series('matches',o.matches);series('rounds',o.rounds);series('human',h);var finished=series('monster',m);
       f['overall.kd']=ratio(o.kills,o.deaths);f['human.kd']=ratio(h.kills,h.deaths);f['monster.kd']=ratio(m.kills,m.deaths);f['monster.kpr']=finished>0&&number(m.kills)!==null?(m.kills/finished).toFixed(2).replace('.',','):'—';}
     var percent=d.ready&&c.state==='estimate'&&typeof c.percent==='number'&&isFinite(c.percent)?Math.max(0,Math.min(100,c.percent)):0;
     f.chancePercent=d.ready&&c.state==='estimate'?String(Math.round(percent*10)/10).replace('.',',')+'%':'—';f.chanceState=c.state==='assigned'?'РОЛЬ НАЗНАЧЕНА':c.state==='estimate'?'ОЦЕНКА':'НЕТ ДАННЫХ';f.chanceNote=c.state==='assigned'?'Решение на этот раунд уже принято.':c.state==='estimate'?'Оценка шанса при текущем составе · раундов ожидания: '+fmt(c.waitRounds):'Расчёт пока недоступен.';f.loading=d.ready?'':'ЗАГРУЖАЕМ СТАТИСТИКУ';
     var identityChanged=false;
-    for(var i=0;i<statKeys.length;i++){var key=statKeys[i];if(key==='xp')continue;var item=stats[key],value=Object.prototype.hasOwnProperty.call(f,key)?f[key]:'—';if(item.last!==value){item.last=value;for(var n=0;n<item.nodes.length;n++)if(item.nodes[n].textContent!==value)item.nodes[n].textContent=value;if(['nickname','rank','role','steamID','playSeconds','level','loading'].indexOf(key)!==-1)identityChanged=true;}if(key==='loading'&&item.ready!==d.ready){item.ready=d.ready;for(var j=0;j<item.nodes.length;j++)item.nodes[j].setAttribute('data-ready',String(d.ready===true));}}
-    for(var k=0;k<barKeys.length;k++){var barKey=barKeys[k],bar=bars[barKey],width=(widths[barKey]||0)+'%';if(bar.last===width)continue;bar.last=width;for(var bi=0;bi<bar.nodes.length;bi++)if(bar.nodes[bi].style.width!==width)bar.nodes[bi].style.width=width;}
+    for(var i=0;i<statKeys.length;i++){var key=statKeys[i];if(key==='xp'||key==='level'||key==='levelProgress'||key==='levelProgressLabel')continue;var item=stats[key],value=Object.prototype.hasOwnProperty.call(f,key)?f[key]:'—';if(item.last!==value){item.last=value;for(var n=0;n<item.nodes.length;n++)if(item.nodes[n].textContent!==value)item.nodes[n].textContent=value;if(['nickname','rank','role','steamID','playSeconds','level','loading'].indexOf(key)!==-1)identityChanged=true;}if(key==='loading'&&item.ready!==d.ready){item.ready=d.ready;for(var j=0;j<item.nodes.length;j++)item.nodes[j].setAttribute('data-ready',String(d.ready===true));}}
+    for(var k=0;k<barKeys.length;k++){var barKey=barKeys[k];if(barKey==='levelProgress')continue;var bar=bars[barKey],width=(widths[barKey]||0)+'%';if(bar.last===width)continue;bar.last=width;for(var bi=0;bi<bar.nodes.length;bi++)if(bar.nodes[bi].style.width!==width)bar.nodes[bi].style.width=width;}
     var nextArc=percent+' 100';if(arc&&lastArc!==nextArc){lastArc=nextArc;arc.style.strokeDasharray=nextArc;}
     if(identityChanged)scheduleRect();
   }
   var pendingData=null,renderQueued=false;
   function flushPending(){var data=pendingData;pendingData=null;if(data)render(data);}
-  window.HVMProfileSetData=function(encoded){try{if(typeof encoded!=='string'||encoded.length>12000)return;var raw=window.atob(encoded),escape='';for(var i=0;i<raw.length;i++)escape+='%'+('0'+raw.charCodeAt(i).toString(16)).slice(-2);var data=JSON.parse(decodeURIComponent(escape));if(!data||data.v!==1||number(data.revision)===null||data.revision<=revision||pendingData&&data.revision<=pendingData.revision)return;pendingData=data;if(!visible||renderQueued)return;renderQueued=true;raf(function(){renderQueued=false;if(visible)flushPending();});}catch(e){}};
+  function decodeSnapshot(encoded){try{if(typeof encoded!=='string'||encoded.length>12000)return null;var raw=window.atob(encoded),escape='';for(var i=0;i<raw.length;i++)escape+='%'+('0'+raw.charCodeAt(i).toString(16)).slice(-2);var data=JSON.parse(decodeURIComponent(escape));return data&&data.v===1&&number(data.revision)!==null?data:null;}catch(e){return null;}}
+  window.HVMProfilePrimeXP=function(encoded){var data=decodeSnapshot(encoded);if(!data||!data.ready)return;var p=data.profile||{},n=number(p.xp);if(n===null)return;xpToken++;xpTarget=n;progressTarget=readProgress(p,n);snapXP(true);};
+  window.HVMProfileSetData=function(encoded){var data=decodeSnapshot(encoded);if(!data||data.revision<=revision||pendingData&&data.revision<=pendingData.revision)return;pendingData=data;if(!visible||renderQueued)return;renderQueued=true;raf(function(){renderQueued=false;if(visible)flushPending();});};
   function button(target){while(target&&target!==document){if(target.tagName==='BUTTON')return target;target=target.parentNode;}return null;}
   function sound(key){var bridge=window.hvmProfile;if(bridge&&typeof bridge.sound==='function')bridge.sound(key,epoch);}
   function close(){var bridge=window.hvmProfile;if(bridge&&typeof bridge.close==='function')bridge.close(epoch);}
@@ -223,8 +337,8 @@ header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:20
   });
   function raf(fn){return window.requestAnimationFrame?window.requestAnimationFrame(fn):setTimeout(fn,16);}
   window.HVMProfileReady=function(){var bridge=window.hvmProfile;if(bridge&&typeof bridge.ready==='function')bridge.ready();};
-  window.HVMProfileShow=function(currentEpoch,reduceMotion){epoch=currentEpoch;visible=false;reduced=reduceMotion===true;lastRect=null;flushPending();visible=true;animateXP();selectTab("overview",false);if(window.scrollTo)window.scrollTo(0,0);var page=document.querySelector('.page');if(page&&page.classList){page.classList.remove('hvm-enter');void page.offsetWidth;page.classList.add('hvm-enter');}scheduleRect();};
-  window.HVMProfileHide=function(currentEpoch){if(currentEpoch!==epoch)return;visible=false;lastRect=null;xpToken++;};
+  window.HVMProfileShow=function(currentEpoch,reduceMotion){epoch=currentEpoch;visible=false;reduced=reduceMotion===true||!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);var page=document.querySelector('.page');if(page)page.setAttribute('data-reduced',String(reduced));lastRect=null;flushPending();visible=true;animateXP();selectTab("overview",false);if(window.scrollTo)window.scrollTo(0,0);var page=document.querySelector('.page');if(page&&page.classList){page.classList.remove('hvm-enter');void page.offsetWidth;page.classList.add('hvm-enter');}scheduleRect();};
+  window.HVMProfileHide=function(currentEpoch){if(currentEpoch!==epoch)return;visible=false;lastRect=null;xpToken++;snapXP(true);};
   window.HVMProfileReady();
   raf(function(){raf(function(){document.getElementById('chanceRing').classList.add('loaded');});});
 })();

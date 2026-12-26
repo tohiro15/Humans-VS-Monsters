@@ -115,15 +115,76 @@ end
 -- to SetBodyGroups() (a string), and errors before the broken door is spawned.
 -- Replace only this managed instance's door callback, not the global Entity
 -- metatable, the Workshop archive or the rest of CustomThink.
--- Workshop Huggy calls AttackFunction directly and also binds it to both
--- melee sequence events. Preserve the native cooldown/animation; the
--- registered event is the single source of damage and impact sound.
-function drg.FixHuggyMelee(body)
-    if not isfunction(body.OnMeleeAnims) or not isfunction(body.AttackFunction) then return end
+-- Workshop Huggy binds AttackFunction to two sequence events. DrG's gesture
+-- event dispatcher compares those events with the unrelated main animation
+-- cycle, so an event can fire each frame after its threshold. Disable those
+-- native bindings on this instance *before* CustomInitialize captures them;
+-- drive the original attack once from the public gesture callback instead.
+function drg.FixHuggyMelee(body,owner,session)
+    if not isfunction(body.OnMeleeAnims) or not isfunction(body.AttackFunction)
+        or not isfunction(body.PlaySequence) or not isfunction(body.IsPlayingSequence) then return end
+    local attack=body.AttackFunction
+    local face=body.FaceEnemy
+    local swing
+    local function allowed(self)
+        local duty=HVM.AdminDuty
+        return self==body and IsValid(self) and not self:IsMarkedForDeletion()
+            and IsValid(owner) and owner:Alive() and owner.HVM_BodySession==session
+            and session and session.linked and not session.dying and not session.releasing
+            and monsters.ResolvePlayer(self)==owner
+            and not (duty and duty.IsNonCombatant and duty.IsNonCombatant(owner))
+            and not (monsters.IsRestrictedOwner and monsters.IsRestrictedOwner(owner))
+            and not (HVM.Round and HVM.Round.CanCombat and not HVM.Round.CanCombat(owner))
+    end
+    local function invoke(ent)
+        -- The verified native AttackFunction calls Attack synchronously, which
+        -- schedules exactly one delayed Timer for the entire multi-target hit.
+        -- Guard that callback itself so no damage, view punch or impact sound
+        -- leaks after role/session/round changes. Other instance timers retain
+        -- their original behavior. Restore the inherited method even on error.
+        local nativeTimer=ent.Timer
+        if not isfunction(nativeTimer) then return false end
+        local tbl=ent.GetTable and ent:GetTable()
+        local previous=nativeTimer
+        if type(tbl)=="table" then previous=rawget(tbl,"Timer") end
+        local round=HVM.Round
+        local record=round and round.GetParticipant and round.GetParticipant(owner)
+        ent.Timer=function(self,delay,callback,...)
+            if self~=ent or not isfunction(callback) then return nativeTimer(self,delay,callback,...) end
+            return nativeTimer(self,delay,function(actual,...)
+                if not allowed(actual) or HVM.Round~=round
+                    or round and round.GetParticipant and round.GetParticipant(owner)~=record then return end
+                return callback(actual,...)
+            end,...)
+        end
+        local ok,err=pcall(attack,ent)
+        ent.Timer=previous
+        if not ok and ErrorNoHalt then ErrorNoHalt("[HVM] Huggy melee callback: "..tostring(err).."\n") end
+        return ok
+    end
+    body.AttackFunction=function() end -- legacy registered events are inert
     body.OnMeleeAnims=function(self,enemy)
-        if self:GetCooldown("Wat")~=0 then return end
+        if not allowed(self) or self:GetCooldown("Wat")~=0
+            or self:IsPlayingSequence("attack1") or self:IsPlayingSequence("attack2") then return end
+        local seq="attack"..math.random(1,2)
+        local token={Fired=false,Expires=CurTime()+10}
+        local threshold=seq=="attack1" and .45 or .05 -- original native sequence event fractions
+        swing=token
         self:SetCooldown("Wat",1)
-        self:PlaySequence("attack"..math.random(1,2),1,self.FaceEnemy)
+        local duration=self:PlaySequence(seq,1,function(ent,cycle,layer)
+            if swing~=token then return true end
+            if not allowed(ent) or CurTime()>token.Expires then swing=nil return true end
+            if not token.Fired and isnumber(cycle) and cycle>=threshold and cycle<=1 then
+                token.Fired=true -- before the callback: reentrant or duplicate samples cannot repeat
+                if not invoke(ent) then swing=nil return true end
+            end
+            local stop=isfunction(face) and face(ent,cycle,layer)
+            -- DrG's gesture coroutine may otherwise wait forever on cycle=1.
+            if stop or isnumber(cycle) and cycle>=1 then swing=nil return true end
+        end)
+        if isnumber(duration) and duration>0 and duration<math.huge then
+            token.Expires=CurTime()+duration+.5
+        elseif swing==token then swing=nil end
     end
 end
 function drg.FixHuggyDoors(body)
@@ -298,7 +359,7 @@ function drg.Spawn(ply, class, session)
         configure_siren(body, ply)
         body.PossessionViews = { body.PossessionViews[1] }
     elseif class.EntityClass=="npc_drg_huggy_wuggy" then
-        drg.FixHuggyDoors(body);drg.FixHuggyMelee(body)
+        drg.FixHuggyDoors(body);drg.FixHuggyMelee(body,ply,session)
     end
     local canPossess, onDamage = body.CanPossess, body.OnDealtDamage
     body.CanPossess = function(self, candidate)

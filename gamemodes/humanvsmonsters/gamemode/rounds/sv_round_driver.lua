@@ -94,6 +94,14 @@ local function stat_add(rec,field,value)
     if value~=value or value<=0 then return end
     rec.Stats[field]=math.min(4294967295,(rec.Stats[field] or 0)+value)
 end
+local function progression(rec,event,units,key)
+    if HVM.Progression and HVM.Progression.Record then HVM.Progression.Record(rec,event,units,key) end
+end
+local function enemy_record(ply,victim)
+    local source=round.GetParticipant(ply)
+    if not source or source==victim or source.Team==victim.Team or round.IsRestricted(ply) then return end
+    return source
+end
 function round.AddStat(ply,field,value)
     if round.IsRestricted(ply) or not round.IsHuntOpen() or (field~="Damage" and field~="Healing" and field~="Repairs") then return end
     local rec=round.GetParticipant(ply)
@@ -105,6 +113,12 @@ function round.SetDowned(ply,attacker)
     pause_alive(rec,math.min(now(),snapshot().EndsAt))
     set_status(rec,"downed")
     rec.DownAttacker=attacker
+    local owner=HVM.KillCredit and HVM.KillCredit.Resolve(attacker) or attacker
+    local source=enemy_record(owner,rec)
+    if source and source.Status=="alive" then
+        progression(rec,"Downed",1,source.Identity)
+        progression(source,"DownEnemy",1,rec.Identity)
+    end
     return true
 end
 function round.SetRevived(ply,helper,healedAmount)
@@ -117,6 +131,8 @@ function round.SetRevived(ply,helper,healedAmount)
     set_status(rec,"alive")
     stat_add(ally,"Revives",1)
     stat_add(ally,"Healing",healedAmount)
+    progression(ally,"Revive",1,rec.Identity)
+    if tonumber(healedAmount) and healedAmount>0 then progression(ally,"AllyHeal",healedAmount,rec.Identity) end
     return true
 end
 function round.CanInteract(ply)
@@ -180,8 +196,7 @@ function round.DirectAction(attacker,target)
         if rec.Status=="alive" and round.Downed then
             local before=target:Health()
             if round.Downed.Begin(target,attacker) then
-                local source=round.GetParticipant(attacker)
-                if source and source.Team~=rec.Team then stat_add(source,"Damage",math.max(0,before-target:Health())) end
+                if round.RecordDamage then round.RecordDamage(attacker,target,math.max(0,before-target:Health())) end
                 return true
             end
         end
@@ -548,7 +563,14 @@ function round.HandleDeath(victim,attacker)
         stat_add(rec,"Deaths",1)
         local owner=HVM.KillCredit and HVM.KillCredit.Resolve(attacker) or attacker
         local killer=round.GetParticipant(owner)
-        if killer and killer~=rec and killer.Team~=rec.Team then stat_add(killer,"Kills",1) end
+        if killer and killer~=rec and killer.Team~=rec.Team then
+            stat_add(killer,"Kills",1)
+            if not round.IsRestricted(owner) then
+                if rec.Team==MONSTER then progression(killer,"KillMonster",1,rec.Identity)
+                elseif rec.Team==HUMAN then progression(killer,"KillHuman",1,rec.Identity) end
+                progression(rec,"Death",1,killer.Identity)
+            end
+        end
     end
     rec.DownAttacker=nil
     local delay=bounded(cfg().MonsterRespawnSeconds,8,0,120)
@@ -686,6 +708,10 @@ HVM.Events.Add("PlayerSpawned","HVM.Round.SpawnCommitted",function(ply,teamID)
     if not valid then
         withdraw(rec,now(),true)
         queue(ply,role_snapshot(rec))
+    elseif state.Phase==phase.ACTIVE and rec.Team==MONSTER and rec.RespawnAt and rec.RespawnAt<=now()
+        and now()<state.EndsAt then
+        rec.RespawnAt=nil
+        progression(rec,"MonsterRespawn",1)
     end
 end)
 -- Lifecycle provider failure: validate the exact outstanding server permit.
@@ -1145,8 +1171,8 @@ local function finish(winner,at)
     local state=snapshot()
     if state.Phase~=phase.ACTIVE then return end
     local cutoff=math.min(at,state.EndsAt)
-    local competitive=not driver.AdminForcedRound and not driver.ForceMatchEnd and winner~="none"
-    local tainted=driver.CompetitiveTainted or driver.AdminForcedRound or driver.ForceMatchEnd
+    local forced=driver.AdminForcedRound==true or driver.ForceMatchEnd==true
+    local competitive=winner=="humans" or winner=="monsters"
     local h,m=state.HumanScore,state.MonsterScore
     if winner=="humans" then h=math.min(65535,h+1)
     elseif winner=="monsters" then m=math.min(65535,m+1) end
@@ -1165,28 +1191,31 @@ local function finish(winner,at)
     -- finalize persistent statistics or leave a fake result packet behind.
     if not round.Finish(duration("finished",15,3,120),h,m,planned) then return end
     driver.Completed=completed;driver.Planned=planned
-    driver.CompetitiveTainted=tainted
     driver.LastWinner=winner;driver.LastFinal=final
     for _,rec in pairs(records) do pause_alive(rec,cutoff) end
-    -- The phase already closes combat, movement and interactions. Send the
-    -- matching private result before slower object/collision cleanup; the
-    -- latter still completes synchronously in this same server tick.
+    -- At cutoff the risk award is independent of voluntary activity;
+    -- the progression settlement validates competitive roster and identity.
+    if roles and competitive and not forced then
+        for ply,rec in pairs(records) do
+            local status=rec.Status
+            if (status=="dead" or status=="respawning") and rec.DeathAt and rec.DeathAt>cutoff then
+                status=rec.BeforeDeathStatus or status
+            end
+            if rec.Risk and rec.HVMStatsRun and rec.HVMStatsRun.Competitive and status=="alive"
+                and player_valid(ply) and not ply:IsBot() and not duty(ply) and not round.IsRestricted(ply) then
+                rec.RiskSurvived=true
+            end
+        end
+    end
+    if HVM.Stats and HVM.Stats.RoundFinished then HVM.Stats.RoundFinished(records,winner,{Competitive=competitive,Cutoff=cutoff,Forced=forced}) end
+    driver.AdminForcedRound=nil
+    if final and HVM.Stats and HVM.Stats.MatchFinished then HVM.Stats.MatchFinished(true,records) end
+    -- Settlement is in-memory and the result includes its authoritative XP.
+    -- Publish before slower physical cleanup.
     if round.Results then
         local ok,err=pcall(round.Results.Publish,records,snapshot(),winner,final)
         if not ok then HVM.Log.Warn("[Round] Results publish failed: "..tostring(err)) end
     end
-    if HVM.Stats and HVM.Stats.RoundFinished then HVM.Stats.RoundFinished(records,winner,{Competitive=competitive,Cutoff=cutoff}) end
-    if roles and competitive then
-        for ply,rec in pairs(records) do
-            if rec.Risk and not rec.RiskAwarded and rec.HVMStatsRun and rec.HVMStatsRun.Competitive and rec.Status=="alive" and player_valid(ply) and not ply:IsBot() and not duty(ply) and HVM.Stats then
-                rec.RiskAwarded=true;rec.RiskXP=math.floor(bounded((cfg().Risk or {}).XP,50,0,10000))
-                HVM.Stats.Add(ply,"xp",rec.RiskXP)
-                if rec.RiskXP>0 then ply:ChatPrint("Опасная зона: вы выжили! +"..rec.RiskXP.." XP") end
-            end
-        end
-    end
-    driver.AdminForcedRound=nil
-    if final and HVM.Stats and HVM.Stats.MatchFinished then HVM.Stats.MatchFinished(not tainted) end
     for _,ply in ipairs(player.GetAll()) do clear_free_observer(ply,not round.IsRestricted(ply)) end
     if round.Downed then round.Downed.ClearAll() end
     for ply,rec in pairs(records) do
@@ -1204,7 +1233,7 @@ function round.AdminEndRound()
     local at=now()
     if snapshot().EndsAt<=at then return false,"Раунд уже завершается." end
     if not round.SetDeadline(at) then return false,"Не удалось завершить раунд." end
-    driver.AdminForcedRound=true;driver.CompetitiveTainted=true
+    driver.AdminForcedRound=true
     return true,"Текущий раунд завершается. Сейчас появятся итоги."
 end
 function round.AdminEndMatch()
@@ -1220,14 +1249,14 @@ function round.AdminEndMatch()
         if not round.SetDeadline(now()+duration("finished",15,3,120)) then
             return false,"Не удалось показать итоги матча."
         end
-        driver.ForceMatchEnd=true;driver.LastFinal=true;driver.CompetitiveTainted=true
-        if HVM.Stats and HVM.Stats.MatchFinished then HVM.Stats.MatchFinished(false) end
+        driver.ForceMatchEnd=true;driver.LastFinal=true
+        if HVM.Stats and HVM.Stats.MatchFinished then HVM.Stats.MatchFinished(true,records) end
         if round.Results then round.Results.Publish(records,snapshot(),driver.LastWinner or "none",true) end
     else
         if state.EndsAt>now() and not round.SetDeadline(now()) then
             return false,"Не удалось завершить матч."
         end
-        driver.ForceMatchEnd=true;driver.CompetitiveTainted=true
+        driver.ForceMatchEnd=true
     end
     return true,"Матч завершается: итоговый счёт, затем голосование за карту."
 end
@@ -1511,6 +1540,13 @@ hook.Add("StartCommand","HVM.Round.RestrictInput",function(ply,cmd)
         roles.ConfirmHumanReady(ply)
     end
     local rec=round.GetParticipant(ply)
+    if rec and rec.Status=="alive" and not ply:IsBot() and round.IsHuntOpen() and round.CanCombat(ply)
+        and now()>=(rec.NextProgressActivity or 0) then
+        rec.NextProgressActivity=now()+1
+        local mask=(IN_FORWARD or 0)+(IN_BACK or 0)+(IN_MOVELEFT or 0)+(IN_MOVERIGHT or 0)
+            +(IN_JUMP or 0)+(IN_DUCK or 0)+(IN_ATTACK or 0)+(IN_ATTACK2 or 0)+(IN_USE or 0)
+        if cmd.GetButtons and bit.band(cmd:GetButtons(),mask)~=0 then progression(rec,"ActivitySample",1) end
+    end
     if rec and round.PreparationMovementOnly(snapshot(),rec.Team,rec.Status) then
         ply.HVM_RoundInputAngle=nil;round.ClearObserverActions(cmd);return
     end

@@ -401,3 +401,87 @@ GM:SendDeathNotice(victim,'weapon_pistol',monster,0)
 assert(sent[#sent].values[5]=='Хагги Ваги (Monster)')
 ''')
 print("PASS: active controlled body attribution, direct DrG death/frag, duplicate prevention, ordinary killer and forced fallback")
+
+# Actual prop HP hook uses a unique current participant/slot key, even for
+# legacy bot records without identity. PerTarget applies to damage as well.
+g.HVM.Config.Progression=lua.execute((ROOT.parent/"tests/fixtures/progression.lua").read_text("utf-8-sig"))
+lua.execute(r"""
+local cfg=HVM.Config.Progression;cfg.RecordBotRounds=true;cfg.RewardBotRounds=true
+cfg.Rewards.PropDamage={Rate=1,MaxUnits=100,PerTarget=50}
+""")
+load("players/sv_progression.lua")
+lua.execute(r"""
+local a=entity('BotA',true,1,1);local b=entity('BotB',true,1,2)
+for i,t in ipairs({a,b}) do t.IsBot=function()return true end;t.UserID=function()return i end;t.SteamID64=function()return '0' end;t.class={CanBuild=true} end
+local source={Team=2,Status='alive',Stats={}}
+local roster={[monster]=source,[a]={Team=1,Status='alive',Stats={}},[b]={Team=1,Status='alive',Stats={}}}
+HVM.Round={CanInteract=function()return true end,IsDriving=function()return true end,IsHuntOpen=function()return true end,BlockDamage=function()return false end,GetParticipant=function(p)return roster[p] end,GetState=function()return {Phase='active'}end}
+for _,owner in ipairs({a,b}) do
+ local prop=entity('TestProp',false,1,0)
+ HVM.Building.Register(owner,prop:GetModel(),prop);GM:OnPhysgunFreeze(nil,physics(),prop,owner)
+ local callback=hooks.EntityTakeDamage['HVM.Building.Damage']
+ callback(prop,damage(monster.body,60));callback(prop,damage(monster.body,40));assert(prop.removed)
+ callback(prop,damage(monster.body,100))
+end
+assert(source.HVMXP.Units.PropDamage==100 and source.HVMXP.Units.PropDestroy==2)
+assert(source.HVMXP.Targets.PropDamage['bot:1:1']==50 and source.HVMXP.Targets.PropDamage['bot:2:1']==50)
+""")
+print("PASS XP prop damage per-target cap and distinct bot slot IDs, destruction once")
+
+# Actual SAM XP command descriptors use native SAM formatting/prefix with
+# explicit private recipients. Persistence is tested independently.
+lua.execute(r"""
+local commands={};adminXPCommands=commands;xpPackets={}
+sam.player={send_message=function(recipients,template,data) assert(recipients~=nil);xpPackets[#xpPackets+1]={recipients=recipients,template=template,data=data} end}
+function sam.command.new(name)
+ local c={}
+ for _,key in ipairs({"SetCategory","SetPermission","AddArg","Help"}) do c[key]=function(self)return self end end
+ function c:OnExecute(fn)self.run=fn;return self end
+ function c:End()commands[name]=self end
+ return c
+end
+builder.admin=true;builder.seeAdmin=true;far.seeAdmin=true;victim.seeAdmin=false;monster.seeAdmin=false;monster.admin=false
+HVM.Stats.AdjustXP=function(target,kind,amount)
+ if amount==42 then return true,"Прогресс уже на границе.",false end
+ if amount==43 then return false,"Ошибка." end
+ if kind=="level" then return true,"technical durable suffix",true,true,{Kind="level",Delta=-1,BeforeLevel=5,AfterLevel=4} end
+ return true,"technical pending suffix",true,false,{Kind="xp",Delta=-7}
+end
+""")
+lua.execute((ROOT.parents[2]/"addons/[admin-system] sam/lua/sam/modules/hvm_progression.lua").read_text("utf-8-sig"))
+lua.execute(r"""
+local commands=adminXPCommands
+local function once(entry,who)
+ if entry.recipients==who then return 1 end
+ local n=0;if type(entry.recipients)=="table" then for _,p in ipairs(entry.recipients)do if p==who then n=n+1 end end end;return n
+end
+local function recipients(who)
+ local n=0;for _,packet in ipairs(xpPackets)do n=n+once(packet,who)end;return n
+end
+local before=#sent;builder.lastMessage=nil;victim.lastMessage=nil;far.lastMessage=nil;monster.lastMessage=nil
+commands.removexp.run(builder,{victim},10)
+assert(#xpPackets==4 and #sent==before)
+assert(once(xpPackets[1],builder)==1 and xpPackets[1].template:find("Вы забрали у игрока",1,true) and xpPackets[1].data.V=="7")
+assert(once(xpPackets[2],victim)==1 and xpPackets[2].template:find("забрал у вас",1,true))
+assert(once(xpPackets[3],far)==1 and xpPackets[3].template:find("забрал у игрока",1,true))
+assert(once(xpPackets[4],builder)==1 and xpPackets[4].template:find("ожидает сохранения",1,true))
+assert(recipients(builder)==2 and recipients(victim)==1 and recipients(far)==1 and recipients(monster)==0)
+assert(not builder.lastMessage and not victim.lastMessage and not far.lastMessage)
+-- Durable level change: no technical suffix or duplicate target/staff notice.
+xpPackets={};victim.seeAdmin=true;commands.removelevel.run(builder,{victim},1)
+assert(#xpPackets==3 and recipients(builder)==1 and recipients(victim)==1 and recipients(far)==1 and recipients(monster)==0)
+assert(xpPackets[1].template:find("Вы понизили уровень игрока",1,true) and xpPackets[1].data.V=="5 → 4")
+for _,packet in ipairs(xpPackets) do assert(not packet.template:find("сохранено",1,true)) end
+-- Self adjustment uses explicit self grammar, no duplicate, custom sender allowed.
+xpPackets={};builder.seeAdmin=false;commands.removelevel.run(builder,{builder},1)
+assert(xpPackets[1].template:find("Вы понизили себе уровень",1,true) and recipients(builder)==1)
+-- Bot or no-op/failure: actor-only native message, no pretend success.
+xpPackets={};local bot=entity('Bot',true,1,1);bot.IsBot=function()return true end
+commands.addxp.run(builder,{bot},5);assert(#xpPackets==1 and once(xpPackets[1],builder)==1 and xpPackets[1].template:find("бота",1,true))
+commands.addxp.run(builder,{victim},42);commands.addxp.run(builder,{victim},43);assert(#xpPackets==3 and recipients(builder)==3 and recipients(victim)==0)
+-- Native SAM messages are visible independently of the custom chat setting.
+xpPackets={};HVM.Config.Chat.Enabled=false;commands.removelevel.run(builder,{victim},1)
+assert(#xpPackets==3 and recipients(builder)==1 and recipients(victim)==1 and recipients(far)==1 and recipients(monster)==0)
+HVM.Config.Chat.Enabled=true
+""")
+print("PASS XP SAM actual native dispatch: personalized sender/target/staff, pending actor warning, no public audience, bot rejection")

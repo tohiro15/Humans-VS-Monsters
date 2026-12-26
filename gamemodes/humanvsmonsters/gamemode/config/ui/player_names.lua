@@ -47,4 +47,12 @@ return {
     CommunicationPadding = 8,
     -- HVM: Разрыв между значками 3D2D.
     CommunicationGap = 10,
+    -- Маркер помощи раненому: только живые союзники-люди, включая видимость за стенами.
+    -- Дистанция в метрах; смещение над полом в Source units, ближайшие маркеры приоритетны.
+    Wounded = {Enabled=true, DistanceMeters=35, AnchorHeight=16, MaxMarkers=12,
+        Glow=true, MaxGlowTargets=6, UrgentSeconds=10},
+    -- У держащего аптечку подсвечены ближайшие живые союзники: зелёные при
+    -- полном здоровье, жёлтые при среднем, красные при низком. Через стены нет.
+    -- Дальность просмотра в Source units, не меняет дальность лечения.
+    MedkitVision = {Enabled=true, Range=450, MaxTargets=12},
 }

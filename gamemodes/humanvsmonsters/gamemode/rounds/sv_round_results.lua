@@ -1,9 +1,9 @@
--- Bounded, authoritative per-round results. No persistent XP or rewards.
+-- Bounded, authoritative per-round results. XP is a read-only settlement receipt.
 local round=HVM.Round
 round.Results=round.Results or {}
 local results=round.Results
-local message="HVM.Round.ResultsV2"
-local matchMessage="HVM.Round.MatchResultsV3"
+local message="HVM.Round.ResultsV5"
+local matchMessage="HVM.Round.MatchResultsV5"
 util.AddNetworkString(message)
 util.AddNetworkString(matchMessage)
 local fields={"Kills","Deaths","Damage","Healing","Revives","Repairs","Survival","Points"}
@@ -49,7 +49,10 @@ local function row(rec)
     for _,field in ipairs(fields) do stat[field]=number(rec.Stats[field]) end
     stat.Points=results.Points(stat)
     return {Name=text(ply:Nick(),96),SteamID64=id,Team=rec.Team==HVM.Constants.Team.MONSTERS and "monsters" or "humans",
-        Survival=stat.Survival,Kills=stat.Kills,Points=stat.Points,Personal=stat,UserID=rec.UserID,Ply=ply}
+        Survival=stat.Survival,Kills=stat.Kills,Points=stat.Points,Personal=stat,UserID=rec.UserID,Ply=ply,
+        XPAward=rec.XPAward,MatchXPAward=rec.MatchXPAward,
+        XPLevelBefore=rec.XPLevelBefore,XPLevelAfter=rec.XPLevelAfter,
+        MatchXPLevelBefore=rec.MatchXPLevelBefore,MatchXPLevelAfter=rec.MatchXPLevelAfter}
 end
 local function by_points(a,b)
     if a.Points~=b.Points then return a.Points>b.Points end
@@ -90,6 +93,18 @@ local function write_row(entry)
     net.WriteUInt(entry.Kills,32)
     net.WriteUInt(entry.Points,32)
 end
+local function uint(value,max)
+    return type(value)=="number" and value>=0 and value<=max and value%1==0
+end
+local function receipt(amount,before,after)
+    local valid=uint(amount,MAX)
+    net.WriteBool(valid)
+    if not valid then return end
+    net.WriteUInt(amount,32)
+    local levels=uint(before,100) and uint(after,100) and after>=before
+    net.WriteBool(levels)
+    if levels then net.WriteUInt(before,7);net.WriteUInt(after,7) end
+end
 function results.Publish(records,snapshot,winner,matchFinal)
     if snapshot.Phase~=round.Phase.FINISHED then return false end
     local all,humans,monsters={},{},{}
@@ -129,6 +144,13 @@ function results.Publish(records,snapshot,winner,matchFinal)
             net.WriteBool(award.Entry.Team=="monsters")
             net.WriteUInt(award.Value,32)
         end
+        -- Appended in V4: only the recipient's already-settled award. Other
+        -- players' XP is never written to nominations or leader rows.
+        receipt(entry.XPAward,entry.XPLevelBefore,entry.XPLevelAfter)
+        if matchFinal then receipt(entry.MatchXPAward,entry.MatchXPLevelBefore,entry.MatchXPLevelAfter) end
+        -- V5 carries the recipient's actual role in this completed round,
+        -- even when the player's live team is already spectator or changes.
+        net.WriteBool(entry.Team=="monsters")
         net.Send(entry.Ply)
     end
     return true

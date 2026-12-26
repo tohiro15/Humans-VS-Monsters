@@ -39,6 +39,9 @@ def include(name):
     loaded.add(name)
     include_stack.append(name)
     try:
+        if name == "config/server/progression.local.lua":
+            assert g.SERVER
+            return lua.execute((ROOT.parent/"tests/fixtures/progression.lua").read_text("utf-8-sig"), name="synthetic progression fixture")
         return lua.execute((ROOT / name).read_text("utf-8-sig"), name=name)
     finally:
         include_stack.pop()
@@ -47,7 +50,7 @@ g.AddCSLuaFile = lambda name: sent.add(resolve_lua(name))
 def find_lua(pattern, mount):
     assert g.SERVER and mount == "LUA" and pattern.startswith("humanvsmonsters/gamemode/config/classes/")
     return lua.table_from(sorted((p.name for p in ROOT.glob(resolve_lua(pattern))), reverse=True))
-g.file = lua.table(Find=find_lua,Exists=lambda path,mount: (ROOT/resolve_lua(path)).is_file(),
+g.file = lua.table(Find=find_lua,Exists=lambda path,mount: resolve_lua(path)=="config/server/progression.local.lua" or (resolve_lua(path)!="config/server/storage.local.lua" and (ROOT/resolve_lua(path)).is_file()),
                   Read=lambda path,mount: (ROOT.parents[2]/path).read_text('utf-8-sig'))
 def keyvalues_spawnlist(text):
     # Only the native KeyValues parser is mocked; use real shipped model paths.
@@ -162,6 +165,9 @@ sam.permissions.add('can_noclip','Other','admin')
 """)
 lua.execute((ROOT.parents[2] / "addons/[admin-system] sam/lua/sam/modules/hvm_spawnmenu.lua").read_text("utf-8-sig"))
 include("init.lua")
+assert {"config/server/progression.lua", "config/server/progression.local.lua"} <= loaded
+assert not any("progression" in path for path in sent)
+assert g.HVM.Config.Progression.Enabled
 assert not any("cl_" in p for p in loaded)
 assert not any(p.endswith("categories.lua") for p in loaded | sent)
 lua.execute("""
@@ -990,6 +996,8 @@ players=oldPlayers;round._State=oldState;HVM.Config.Rounds.Enabled=oldEnabled;HV
 print("PASS: disabled/free class-only nonce0 permits both playable groups with server slots, rejects invalid side/nonce; manual phase and SAM restriction gate")
 
 for path in ROOT.rglob("*.lua"):
+    if path.name.endswith(".local.lua"):
+        continue # never read deployment secrets, even for syntax checks
     lua.execute("assert(loadstring(...))", path.read_text("utf-8-sig"))
 print("PASS: realm loading, classes, server selection, equipment, slot limits, statistics and SQL rollback")
 
@@ -1051,6 +1059,7 @@ local p=NewPlayer('76561198000000001')
 function LocalPlayer() return p end
 """)
 include("cl_init.lua")
+assert g.HVM.Config.Progression is None and not any("progression" in path for path in loaded)
 assert loaded <= sent, loaded - sent
 lua.execute("""
 assert(#HVM.Classes.List(1)==0)

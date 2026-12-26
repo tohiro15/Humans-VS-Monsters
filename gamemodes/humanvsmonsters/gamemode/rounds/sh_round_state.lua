@@ -189,6 +189,27 @@ function round.ClearLockedMove(mv)
     zeroMoveVelocity=zeroMoveVelocity or Vector(0,0,0)
     mv:SetVelocity(zeroMoveVelocity)
 end
+-- A downed patient being actively rescued cannot supply locomotion input.
+-- Preserve view angles, existing vertical motion and stronger external forces;
+-- unlike a general round freeze this neither teleports nor freezes the entity.
+local reviveMovement=(IN_FORWARD or 0)+(IN_BACK or 0)+(IN_MOVELEFT or 0)+(IN_MOVERIGHT or 0)
+    +(IN_JUMP or 0)+(IN_SPEED or 0)+(IN_WALK or 0)
+function round.BlockDownedReviveCommand(cmd)
+    cmd:RemoveKey(reviveMovement)
+    cmd:ClearMovement()
+    cmd:AddKey(IN_DUCK)
+end
+function round.BlockDownedReviveMove(mv,crawlSpeed,grounded)
+    mv:SetButtons(bit.bor(bit.band(mv:GetButtons(),bit.bnot(reviveMovement)),IN_DUCK))
+    mv:SetForwardSpeed(0);mv:SetSideSpeed(0);mv:SetUpSpeed(0)
+    mv:SetMaxSpeed(0);mv:SetMaxClientSpeed(0)
+    local v=mv:GetVelocity()
+    local horizontal=v.x*v.x+v.y*v.y
+    -- Stop the residual ordinary crawl on the ground, not a shove or fall.
+    if grounded and horizontal>0 and horizontal<=(crawlSpeed+1)^2 then
+        mv:SetVelocity(Vector(0,0,v.z))
+    end
+end
 function round.CanClientInteract(ply)
     if round.IsRestricted(ply) then return false end
     local cfg=HVM.Config.Rounds or {}

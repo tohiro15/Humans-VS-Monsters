@@ -218,6 +218,11 @@ function GM:OnPhysgunFreeze(weapon,phys,ent,ply)
         slot.hp=slot.maxHealth
         ent:SetNW2Int("HVM.PropHP",slot.hp)
         ent:SetNW2Int("HVM.PropMaxHP",slot.maxHealth)
+        local round=HVM.Round
+        local rec=round and round.GetParticipant and round.GetParticipant(ply)
+        if rec and rec.Status=="alive" and round.CanInteract and round.CanInteract(ply) and HVM.Progression then
+            HVM.Progression.Record(rec,"PropFreeze",1,slot.index)
+        end
         send(ply,slot.index)
     end
     return result
@@ -241,7 +246,22 @@ hook.Add("EntityTakeDamage","HVM.Building.Damage",function(ent,damage)
     local amount=damage:GetDamage()
     if amount~=amount or amount<=0 then return end
     -- Own HP replaces native prop-break damage. Fractional hits still count.
+    local before=slot.hp
     slot.hp=math.max(0,slot.hp-math.max(1,math.floor(amount+0.5)))
+    local source=round and round.GetParticipant and round.GetParticipant(owner)
+    local target=round and round.GetParticipant and round.GetParticipant(slot.owner)
+    if HVM.Progression and source and target and source~=target and source.Team~=target.Team
+        and source.Status=="alive" and round.IsHuntOpen and round.IsHuntOpen() then
+        local identity=target.Identity
+        if not identity and IsValid(slot.owner) then
+            identity=slot.owner:IsBot() and ("bot:"..slot.owner:UserID()) or slot.owner:SteamID64()
+        end
+        if identity then
+            local key=tostring(identity)..":"..slot.index
+            HVM.Progression.Record(source,"PropDamage",before-slot.hp,key)
+            if slot.hp==0 then HVM.Progression.Record(source,"PropDestroy",1,key) end
+        end
+    end
     lock_removal(ent,slot)
     slot.flashUntil=CurTime()+(config.DamageFlashSeconds or 2.5)
     ent:SetNW2Int("HVM.PropHP",slot.hp)

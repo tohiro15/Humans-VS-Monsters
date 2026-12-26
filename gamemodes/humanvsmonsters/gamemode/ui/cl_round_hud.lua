@@ -384,44 +384,40 @@ function ui.Remove(frame)
     frame:Remove()
     -- Do not toggle the global screen clicker: another HVM panel may own it.
 end
--- Reuse generated local spawnicons or packaged HVM art instead of a separate
--- live DModelPanel per voter/leader. Bounded cache, no external asset lookup.
-local portraits,portraitCount={},0
-function ui.PlayersByID()
-    local rows={}
-    if not player or not player.GetAll then return rows end
-    for _,ply in ipairs(player.GetAll()) do
-        if IsValid(ply) and ply.SteamID64 then
-            local id=ply:SteamID64()
-            if type(id)=="string" and #id==17 then rows[id]=ply end
-        end
-    end
-    return rows
+-- Steam avatars are bound to the authoritative SteamID64 snapshot, never to
+-- a current player entity, class material or generated spawnicon. Bots and
+-- invalid IDs have no native avatar and use the neutral initial instead.
+local function steam_avatar_id(id)
+    return type(id)=="string" and #id==17 and id:match("^%d+$")~=nil
+        and id>"76561197960265728" and id<="76561202255233023"
 end
-function ui.PortraitMaterial(row,players)
-    local ply=players and players[row.SteamID64]
-    if IsValid(ply) then
-        local class=HVM.Classes and HVM.Classes.GetPortrait and HVM.Classes.GetPortrait(ply)
-        local model=HVM.UI and HVM.UI.PlayerModel and HVM.UI.PlayerModel(ply)
-        if type(model)=="string" and model:lower():match("^models/[%w_/%-%.]+%.mdl$")
-            and not model:find("..",1,true) then
-            local path="spawnicons/"..model:sub(1,-5):lower()..".png"
-            if portraits[path]==nil then
-                if portraitCount>=96 then portraits,portraitCount={},0 end
-                local m=Material(path,"smooth")
-                portraits[path]=m and not m:IsError() and m or false;portraitCount=portraitCount+1
-            end
-            if portraits[path] then return portraits[path] end
-        end
-        if type(class)=="table" and class.Art and HVM.UI and HVM.UI.Artwork then
-            local art=HVM.UI.Artwork(class.Art)
-            if art then return art end
-        end
+-- Bind once per identity. Steam handles asynchronous image arrival itself.
+function ui.SyncSteamAvatar(parent,previous,id,geometry,size)
+    if not steam_avatar_id(id) then
+        if IsValid(previous) then previous:Remove() end
+        geometry.Avatar=nil
+        return
     end
-    if HVM.UI and HVM.UI.Artwork then
-        if row.Team=="humans" then return HVM.UI.Artwork("faction_humans") end
-        if row.Team=="monsters" then return HVM.UI.Artwork("faction_monsters") end
+    if IsValid(previous) and previous.HVMSteamID~=id then previous:Remove();previous=nil end
+    if not IsValid(previous) then
+        previous=vgui.Create("AvatarImage",parent)
+        if not IsValid(previous) then return end
+        previous:SetMouseInputEnabled(false);previous:SetKeyboardInputEnabled(false)
+        previous:SetPaintedManually(true)
+        if not previous.SetSteamID or not pcall(previous.SetSteamID,previous,id,size or 64) then
+            previous:Remove();return
+        end
+        previous.HVMSteamID=id
     end
+    if previous.HVMAvatarX~=geometry.X or previous.HVMAvatarY~=geometry.Y then
+        previous:SetPos(geometry.X,geometry.Y)
+        previous.HVMAvatarX,previous.HVMAvatarY=geometry.X,geometry.Y
+    end
+    if previous.HVMAvatarSize~=geometry.Size then
+        previous:SetSize(geometry.Size,geometry.Size);previous.HVMAvatarSize=geometry.Size
+    end
+    geometry.Avatar=previous
+    return previous
 end
 function ui.Circle(cx,cy,r)
     local poly={}
@@ -432,15 +428,50 @@ function ui.Circle(cx,cy,r)
     end
     return poly
 end
-function ui.PortraitGeometry(x,y,r,art)
-    return {Ring=ui.Circle(x,y,r),Inner=ui.Circle(x,y,math.max(1,r-2)),Art=art}
+function ui.PortraitGeometry(x,y,r,name)
+    local radius=math.max(1,r-2)
+    local size=math.max(2,math.floor(radius*2+.5))
+    local ax,ay=math.floor(x-size/2+.5),math.floor(y-size/2+.5)
+    local initial=utf8 and utf8.sub and utf8.sub(ui.SafeText(name),1,1) or "?"
+    return {Ring=ui.Circle(x,y,r),Inner=ui.Circle(ax+size/2,ay+size/2,size/2),
+        X=ax,Y=ay,Size=size,CX=x,CY=y,Initial=initial~="" and initial or "?"}
 end
 function ui.DrawPortrait(geometry,color,alpha)
-    if not geometry then return end
-    draw.NoTexture();surface.SetDrawColor(color.r,color.g,color.b,math.floor(255*alpha))
+    if not geometry or alpha<=0 then return end
+    local opacity=math.floor(255*alpha+.5)
+    draw.NoTexture();surface.SetDrawColor(color.r,color.g,color.b,opacity)
     surface.DrawPoly(geometry.Ring)
-    if geometry.Art then
-        surface.SetMaterial(geometry.Art);surface.SetDrawColor(255,255,255,math.floor(255*alpha))
-    else draw.NoTexture();surface.SetDrawColor(19,31,42,math.floor(255*alpha)) end
+    local avatar=geometry.Avatar
+    local x1,y1,x2,y2
+    if IsValid(avatar) then
+        local x,y=avatar:LocalToScreen(0,0)
+        x1,y1=math.max(0,math.floor(x)),math.max(0,math.floor(y))
+        x2,y2=math.min(ScrW(),math.ceil(x+geometry.Size)),math.min(ScrH(),math.ceil(y+geometry.Size))
+    end
+    local masked=IsValid(avatar) and x2>x1 and y2>y1
+    if masked then
+        -- Clear only the avatar rectangle, not the full stencil buffer for
+        -- every voter. The native panel is manually painted inside this mask.
+        if render.ClearStencilBufferRectangle then render.ClearStencilBufferRectangle(x1,y1,x2,y2,0)
+        else render.ClearStencil() end
+        render.SetStencilEnable(true)
+        render.SetStencilWriteMask(255);render.SetStencilTestMask(255)
+        render.SetStencilReferenceValue(1)
+        render.SetStencilCompareFunction(STENCIL_ALWAYS)
+        render.SetStencilPassOperation(STENCIL_REPLACE)
+        render.SetStencilFailOperation(STENCIL_KEEP);render.SetStencilZFailOperation(STENCIL_KEEP)
+    end
+    draw.NoTexture();surface.SetDrawColor(19,31,42,opacity)
     surface.DrawPoly(geometry.Inner)
+    if masked then
+        render.SetStencilCompareFunction(STENCIL_EQUAL);render.SetStencilPassOperation(STENCIL_KEEP)
+        if avatar.HVMAvatarAlpha~=opacity then avatar:SetAlpha(opacity);avatar.HVMAvatarAlpha=opacity end
+        local ok=pcall(avatar.PaintManual,avatar)
+        render.SetStencilEnable(false)
+        if render.ClearStencilBufferRectangle then render.ClearStencilBufferRectangle(x1,y1,x2,y2,0) end
+        if ok then return end
+        avatar:Remove();geometry.Avatar=nil
+    end
+    draw.SimpleText(geometry.Initial or "?",ui.Font("Small"),geometry.CX,geometry.CY,
+        Color(232,239,244,opacity),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
 end

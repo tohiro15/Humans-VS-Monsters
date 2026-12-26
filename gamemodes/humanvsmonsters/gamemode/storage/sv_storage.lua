@@ -4,7 +4,7 @@ local storage = HVM.Storage
 storage.Drivers = storage.Drivers or {}
 storage.Fields = {
     "play_seconds","kills","deaths","human_selections","monster_selections",
-    "role_opportunities","role_wait_reset_total","role_monster_hunts","xp",
+    "role_opportunities","role_wait_reset_total","role_monster_hunts","xp","xp_debited",
     "human_rounds_won","human_rounds_lost","human_rounds_drawn","human_rounds_abandoned",
     "monster_rounds_won","monster_rounds_lost","monster_rounds_drawn","monster_rounds_abandoned",
     "matches_won","matches_lost","matches_drawn",

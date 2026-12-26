@@ -102,6 +102,73 @@ function stats.Cached(id)
     merge(result,record.Pending)
     return result
 end
+-- A monotonic debit counter supports reversible XP changes without signed
+-- journal deltas or destructive aggregate writes. Existing xp is gross earned.
+local MAX_XP=9007199254740991
+function stats.EffectiveXP(base)
+    if not base then return end
+    return math.max(0,storage.Normalize(base.xp)-storage.Normalize(base.xp_debited))
+end
+function stats.CreditXP(id,amount)
+    amount=storage.Normalize(amount)
+    local requested=amount
+    local base=stats.Cached(id)
+    if base then amount=math.min(amount,MAX_XP-storage.Normalize(base.xp))
+    else
+        -- Keep a disconnected or temporarily unloaded award pending, but do
+        -- not claim more units than the local pending accumulator can hold.
+        local record=stats.Records[id]
+        if record then
+            local inFlight=type(record.InFlight)=="table" and storage.Normalize(record.InFlight.xp) or 0
+            amount=math.min(amount,MAX_XP-storage.Combine("xp",record.Pending.xp,inFlight))
+        end
+    end
+    if requested>amount and (stats.NextXPCapWarning or 0)<=clock() then
+        stats.NextXPCapWarning=clock()+60
+        HVM.Log.Warn("[Stats] Safe XP storage limit reached; award capped.")
+    end
+    if amount>0 and stats.AddByID(id,"xp",amount) then return amount end
+    return 0
+end
+function stats.AdjustXP(ply,kind,amount)
+    if not storage.Ready then return false,"Хранилище HVM временно недоступно." end
+    local record,id=stats.Track(ply)
+    if not record then return false,"Для этого игрока нет сохраняемого профиля." end
+    local base=stats.Cached(id)
+    if not base then return false,"Статистика ещё загружается. Повторите команду позже." end
+    if type(amount)~="number" or amount~=amount or amount%1~=0 or amount==0
+        or (kind=="xp" and math.abs(amount)>2147483647)
+        or (kind=="level" and math.abs(amount)>100) then return false,"Недопустимое количество." end
+    local before=stats.EffectiveXP(base);local target
+    if kind=="xp" then
+        -- Avoid floating-point overflow near the maximum safe integer.
+        target=amount>0 and before+math.min(amount,MAX_XP-before) or math.max(0,before+amount)
+    elseif kind=="level" and HVM.Progression and HVM.Progression.LevelTarget then
+        target=HVM.Progression.LevelTarget(before,amount)
+        if target==nil then return false,"Настройки уровней недоступны." end
+    else return false,"Недопустимое действие." end
+    local diff=target-before
+    if diff==0 then return true,"Прогресс уже на указанной границе.",false end
+    local field=diff>0 and "xp" or "xp_debited"
+    if math.abs(diff)>MAX_XP-storage.Normalize(base[field]) then
+        return false,"Достигнут предел безопасного хранения XP. Изменение не выполнено."
+    end
+    if not stats.AddByID(id,field,math.abs(diff)) then return false,"Изменение не выполнено." end
+    -- Explicit moderation changes are flushed immediately where possible;
+    -- existing pending/in-flight retry semantics retain a failed write.
+    if stats.Flush then stats.Flush(id,record) end
+    -- Successful acceptance in memory does not imply a durable commit. The
+    -- existing callback folds a committed batch into Base; on failure or
+    -- asynchronous completion it remains Pending/InFlight and will retry.
+    local durable=storage.Normalize(record.Pending[field])==0 and not record.InFlight
+    local status=durable and " Сохранено на диск." or " Применено в памяти, ещё не сохранено на диск; ожидает повторной записи. Не повторяйте команду."
+    if kind=="xp" then
+        return true,string.format("Опыт изменён: %+.0f XP.",diff)..status,true,durable,{Kind="xp",Delta=diff}
+    end
+    local from,to=HVM.Progression.DescribeXP(before),HVM.Progression.DescribeXP(target)
+    return true,string.format("Уровень изменён: %d → %d.",from.level,to.level)..status,true,durable,
+        {Kind="level",Delta=to.level-from.level,BeforeLevel=from.level,AfterLevel=to.level}
+end
 local function begin_flush(id,record)
     accrue(record)
     if record.InFlight or record.Loading or not storage.Ready then return end
@@ -255,7 +322,7 @@ function stats.RoundStarted(records)
         if rec.Status=="alive" and side(rec) and not rec.HVMStatsRun then
             local id=identity(ply)
             if id then rec.HVMStatsRun={ID=id,Match=stats.MatchSerial,Side=side(rec),
-                Competitive=not hasBot or competitive_bots()} end
+                Competitive=not hasBot or competitive_bots(),HasBot=hasBot} end
         end
     end
 end
@@ -300,12 +367,13 @@ function stats.RoundFinished(records,winner,options)
                     local ledger=stats.MatchLedger[id] or {Won=0,Lost=0}
                     stats.MatchLedger[id]=ledger
                     if won then ledger.Won=ledger.Won+1 else ledger.Lost=ledger.Lost+1 end
+                    if HVM.Progression then HVM.Progression.SettleRound(rec,run,won,status,ledger,options) end
                 end
             end
         end
     end
 end
-function stats.MatchFinished(competitive)
+function stats.MatchFinished(competitive,records)
     if stats.MatchFinalized==stats.MatchSerial then return end
     stats.MatchFinalized=stats.MatchSerial
     if not competitive then return end
@@ -313,6 +381,15 @@ function stats.MatchFinished(competitive)
         if row.Won+row.Lost>0 then
             local outcome=row.Won>row.Lost and "won" or row.Lost>row.Won and "lost" or "drawn"
             stats.AddByID(id,"matches_"..outcome,1)
+            if HVM.Progression then HVM.Progression.SettleMatch(id,row) end
+        end
+    end
+    for _,rec in pairs(records or {}) do
+        local run=rec.HVMStatsRun
+        local row=run and stats.MatchLedger[run.ID]
+        if row then
+            rec.MatchXPAward=row.XPAward
+            rec.MatchXPLevelBefore=row.XPLevelBefore;rec.MatchXPLevelAfter=row.XPLevelAfter
         end
     end
 end

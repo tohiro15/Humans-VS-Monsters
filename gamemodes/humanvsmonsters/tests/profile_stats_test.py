@@ -97,7 +97,7 @@ assert db.execute("SELECT xp,kills,human_selections,monster_selections,human_bes
 lua.execute(r'''
 local s=HVM.Stats
 local a=s.ProfileSnapshot(p)
-assert(a.ready and a.profile.xp==25 and a.profile.level==0 and a.overall.kills==7 and a.overall.deaths==2)
+assert(a.ready and a.profile.xp==25 and a.profile.level==nil and a.overall.kills==7 and a.overall.deaths==2)
 assert(a.human.starts==0 and a.monster.starts==0) -- class selection history not rounds
 p.auth=true;p.chance=37.6;p.waitRounds=12
 a=s.ProfileSnapshot(p);assert(a.profile.playSeconds==99 and a.profile.rank=="vip" and a.chance.percent==37.6 and a.chance.waitRounds==12)

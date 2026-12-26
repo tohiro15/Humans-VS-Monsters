@@ -773,3 +773,40 @@ assert(f.x==310 and f.y==70,"position must survive module refresh and previously
 HVM.Chat.CloseUI()
 ''')
 print("PASS: native VGUI focus, direct ConVar/refresh persistence, independent sound categories, green/gray animation switch, vector gear, passive HUD positioning and resize")
+
+# The private server receipt uses the existing system channel intentionally;
+# a nonstaff player can see THEIR authorized packet, and the admin tab shows
+# it too. Existing history handles duplicate network IDs normally.
+lua.execute(r"""
+allowed.see_admin_chat=false;allowed.hvm_chat_announce=false
+local text="Staff → Player: -7 XP. Saved."
+local function receipt() queue={'xp-receipt:s','Server',0,'system',text,'12:06'};net.receivers[HVM.Chat.MessageNet]() end
+local function rows()
+ local count=0;for _,p in ipairs(panels) do if IsValid(p) and p.kind=='RichText' and p.body==text then count=count+1 end end
+ return count
+end
+receipt();receipt();painted={};hook.Run('HUDPaint')
+local found=false;for _,v in ipairs(painted) do if type(v)=='string' and v:find('-7 XP',1,true) then found=true end end
+assert(found)
+hook.Run('PlayerBindPress',ply,'messagemode',true);assert(rows()==1)
+local function button(id)
+ for _,child in ipairs(HVM.Chat.Frame.children) do if rawget(child,'HVMChatChannel')==id then return child end end
+end
+button('local'):DoClick();assert(rows()==1)
+allowed.see_admin_chat=true;timers['HVM.Chat.OpenTick']()
+button('admin'):DoClick();assert(rows()==1)
+HVM.Chat.CloseUI()
+""")
+print("PASS XP private system receipt actual client receiver, closed HUD and every chat filter incl ordinary target/admin, duplicate ID suppressed")
+
+# Native SAM's send_message ends in chat.AddText with colored fragments.
+# HVM captures that exact path for the ordinary affected player.
+lua.execute(r"""
+allowed.see_admin_chat=false
+chat.AddText(Color(13,130,223),"Staff",Color(236,240,241)," выдал вам ",Color(0,230,64),"7",Color(236,240,241)," XP.")
+local receipt="Staff выдал вам 7 XP."
+hook.Run('PlayerBindPress',ply,'messagemode',true)
+local count=0;for _,p in ipairs(panels) do if IsValid(p) and p.kind=='RichText' and p.body==receipt then count=count+1 end end
+assert(count==1);HVM.Chat.CloseUI()
+""")
+print("PASS XP native SAM colored AddText path appears once in ordinary player's HVM chat")

@@ -464,14 +464,15 @@ tick(2.9);assert(find('HVMIntroContent',true).visible==false and sentReady==0)
 tick(.2);find('HVMRevealAccept',true):DoClick();assert(not find('HVMIntroContent',true).visible and sentReady==1);readyRead=true;net.receivers.update();tick(.1);assert(find('HVMIntroContent',true).visible)
 assert(HVM.TeamPicker.IsAssignedOpen())
 local fills={}
-local oldColor,oldRect,oldBrand,oldText,oldBox=surface.SetDrawColor,surface.DrawRect,HVM.UI.DrawBrand,draw.SimpleText,draw.RoundedBox
+local oldColor,oldRect,oldBrand,oldText,oldBox,oldAngular=surface.SetDrawColor,surface.DrawRect,HVM.UI.DrawBrand,draw.SimpleText,draw.RoundedBox,HVM.UI.AngularPanel
 surface.SetDrawColor=function(r,g,b,a)fills[#fills+1]=a end
-surface.DrawRect=function()end;HVM.UI.DrawBrand=function()end;draw.SimpleText=function()end
+surface.DrawRect=function()end;HVM.UI.DrawBrand=function()end;local timer={};draw.SimpleText=function(text,font,x,y)if font=='HVM.UI.Heading' and text:match('^%d+ с$') then timer={x=x,y=y}end end;HVM.UI.AngularPanel=noop
 -- RoundedBox here is the legitimate tab strip, not the earlier tested stencil mask.
 draw.RoundedBox=function()end
 HVM.TeamPicker.Frame:Paint(2048,864)
 assert(fills[1]==255,"assigned picker must hide the game and any lower HUD layers")
-surface.SetDrawColor,surface.DrawRect,HVM.UI.DrawBrand,draw.SimpleText,draw.RoundedBox=oldColor,oldRect,oldBrand,oldText,oldBox
+assert(timer.y==864-56 and timer.x>2048/2,"assigned deadline is visible in the bottom footer")
+surface.SetDrawColor,surface.DrawRect,HVM.UI.DrawBrand,draw.SimpleText,draw.RoundedBox,HVM.UI.AngularPanel=oldColor,oldRect,oldBrand,oldText,oldBox,oldAngular
 find('HVMClassID','assigned'):DoClick();find('HVMDeploy',true):DoClick()
 assert(sentChoices==before+1 and sentNonce==98765)
 find('HVMDeploy',true):DoClick();assert(sentChoices==before+1,"pending submission suppresses duplicate confirmation")
@@ -503,6 +504,9 @@ local closeOnPhase=hook.events.Think['HVM.TeamPicker.PhaseClose']
 closeOnPhase();assert(HVM.TeamPicker.IsAssignedOpen())
 phase='preparation';closeOnPhase();assert(HVM.TeamPicker.IsAssignedOpen())
 phase='active';closeOnPhase();assert(not HVM.TeamPicker.IsAssignedOpen() and not HVM.TeamPicker.IsOpen)
+phase='preparation';nonceRead=98770;net.receivers.open();assert(HVM.TeamPicker.IsAssignedOpen())
+HVM.UI.HumanRevealVisible=function()return true end;closeOnPhase();assert(not HVM.TeamPicker.IsAssignedOpen(),"final human reveal closes stale assigned modal")
+HVM.UI.HumanRevealVisible=nil
 phase='warmup';nonceRead=98767;net.receivers.open();assert(HVM.TeamPicker.IsAssignedOpen())
 -- A stale OPEN with neither PREP replication nor CLOSED cannot trap the player.
 tick(2.1);closeOnPhase();assert(HVM.TeamPicker.IsAssignedOpen())
@@ -545,6 +549,67 @@ owner.S=1.2;HVM.UI.CachedFitText(owner,'notice','Тестовый заголов
 HVM.UI.FitText=oldFit
 """)
 print("PASS: width/scale-keyed UI text cache avoids all repeated measurement")
+
+
+lua.execute(r"""
+ -- Real revealed accept button stays red even while the old time gate disables
+ -- input; the spring is centered, bounded and never changes the consent clock.
+ net.receivers.closed();allowedSide=2;nonceRead=90000;canCloseRead=false;readyRead=false
+ local savedW,savedH=screenW,screenH
+ screenW,screenH=2048,864
+ local ready,before=sentReady,sentChoices
+ local oldAngular,oldText=HVM.UI.AngularPanel,draw.SimpleText
+ local painted
+ HVM.UI.AngularPanel=function(x,y,w,h,color)painted=color end
+ draw.SimpleText=noop
+ net.receivers.open()
+ local accept=find('HVMRevealAccept',true)
+ assert(not accept.visible and not accept:IsEnabled())
+ accept:DoClick();assert(sentReady==ready)
+ tick(2.40);assert(not accept.visible)
+ tick(.07);assert(accept.visible and not accept:IsEnabled() and accept.alpha==255)
+ local start=accept.w
+ assert(start>=238 and start<260)
+ accept:Paint(accept.w,accept.h);assert(painted.r>150 and painted.r>painted.g*3 and painted.r>painted.b*2)
+ assert(math.abs(accept.x+accept.w/2-ScrW()/2)<=.5)
+ local centered=accept.y+accept.h/2
+ tick(.26);assert(accept.w>290 and accept.w<=305)
+ assert(math.abs(accept.x+accept.w/2-ScrW()/2)<=.5 and math.abs(accept.y+accept.h/2-centered)<=1)
+ local peak=accept.w;accept:DoClick();assert(sentReady==ready)
+ -- Same assignment snapshot / OPEN keeps the existing clock, not a new intro.
+ net.receivers.update();tick(0);assert(find('HVMRevealAccept',true)==accept and accept.w==peak)
+ net.receivers.open();accept=find('HVMRevealAccept',true);assert(accept.visible and accept.w==peak and not accept:IsEnabled())
+ tick(.28);assert(accept.w==290 and accept:IsEnabled())
+ accept:Paint(accept.w,accept.h);assert(painted.r==159 and painted.g==39 and painted.b==51)
+ local pos=accept.posChanges
+ for i=1,60 do tick(1/60) end
+ assert(accept.w==290 and accept.posChanges==pos)
+ for _,size in ipairs({{960,540},{2560,1080},{2048,864}}) do
+  screenW,screenH=size[1],size[2]
+  hook.events.OnScreenSizeChanged['HVM.TeamPicker.Resize']();tick(0)
+  local decline=find('HVMRevealDecline',true)
+  assert(accept.w==290 and accept.x>=0 and accept.y>=0 and accept.x+accept.w<=ScrW() and accept.y+accept.h<decline.y and decline.y+decline.h<=ScrH())
+  local timerY
+  local oldA,oldD,oldC,oldR,oldI=HVM.UI.AngularPanel,draw.SimpleText,surface.SetDrawColor,surface.DrawRect,HVM.UI.DrawRoleReveal
+  HVM.UI.AngularPanel=noop;surface.SetDrawColor=noop;surface.DrawRect=noop;HVM.UI.DrawRoleReveal=noop
+  draw.SimpleText=function(text,font,x,y)if font=='HVM.UI.Heading' and text:match('^%d+ с$') then timerY=y end end
+  HVM.TeamPicker.Frame:Paint(ScrW(),ScrH());assert(timerY and timerY-17>=decline.y+decline.h-1 and timerY+17<=ScrH()-36+1)
+  HVM.UI.AngularPanel,draw.SimpleText,surface.SetDrawColor,surface.DrawRect,HVM.UI.DrawRoleReveal=oldA,oldD,oldC,oldR,oldI
+ end
+ net.receivers.open();accept=find('HVMRevealAccept',true);assert(accept.visible and accept:IsEnabled() and accept.w==290)
+ accept:DoClick();accept:DoClick();assert(sentReady==ready+1 and sentChoices==before)
+ tick(0);accept:Paint(accept.w,accept.h);assert(not accept:IsEnabled() and painted.r>painted.g*3 and painted.r<159)
+ -- Reduced motion skips the entire spring rather than changing the time gate.
+ net.receivers.closed();nonceRead=90010;HVM.Config.UI.ReducedMotion=true
+ net.receivers.open();accept=find('HVMRevealAccept',true)
+ tick(2.9);assert(not accept.visible and not accept:IsEnabled())
+ tick(.2);assert(accept.visible and accept:IsEnabled() and accept.w==290)
+ HVM.Config.UI.ReducedMotion=nil
+ HVM.UI.AngularPanel,draw.SimpleText=oldAngular,oldText
+ screenW,screenH=savedW,savedH
+ net.receivers.closed()
+ """)
+print("PASS: red consent button from first frame, bounded centered spring, stable layout/nonce, deadline, reduced motion and responsive bounds")
 
 lua.execute(r"""
 net.receivers.closed();allowedSide=2;nonceRead=90001;canCloseRead=false

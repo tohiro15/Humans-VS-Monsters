@@ -2,11 +2,19 @@
 -- invented repair credit. Stock medkit remains unchanged outside the match.
 local round=HVM.Round
 local pending=setmetatable({},{__mode="k"})
+local function progression(rec,event,units,key)
+    if HVM.Progression and HVM.Progression.Record then HVM.Progression.Record(rec,event,units,key) end
+end
 function round.RecordDamage(attacker,target,amount)
     if not round.IsHuntOpen() or attacker==target then return end
     local source,victim=round.GetParticipant(attacker),round.GetParticipant(target)
-    if not source or not victim or source.Team==victim.Team or source.Status~="alive" then return end
+    if not source or not victim or source.Team==victim.Team or source.Status~="alive"
+        or round.IsRestricted and round.IsRestricted(attacker) then return end
+    amount=tonumber(amount)
+    if not amount or amount~=amount or amount<=0 or amount==math.huge then return end
     round.AddStat(attacker,"Damage",amount)
+    progression(source,"EnemyDamage",amount,victim.Identity)
+    progression(victim,"DamageTaken",amount,source.Identity)
 end
 function round.CaptureDamage(entity,target,attacker,damage)
     if not round.IsHuntOpen() or not IsValid(entity) or attacker==target
@@ -88,7 +96,9 @@ local function install_medkit(weapon)
         local before=target:Health()
         local result=previous(self,target,...)
         if ply~=target and result==true and IsValid(target) then
-            round.AddStat(ply,"Healing",math.max(0,target:Health()-before))
+            local amount=math.max(0,target:Health()-before)
+            round.AddStat(ply,"Healing",amount)
+            if amount>0 then progression(healer,"AllyHeal",amount,patient.Identity) end
         end
         return result
     end

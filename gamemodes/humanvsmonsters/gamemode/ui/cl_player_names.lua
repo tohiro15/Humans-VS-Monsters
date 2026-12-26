@@ -4,6 +4,222 @@ local HOOK_ID="HVM.PlayerNames"
 local config=HVM.Config.UI.PlayerNames
 local ui=HVM.UI
 local communicationTest -- nil = real player status; 0 = show, 1 = hide
+local HUMAN=HVM.Constants.Team.HUMANS
+local KEY="HVM.Round."
+local rescueRows,rescueCount,rescueFrame,rescueViewer={},0,nil,nil
+local rescueFonts="HVM.PlayerNames.Wounded"
+local rescueNameCache=setmetatable({},{__mode="k"})
+local rescueScale
+local rescueGlow=Color(175,46,49,135)
+local markerBoxes={}
+local ringPoints,ringQuad={},{{},{},{},{}}
+local RING_STEPS=32
+for i=0,RING_STEPS do
+    local angle=i/RING_STEPS*math.pi*2-math.pi/2
+    ringPoints[i]={x=math.cos(angle),y=math.sin(angle)}
+end
+
+local function wounded_config()
+    return type(config.Wounded)=="table" and config.Wounded or {}
+end
+local function rescue_range()
+    local settings=wounded_config()
+    local meters=tonumber(settings.DistanceMeters) or 35
+    if meters~=meters then meters=35 end
+    return HVM.Round.MetersToUnits(math.Clamp(meters,5,80))
+end
+local function setting(name,default,low,high)
+    local value=tonumber(wounded_config()[name]) or default
+    if value~=value then value=default end
+    return math.Clamp(value,low,high)
+end
+local function noncombatant(ply)
+    local duty=HVM.AdminDuty
+    return duty and (duty.IsNonCombatant and duty.IsNonCombatant(ply)
+        or duty.IsAdministrative and duty.IsAdministrative(ply)
+        or duty.IsRestricted and duty.IsRestricted(ply)) or false
+end
+local function rescue_allowed(ply)
+    local cfg=HVM.Config.Rounds or {}
+    local round=HVM.Round
+    if wounded_config().Enabled==false or cfg.Enabled~=true or (cfg.Downed or {}).Enabled~=true
+        or not round or not round.GetState or not round.MetersToUnits or not round.UnitsToMeters
+        or not IsValid(ply) or not ply:Alive() or ply:Team()~=HUMAN or noncombatant(ply)
+        or not ply:GetNW2Bool(KEY.."Participant",false)
+        or ply:GetNW2String(KEY.."Status","")~="alive" or ply:GetNW2Bool(KEY.."Downed",false) then return false end
+    local state=round.GetState()
+    if not state or state.Phase~="active" or type(state.EndsAt)~="number" or CurTime()>=state.EndsAt then return false end
+    local overlay=HVM.RoundUI
+    return not (overlay and overlay.Blocked and overlay.Blocked())
+        and not (overlay and overlay.IsOverlayActive and overlay.IsOverlayActive())
+        and not (HVM.TeamPicker and HVM.TeamPicker.IsOpen)
+        and not (HVM.Profile and HVM.Profile.IsOpen and HVM.Profile.IsOpen())
+        and not (HVM.Scoreboard and IsValid(HVM.Scoreboard.Frame))
+        and not (gui.IsGameUIVisible and gui.IsGameUIVisible())
+end
+local function wounded_ally(target,viewer)
+    return IsValid(target) and target~=viewer and target:IsPlayer() and target:Alive()
+        and target:Team()==HUMAN and target:GetNW2Bool(KEY.."Downed",false)
+        and target:GetNW2Bool(KEY.."Participant",false)
+        and target:GetNW2String(KEY.."Status","")=="downed"
+        and not noncombatant(target) and not target:IsDormant() and not target:GetNoDraw()
+        and not (type(target.sam_get_nwvar)=="function" and target:sam_get_nwvar("cloaked",false)==true)
+end
+local function clear_rescue()
+    for i=#rescueRows,1,-1 do rescueRows[i]=nil end
+    rescueCount,rescueFrame,rescueViewer=0,nil,nil
+end
+local function remember_wounded(target,screen,distance,near)
+    rescueCount=rescueCount+1
+    local row=rescueRows[rescueCount] or {}
+    rescueRows[rescueCount]=row
+    row.target,row.x,row.y,row.distance,row.near=target,screen.x,screen.y,distance,near
+    local meters=math.max(1,math.floor(HVM.Round.UnitsToMeters(distance)+.5))
+    if row.meters~=meters then row.meters=meters;row.distanceText=meters.." м" end
+end
+local function current_rescue()
+    if rescueCount==0 or rescueFrame~=FrameNumber() or rescueViewer~=LocalPlayer()
+        or not rescue_allowed(rescueViewer) then return end
+    return rescueViewer
+end
+local function marker_scale()
+    local s=math.Clamp(math.min(ScrH()/1080,ScrW()/1280),.75,1.4)
+    if rescueScale~=s then
+        rescueScale=s
+        surface.CreateFont(rescueFonts..".Timer",{font="Roboto",size=math.floor(21*s+.5),weight=500,antialias=true,extended=true})
+        surface.CreateFont(rescueFonts..".Status",{font="Roboto",size=math.floor(12*s+.5),weight=500,antialias=true,extended=true})
+        surface.CreateFont(rescueFonts..".Name",{font="Roboto",size=math.floor(13*s+.5),weight=500,antialias=true,extended=true})
+    end
+    return s
+end
+local function marker_name(target,width)
+    local name=target:Nick()
+    if not isstring(name) or name=="" then name="Игрок" end
+    local row=rescueNameCache[target]
+    if not row or row.name~=name or row.width~=width or row.scale~=rescueScale then
+        row={name=name,width=width,scale=rescueScale,text=ui.FitText(name,rescueFonts..".Name",width)}
+        rescueNameCache[target]=row
+    end
+    return row.text
+end
+
+-- Positive remaining time from the server is frozen for the entire rescue;
+-- only a running, non-paused wound counts down against the server clock.
+local function wound_time(target,now)
+    local paused=target:GetNW2Float(KEY.."BleedPausedRemaining",-1)
+    if type(paused)=="number" and paused>=0 and paused<math.huge then return paused,true end
+    local deadline=target:GetNW2Float(KEY.."BleedEnd",0)
+    if type(deadline)=="number" and deadline>0 and deadline<math.huge then return math.max(0,deadline-now),false end
+    return nil,false
+end
+local function ring(cx,cy,outer,inner,fraction,tint)
+    local count=math.floor(math.Clamp(fraction,0,1)*RING_STEPS+.5)
+    if count==0 then return end
+    draw.NoTexture();surface.SetDrawColor(tint)
+    for i=0,count-1 do
+        local a,b=ringPoints[i],ringPoints[i+1]
+        ringQuad[1].x,ringQuad[1].y=cx+a.x*outer,cy+a.y*outer
+        ringQuad[2].x,ringQuad[2].y=cx+b.x*outer,cy+b.y*outer
+        ringQuad[3].x,ringQuad[3].y=cx+b.x*inner,cy+b.y*inner
+        ringQuad[4].x,ringQuad[4].y=cx+a.x*inner,cy+a.y*inner
+        surface.DrawPoly(ringQuad)
+    end
+end
+local function overlap(x,y,w,h,boxes,count)
+    for i=1,count do
+        local b=boxes[i]
+        if x<b.x+b.w+3 and x+w+3>b.x and y<b.y+b.h+3 and y+h+3>b.y then return true end
+    end
+    return false
+end
+local function nearest_first(a,b)
+    if a.distance~=b.distance then return a.distance<b.distance end
+    return a.target:EntIndex()<b.target:EntIndex()
+end
+
+-- Reuse candidates from the existing overhead render pass. No second
+-- player scan or LOS loop in HUDPaint; new state invalidates old frame rows.
+hook.Add("HUDPaint",HOOK_ID..".WoundedHUD",function()
+    local viewer=current_rescue()
+    if not viewer then return end
+    local s=marker_scale()
+    local maxRange=rescue_range()
+    local now=CurTime()
+    local bleedout=tonumber(((HVM.Config.Rounds or {}).Downed or {}).BleedoutSeconds) or 30
+    if bleedout~=bleedout or bleedout<=0 then bleedout=30 end
+    local limit=math.floor(setting("MaxMarkers",12,1,24))
+    local urgent=setting("UrgentSeconds",10,0,30)
+    local drawn=0
+    for i=1,rescueCount do
+        if drawn>=limit then break end
+        local row=rescueRows[i]
+        if wounded_ally(row.target,viewer) and row.distance<maxRange then
+            local opacity=1-ui.Ease((row.distance-maxRange*.78)/(maxRange*.22))
+            local alpha=math.floor(255*opacity+.5)
+            if alpha>0 then
+                local w,h=(row.near and 138 or 124)*s,(row.near and 46 or 32)*s
+                local x=math.Clamp(row.x-w/2,4,ScrW()-w-4)
+                local y=math.Clamp(row.y-h-3*s,4,ScrH()-h-4)
+                -- Closest bodies win when multiple markers project onto the
+                -- same pixels; their through-wall halos still remain visible.
+                if not overlap(x,y,w,h,markerBoxes,drawn) then
+                    drawn=drawn+1
+                    local box=markerBoxes[drawn] or {};markerBoxes[drawn]=box
+                    box.x,box.y,box.w,box.h=x,y,w,h
+                    local remaining,paused=wound_time(row.target,now)
+                    local seconds=remaining and math.ceil(remaining) or nil
+                    local timeText=seconds and string.format("%02d:%02d",math.floor(seconds/60),seconds%60) or "—"
+                    local fraction=remaining and math.Clamp(remaining/bleedout,0,1) or 0
+                    local danger=not paused and remaining and urgent>0 and remaining<=urgent
+                    local pulse=danger and (.88+.12*math.sin(RealTime()*math.pi*2)) or 1
+                    local tint=paused and Color(133,195,247,alpha)
+                        or danger and Color(255,103,109,math.floor(alpha*pulse))
+                        or Color(247,157,160,alpha)
+                    local cx,cy=x+17*s,y+16*s
+                    draw.RoundedBox(12*s,x,y,w,h,Color(15,19,25,math.floor(210*opacity)))
+                    ring(cx,cy,13*s,10.8*s,1,Color(80,82,92,math.floor(180*opacity)))
+                    ring(cx,cy,13*s,10.8*s,fraction,tint)
+                    -- Crisp medical cross drawn as geometry, not a resized bitmap.
+                    surface.SetDrawColor(tint)
+                    surface.DrawRect(cx-2*s,cy-7*s,4*s,14*s)
+                    surface.DrawRect(cx-7*s,cy-2*s,14*s,4*s)
+                    draw.SimpleText(timeText,rescueFonts..".Timer",x+35*s,y+10*s,
+                        Color(244,242,244,alpha),TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+                    local status=(paused and "ПОДЪЁМ" or "РАНЕН").." · "..row.distanceText
+                    draw.SimpleText(status,rescueFonts..".Status",x+35*s,y+24*s,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+                    if row.near then
+                        draw.SimpleText(marker_name(row.target,w-12*s),rescueFonts..".Name",x+w/2,y+38*s,
+                            Color(226,223,227,alpha),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+                    end
+                end
+            end
+        end
+    end
+end)
+-- One faint through-wall halo batch for the closest wounded human allies.
+-- Explicit rescue exception; ordinary player names still require LOS.
+hook.Add("PreDrawHalos",HOOK_ID..".WoundedGlow",function()
+    local viewer=current_rescue()
+    if not viewer or wounded_config().Glow==false or not halo or not halo.Add then return end
+    local maxTargets=tonumber(wounded_config().MaxGlowTargets) or 6
+    if maxTargets~=maxTargets then maxTargets=6 end
+    maxTargets=math.floor(math.Clamp(maxTargets,1,12))
+    local nearest,distances={},{}
+    local range=rescue_range()
+    for i=1,rescueCount do
+        local row=rescueRows[i]
+        if row.distance<range and wounded_ally(row.target,viewer) then
+            local pos=#nearest+1
+            while pos>1 and row.distance<distances[pos-1] do pos=pos-1 end
+            if pos<=maxTargets then
+                table.insert(nearest,pos,row.target);table.insert(distances,pos,row.distance)
+                if #nearest>maxTargets then table.remove(nearest);table.remove(distances) end
+            end
+        end
+    end
+    if #nearest>0 then halo.Add(nearest,rescueGlow,1,1,1,true,true) end
+end)
+hook.Add("ShutDown",HOOK_ID..".WoundedCleanup",clear_rescue)
 
 -- This is only a local visual diagnostic for the superadmin's own screen.
 -- It never sets another player's typing/speaking state or changes visibility
@@ -36,7 +252,7 @@ hook.Add("HUDDrawTargetID",HOOK_ID..".HideDefaultTargetID",function() return fal
 hook.Remove("PostPlayerDraw",HOOK_ID..".DrawFriendlyNames")
 
 local nameLayouts=setmetatable({},{__mode="k"})
-hook.Add("EntityRemoved",HOOK_ID..".LayoutCache",function(ent) nameLayouts[ent]=nil end)
+hook.Add("EntityRemoved",HOOK_ID..".LayoutCache",function(ent) nameLayouts[ent]=nil;rescueNameCache[ent]=nil end)
 local function layout_for(target,name,role,admin,key)
     -- If this file refreshes before the shared UI helper, let the old
     -- renderer compute its own layout rather than dropping the whole HUD.
@@ -91,14 +307,33 @@ local function draw_target(viewer, viewerEntity, target, view, testMode, viewerD
     local entity=targetDuty and target or ui.PlayerEntity(target)
     if not IsValid(entity) or entity:IsDormant() or entity:GetNoDraw() then return end
     local distance=view.bodyPos:DistToSqr(entity:GetPos())
-    if distance>=view.maxDistanceSqr then return end
+    local showName=view.namesEnabled and distance<view.maxDistanceSqr
+    -- Humans have their own physical bodies; ignore stale NPC owner links.
+    local wounded=view.rescue and distance<view.rescueDistanceSqr and entity==target and wounded_ally(target,viewer)
+    if not showName and not wounded then return end
     local mins,maxs=entity:WorldSpaceAABB()
     local position=Vector((mins.x+maxs.x)/2,(mins.y+maxs.y)/2,maxs.z+config.HeightOffset)
+    local eye,forward=view.eye,view.forward
+    if wounded then
+        -- The crouched collision hull is taller than the prone animation.
+        -- Use a low, model-independent anchor close to the floor without
+        -- forcing bone setup or allowing far-behind-camera markers.
+        position.z=math.min(maxs.z,mins.z+setting("AnchorHeight",16,6,24))
+        local depth=(position.x-eye.x)*forward.x+(position.y-eye.y)*forward.y+(position.z-eye.z)*forward.z
+        if depth>0 and position.ToScreen then
+            local point=position:ToScreen()
+            if point and point.visible and point.x>=0 and point.x<=view.screenW and point.y>=0 and point.y<=view.screenH then
+                -- Rescue markers deliberately bypass LOS, unlike ordinary
+                -- nameplates. Same-team/participant/duty checks ran above.
+                remember_wounded(target,point,math.sqrt(distance),showName)
+            end
+        end
+        return -- never stack on top of a normal nameplate
+    end
     -- The billboard is aligned to view yaw. Cull only anchors far behind
     -- the near plane, with generous vertical/scale margin for the full label.
-    local eye,forward=view.eye,view.forward
     local depth=(position.x-eye.x)*forward.x+(position.y-eye.y)*forward.y+(position.z-eye.z)*forward.z
-    if depth < -view.behindMargin or outside_view(position,view,depth) then return end
+    if not showName or depth < -view.behindMargin or outside_view(position,view,depth) then return end
     -- Keep fresh LOS for every potentially visible target each render pass.
     local trace=util.TraceLine({start=eye,endpos=position,
         filter={viewer,viewerEntity,target,entity},mask=MASK_VISIBLE})
@@ -124,16 +359,23 @@ local function draw_target(viewer, viewerEntity, target, view, testMode, viewerD
 end
 
 hook.Add("PostDrawTranslucentRenderables",HOOK_ID..".DrawFriendlyNames",function(depth,skybox,sky3D)
-    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
-    if depth or skybox or sky3D or config.Enabled==false then return end
-    if HVM.TeamPicker and HVM.TeamPicker.IsOpen then return end
+    if depth or skybox or sky3D then return end
+    rescueCount,rescueFrame,rescueViewer=0,FrameNumber(),nil
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then clear_rescue();return end
+    if HVM.TeamPicker and HVM.TeamPicker.IsOpen then clear_rescue();return end
     local viewer=LocalPlayer()
-    if not IsValid(viewer) or not viewer:Alive() or not HVM.Teams.GetConfig(viewer:Team()) then return end
+    if not IsValid(viewer) or not viewer:Alive() or not HVM.Teams.GetConfig(viewer:Team()) then clear_rescue();return end
     local entity=ui.PlayerEntity(viewer)
-    if not IsValid(entity) then return end
+    if not IsValid(entity) then clear_rescue();return end
+    local namesEnabled=config.Enabled~=false
+    local rescue=rescue_allowed(viewer) and entity==viewer
+    if not namesEnabled and not rescue then clear_rescue();return end
+    local rescueDistance=rescue and rescue_range() or 0
+    if rescue then rescueViewer=viewer end
     local maxDistance=math.max(1,config.MaxDistance)
     local angles=EyeAngles()
     local view={maxDistance=maxDistance,maxDistanceSqr=maxDistance*maxDistance,
+        namesEnabled=namesEnabled,rescue=rescue,rescueDistanceSqr=rescueDistance*rescueDistance,
         fadeStart=math.min(config.FadeStart,maxDistance-1),bodyPos=entity:GetPos(),eye=EyePos(),forward=angles:Forward(),
         angle=Angle(0,angles.y-90,90),screenW=ScrW(),screenH=ScrH(),
         frustumRadius=math.max(64,math.abs(tonumber(config.Scale) or .05)*
@@ -149,4 +391,6 @@ hook.Add("PostDrawTranslucentRenderables",HOOK_ID..".DrawFriendlyNames",function
     local duty=HVM.AdminDuty
     local viewerDuty=duty and duty.IsAdministrative(viewer) and duty.CanEnter(viewer)
     for _, target in player.Iterator() do draw_target(viewer,entity,target,view,communicationTest,viewerDuty) end
+    for i=#rescueRows,rescueCount+1,-1 do rescueRows[i]=nil end
+    if rescueCount>1 then table.sort(rescueRows,nearest_first) end
 end)

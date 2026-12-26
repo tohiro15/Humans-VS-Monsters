@@ -1,0 +1,18 @@
+HVM — external Workshop dependencies; no third-party animation assets are bundled.
+
+[wOS] Animation Extension - Left 4 Dead
+https://steamcommunity.com/sharedfiles/filedetails/?id=1540221855
+Author/adapter credit: King David / wiltOS Technologies.
+Original Left 4 Dead animations: Valve.
+Workshop author terms: credit required; animations are not to be sold.
+
+[wOS] DynaBase
+https://steamcommunity.com/sharedfiles/filedetails/?id=2916561591
+[wOS] DynaBase Legacy Extensions
+https://steamcommunity.com/sharedfiles/filedetails/?id=2917050373
+External dependencies by wiltOS Technologies.
+
+Credit these original projects in the future HVM Workshop description and link
+rather than repackage their assets. This notice is provenance, not a license grant
+or authorization to redistribute or sell external files. Add original items to the
+server Workshop collection separately; none are supplied by this HVM content pack.

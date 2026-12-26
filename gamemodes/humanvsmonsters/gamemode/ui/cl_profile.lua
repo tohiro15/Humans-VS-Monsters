@@ -9,8 +9,60 @@ local documentCache
 local nextToggle,nextRequest=0,0
 local cached,encodedSnapshot
 local requestName,snapshotName="HVM.Profile.RequestV1","HVM.Profile.SnapshotV1"
+local xpBaseline,xpNotice
+-- A browser can be created after the player has already earned XP. Retain the
+-- first known / last presented baseline independently of its document lifecycle.
+local visualSeed,visualSeedReset
+local function play(key)
+    if HVM.UI and HVM.UI.PlaySound then HVM.UI.PlaySound(key) end
+end
+local function xp_motion_reduced()
+    local cfg=HVM.Config or {}
+    local hud=(cfg.Rounds or {}).HUD or {}
+    return (cfg.UI or {}).ReducedMotion==true or hud.ReducedMotion==true or hud.ReduceMotion==true
+end
+local function formatted_xp(value)
+    return string.format("%.0f",value):reverse():gsub("(%d%d%d)","%1 "):reverse():gsub("^ ","")
+end
+local function observe_xp(snapshot)
+    local p=snapshot.profile
+    local id=p.steamID64
+    if not snapshot.ready or type(p.xp)~="number" or type(id)~="string" or #id~=17 then
+        xpBaseline,xpNotice=nil,nil
+        return
+    end
+    local previous=xpBaseline
+    xpBaseline={ID=id,XP=p.xp,Level=p.level,MaxLevel=p.maxLevel}
+    if not previous or previous.ID~=id then xpNotice=nil;return end
+    if p.xp<previous.XP then xpNotice=nil;return end
+    if p.level~=nil and previous.Level~=nil and p.level<previous.Level and xpNotice then
+        xpNotice.From,xpNotice.To,xpNotice.LevelText=nil,nil,nil
+    end
+    if p.xp==previous.XP then return end
+    local now=RealTime()
+    local delta=p.xp-previous.XP
+    local notice=xpNotice
+    if not notice or notice.ID~=id or now-(notice.At or now)>90 or notice.Ends and now>=notice.Ends then
+        notice={ID=id,Gain=0,At=now}
+        xpNotice=notice
+    end
+    notice.Gain=math.min(9007199254740991,notice.Gain+delta)
+    notice.GainText="+"..formatted_xp(notice.Gain).." XP"
+    notice.At=now
+    if previous.Level~=nil and p.level~=nil and p.maxLevel==previous.MaxLevel and p.level>previous.Level then
+        notice.From=notice.From or previous.Level
+        notice.To=p.level
+        notice.LevelText="Уровень "..notice.From.." → "..notice.To
+        notice.Flash=now
+    end
+    if notice.Start then notice.Ends=math.min(notice.Start+8,now+4.5) end
+end
 local function uint(v)
     if type(v)~="number" or v~=v or v<0 or v>4294967295 or v%1~=0 then return end
+    return v
+end
+local function xp_uint(v)
+    if type(v)~="number" or v~=v or v<0 or v>9007199254740991 or v%1~=0 then return end
     return v
 end
 local function bounded_text(v,max)
@@ -32,13 +84,23 @@ local humanFields={"propsBuilt","repairs","revives","healed","survived"}
 local function merge(dst,src) for key,value in pairs(src) do dst[key]=value end end
 local function clean_snapshot(raw)
     if type(raw)~="table" or raw.v~=1 or uint(raw.revision)==nil or type(raw.ready)~="boolean" or type(raw.profile)~="table" then return end
-    local p=raw.profile;local identity={level=0}
+    local p=raw.profile;local identity={}
     for _,key in ipairs({"nickname","rank","team","className","steamID","steamID64"}) do identity[key]=bounded_text(p[key],key=="steamID64" and 20 or key=="steamID" and 32 or 128) or "" end
     if identity.steamID64~="" and not identity.steamID64:match("^%d+$") then return end
     local ply=LocalPlayer()
     if IsValid(ply) and ply.SteamID64 and identity.steamID64~="" and ply:SteamID64()~=identity.steamID64 then return end
-    identity.playSeconds=uint(p.playSeconds);identity.xp=uint(p.xp)
-    if raw.ready and (identity.playSeconds==nil or identity.xp==nil) then return end
+    identity.playSeconds=uint(p.playSeconds);identity.xp=xp_uint(p.xp)
+    if raw.ready and identity.playSeconds==nil or p.xp~=nil and identity.xp==nil then return end
+    -- Older servers sent cumulative XP with a hard-coded level 0. Keep XP,
+    -- but only display a level when the complete progression tuple is valid.
+    if p.maxLevel~=nil or p.levelXP~=nil or p.nextLevelXP~=nil then
+        local level,maxLevel,levelXP,nextLevelXP=uint(p.level),uint(p.maxLevel),xp_uint(p.levelXP),xp_uint(p.nextLevelXP)
+        if identity.xp==nil or level==nil or maxLevel==nil or maxLevel<1 or maxLevel>100 or level>maxLevel
+            or levelXP==nil or nextLevelXP==nil or levelXP>identity.xp
+            or level==maxLevel and (levelXP~=0 or nextLevelXP~=0)
+            or level<maxLevel and (nextLevelXP==0 or levelXP>=nextLevelXP) then return end
+        identity.level,identity.maxLevel,identity.levelXP,identity.nextLevelXP=level,maxLevel,levelXP,nextLevelXP
+    end
     local o=numeric_group(raw.overall,{"kills","deaths","damage","points","bestPoints"},raw.ready)
     local h=numeric_group(raw.human,commonFields,raw.ready);local m=numeric_group(raw.monster,commonFields,raw.ready)
     if not o or not h or not m then return end
@@ -55,8 +117,13 @@ end
 local function send_data()
     local frame,browser=profile.Frame,profile.Browser
     if not profile.Opened or not IsValid(frame) or not IsValid(browser) or not cached or not encodedSnapshot or frame.HVMDataRevision==cached.revision then return end
+    if visualSeed and (frame.HVMDataRevision<0 or visualSeedReset) then
+        browser:QueueJavascript("if (typeof window.HVMProfilePrimeXP === 'function') window.HVMProfilePrimeXP('"..visualSeed.."');")
+    end
     frame.HVMDataRevision=cached.revision
     browser:QueueJavascript("if (typeof window.HVMProfileSetData === 'function') window.HVMProfileSetData('"..encodedSnapshot.."');")
+    visualSeed=cached.ready and type(cached.profile.xp)=="number" and encodedSnapshot or nil
+    visualSeedReset=false
 end
 local function request_data()
     if RealTime()<nextRequest or not net then return end
@@ -76,7 +143,21 @@ if net and net.Receive then net.Receive(snapshotName,function()
     if type(compact)~="string" or #compact>8192 then return end
     local encoded=util.Base64Encode(compact,true)
     if type(encoded)~="string" or #encoded>12000 or encoded:find("[^A-Za-z0-9+/=]") then return end
-    cached,encodedSnapshot=snapshot,encoded;send_data()
+    local old=cached and cached.profile
+    local current=snapshot.profile
+    local known=snapshot.ready and type(current.xp)=="number"
+    -- Hidden corrections/identity changes must not turn a later baseline into
+    -- a fictitious gain; prime the corrected baseline before a future opening.
+    if not known then visualSeed=nil;visualSeedReset=true
+    elseif not old or not cached.ready or type(old.xp)~="number" or old.steamID64~=current.steamID64
+        or current.xp<old.xp or current.level~=nil and old.level~=nil and current.level<old.level then
+        visualSeed=encoded;visualSeedReset=true
+    elseif not visualSeed then visualSeed=encoded end
+    cached,encodedSnapshot=snapshot,encoded
+    -- Only a validated, newer, self-only server snapshot can create a toast.
+    -- Opening F4 merely reuses cached data, and first/unknown baselines are silent.
+    observe_xp(snapshot)
+    send_data()
 end) end
 
 local function warning(message)
@@ -104,9 +185,63 @@ local function blocked(checkFocus,allowChat)
     end
     return false
 end
-local function play(key)
-    if HVM.UI and HVM.UI.PlaySound then HVM.UI.PlaySound(key) end
+local toastScale
+local toastFonts="HVM.Profile.XPToast"
+local function toast_layout()
+    local s=math.Clamp(math.min(ScrH()/1080,ScrW()/1280),.78,1.35)
+    if toastScale~=s then
+        toastScale=s
+        surface.CreateFont(toastFonts..".Main",{font="Russo One",size=math.floor(24*s+.5),weight=400,extended=true})
+        surface.CreateFont(toastFonts..".MainSmall",{font="Russo One",size=math.floor(17*s+.5),weight=400,extended=true})
+        surface.CreateFont(toastFonts..".Label",{font="PT Sans",size=math.floor(14*s+.5),weight=700,extended=true})
+        surface.CreateFont(toastFonts..".Detail",{font="PT Sans",size=math.floor(15*s+.5),weight=600,extended=true})
+    end
+    return s
 end
+local function toast_ease(n) n=math.Clamp(n,0,1);return n*n*(3-2*n) end
+hook.Add("HUDPaint","HVM.Profile.XPGain",function()
+    local notice=xpNotice
+    if not notice then return end
+    local now=RealTime()
+    if now-notice.At>90 or notice.Ends and now>=notice.Ends then xpNotice=nil;return end
+    if profile.Opened or profile.Pending or blocked(false)
+        or HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
+    local ply=LocalPlayer()
+    if not IsValid(ply) or not ply.SteamID64 or ply:SteamID64()~=notice.ID then xpNotice=nil;return end
+    if not notice.Start then notice.Start,notice.Ends=now,now+4.5;notice.Flash=now end
+    local reduced=xp_motion_reduced()
+    local a=reduced and 1 or math.min(toast_ease((now-notice.Start)/.28),toast_ease((notice.Ends-now)/.4))
+    if a<=0 then return end
+    local s=toast_layout()
+    local baseW=math.min(300*s,ScrW()-30)
+    -- Fit unusually large (but valid) lifetime XP deltas once, not every frame.
+    if notice.FitText~=notice.GainText or notice.FitScale~=s or notice.FitWidth~=baseW then
+        notice.FitText,notice.FitScale,notice.FitWidth=notice.GainText,s,baseW
+        notice.Font=toastFonts..".Main";surface.SetFont(notice.Font)
+        local width=surface.GetTextSize(notice.GainText)
+        if width>baseW-26*s then
+            notice.Font=toastFonts..".MainSmall";surface.SetFont(notice.Font)
+            width=surface.GetTextSize(notice.GainText)
+        end
+        notice.Width=math.min(ScrW()-30,math.max(baseW,width+26*s))
+    end
+    local w,h=notice.Width,notice.LevelText and 82*s or 63*s
+    local x=ScrW()-w-22*s+(reduced and 0 or 18*s*(1-a))
+    local y=math.floor(ScrH()*.61-h/2)
+    local alpha=math.floor(a*255+.5)
+    local shine=not reduced and notice.LevelText and math.max(0,1-(now-(notice.Flash or now))/.6) or 0
+    local accent=Color(121+134*shine,190+65*shine,220+35*shine,alpha)
+    draw.RoundedBox(7*s,x,y,w,h,Color(15,26,38,math.floor(231*a)))
+    draw.RoundedBox(2*s,x,y,3*s,h,accent)
+    draw.SimpleText(notice.LevelText and "УРОВЕНЬ ПОВЫШЕН" or "ПОЛУЧЕН ОПЫТ",
+        toastFonts..".Label",x+13*s,y+8*s,accent,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+    draw.SimpleText(notice.GainText,notice.Font,x+13*s,y+25*s,
+        Color(238,247,252,alpha),TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+    if notice.LevelText then
+        draw.SimpleText(notice.LevelText,toastFonts..".Detail",x+13*s,y+57*s,
+            Color(223,240,249,alpha),TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+    end
+end)
 local function font_url(path)
     -- Fonts are already packaged/registered by sv_resources. Inline once at
     -- the client to preserve the browser preview exactly; asset URL fallback
@@ -169,8 +304,11 @@ local function show_ready(frame)
     frame:SetKeyboardInputEnabled(true);frame:SetMouseInputEnabled(true)
     local browser=profile.Browser
     browser:SetKeyboardInputEnabled(true);browser:SetMouseInputEnabled(true);browser:RequestFocus()
-    browser:QueueJavascript("if (typeof window.HVMProfileShow === 'function') window.HVMProfileShow("..frame.HVMEpoch..","..tostring(HVM.Config and HVM.Config.UI and HVM.Config.UI.ReducedMotion==true or false)..");")
-    send_data();if not cached or not cached.ready then request_data() end
+    -- Prime/queue the authoritative snapshot before the visible entry; JS
+    -- retains the last viewed progress until Show starts the animation.
+    send_data()
+    browser:QueueJavascript("if (typeof window.HVMProfileShow === 'function') window.HVMProfileShow("..frame.HVMEpoch..","..tostring(xp_motion_reduced())..");")
+    if not cached or not cached.ready then request_data() end
     play("TeamPickerOpen")
     return true
 end
@@ -225,6 +363,7 @@ local function prepare()
                 frame.HVMNextHover=at+.09;play("TeamPickerHover")
             elseif key=="click" and at>=frame.HVMNextClick then
                 frame.HVMNextClick=at+.07;play("TeamPickerSelect")
+
             end
         end)
         self:AddFunction("hvmProfile","close",function(epoch)if owns_panel() and profile.Opened and tonumber(epoch)==frame.HVMEpoch then close(frame,false) end end)

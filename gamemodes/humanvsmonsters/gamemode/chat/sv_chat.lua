@@ -34,6 +34,52 @@ local function broadcast(recipients,ply,channel,text)
     net.Send(recipients)
 end
 
+-- Native SAM receipts use the same formatting, prefix and personalized
+-- target colors as all other moderation commands. Explicit recipients bypass
+-- SAM's default public audience. Never invoke send_message(nil, ...).
+function chat.ProgressionNotice(actor,target,receipt)
+    if not IsValid(target) or not target:IsPlayer() or type(receipt)~="table" then return false end
+    if not sam or not sam.player or not isfunction(sam.player.send_message) then return false end
+    local delta=receipt.Delta
+    if type(delta)~="number" or delta~=delta or delta%1~=0 or delta==0 then return false end
+    local self=actor==target
+    local actorText,targetText,staffText,value
+    if receipt.Kind=="xp" then
+        value=string.format("%.0f",math.abs(delta))
+        if delta>0 then
+            actorText=self and "Вы выдали себе {V} XP." or "Вы выдали игроку {T} {V} XP."
+            targetText="{A} выдал вам {V} XP."
+            staffText=self and "{A} выдал себе {V} XP." or "{A} выдал игроку {T} {V} XP."
+        else
+            actorText=self and "Вы забрали у себя {V} XP." or "Вы забрали у игрока {T} {V} XP."
+            targetText="{A} забрал у вас {V} XP."
+            staffText=self and "{A} забрал у себя {V} XP." or "{A} забрал у игрока {T} {V} XP."
+        end
+    elseif receipt.Kind=="level" and type(receipt.BeforeLevel)=="number" and type(receipt.AfterLevel)=="number" then
+        value=string.format("%d → %d",receipt.BeforeLevel,receipt.AfterLevel)
+        if delta>0 then
+            actorText=self and "Вы повысили себе уровень: {V}." or "Вы повысили уровень игрока {T}: {V}."
+            targetText="{A} повысил ваш уровень: {V}."
+            staffText=self and "{A} повысил себе уровень: {V}." or "{A} повысил уровень игрока {T}: {V}."
+        else
+            actorText=self and "Вы понизили себе уровень: {V}." or "Вы понизили уровень игрока {T}: {V}."
+            targetText="{A} понизил ваш уровень: {V}."
+            staffText=self and "{A} понизил себе уровень: {V}." or "{A} понизил уровень игрока {T}: {V}."
+        end
+    else return false end
+    local data={A=actor,T={target,admin=actor},V=value}
+    if actor~=nil then sam.player.send_message(actor,actorText,data) end
+    if not self then sam.player.send_message(target,targetText,data) end
+    local staff,seen={},{}
+    for _,ply in ipairs(player.GetAll()) do
+        if ply~=actor and ply~=target and not seen[ply] and chat.CanAdmin(ply) then
+            seen[ply]=true;staff[#staff+1]=ply
+        end
+    end
+    if #staff>0 then sam.player.send_message(staff,staffText,data) end
+    return true
+end
+
 local function system(ply,text)
     local now=CurTime()
     if (ply.HVM_NextChatError or 0)>now then return end

@@ -258,6 +258,26 @@ local function create_frame()
     picker.HasSeenIntro = true
     local headingProgress, contentProgress = introStarted and 0 or 1, introStarted and 0 or 1
     picker.IntroUntil = introStarted and introStarted+(introConfig.CardsDelay or 0.48)+(introConfig.CardsDuration or 0.40) or 0
+    local countdownBack,countdownAccent,countdownText=Color(49,20,29,245),Color(241,105,117),Color(245,231,236)
+    local function reveal_top(h)
+        local compact=math.min(1,h/780)
+        return math.min(h-100*compact-77,h*.57+130*compact),compact
+    end
+    local function selection_countdown(w,y,reveal)
+        local ends=tonumber(picker.SelectionEnds) or 0
+        if ends<=0 then return end
+        local remaining=math.max(0,math.ceil(ends-CurTime()))
+        local width=math.min(340,w-24)
+        local left=w/2-width/2
+        HVM.UI.AngularPanel(left,y-17,width,34,countdownBack)
+        surface.SetDrawColor(countdownAccent);surface.DrawRect(left,y-17,3,34)
+        if remaining<=0 then
+            draw.SimpleText("ОЖИДАЕМ СЕРВЕР…","HVM.UI.Heading",w/2,y,countdownText,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        else
+            draw.SimpleText(reveal and "ПРИНЯТЬ РОЛЬ" or "ДО ПЕРЕДАЧИ РОЛИ","HVM.UI.Body",left+18,y,countdownText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+            draw.SimpleText(remaining.." с","HVM.UI.Heading",left+width-18,y,countdownAccent,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+        end
+    end
     frame.Paint = function(_, w, h)
         surface.SetDrawColor(11, 18, 27, assigned and 255 or 218)
         surface.DrawRect(0, 0, w, h)
@@ -267,7 +287,8 @@ local function create_frame()
             if elapsed>=revealSeconds then
                 local compact=math.min(1,h/780)
                 draw.SimpleText("Выбери класс → способности → Вступить в игру","HVM.UI.Body",w/2,h*.57+78*compact,theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-                draw.SimpleText("Успей принять роль · осталось "..math.max(0,math.ceil((tonumber(picker.SelectionEnds) or CurTime())-CurTime())).." с","HVM.UI.Small",w/2,h*.57+105*compact,theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+                local top=reveal_top(h)
+                selection_countdown(w,math.min(h-58,top+100*compact+25),true)
             end
             return
         end
@@ -277,11 +298,7 @@ local function create_frame()
         if contentProgress>0 then
             HVM.UI.DrawPickerSteps(picker.Stage,w/2,98,math.max(180,w-320),contentProgress,HVM.UI.Accent(picker.SelectedTeam or (free and HVM.Constants.Team.HUMANS or picker.AllowedSide)),pickerSteps)
         end
-        if assigned and (tonumber(picker.SelectionEnds) or 0)>0 then
-            local remaining=math.max(0,math.ceil(picker.SelectionEnds-CurTime()))
-            local label=remaining<=0 and "ОЖИДАЕМ СЕРВЕР…" or w<900 and (remaining.." с") or (remaining.." с до передачи роли")
-            draw.SimpleText(label,"HVM.UI.Small",w-24,24,Color(240,110,110),TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
-        end
+        if assigned then selection_countdown(w,h-56,false) end
     end
     local content = vgui.Create("DPanel", frame)
     content:SetSize(ScrW(), ScrH())
@@ -307,22 +324,54 @@ local function create_frame()
     if revealUntil then
         revealPanel=vgui.Create("DPanel",frame);revealPanel.Paint=nil
         revealPanel:SetSize(ScrW(),ScrH());revealPanel:SetZPos(50)
-        local accept=action(revealPanel,"СТАТЬ МОНСТРОМ",acknowledge_ready,true);accept.HVMRevealAccept=true;accept.HVMAccent=Color(159,39,51);accept.HVMTextColor=Color(242,245,249);accept.HVMDisabledTextColor=Color(242,245,249)
+        local accept=action(revealPanel,"СТАТЬ МОНСТРОМ",acknowledge_ready,true)
+        accept.HVMRevealAccept=true
         local reject=action(revealPanel,"НЕ ХОЧУ",decline);reject.HVMRevealDecline=true
+        -- The entry is visual only: neither action accepts input before the
+        -- existing reveal deadline. Do not let the generic disabled skin flash grey.
+        local red,hoverRed,disabledRed,white=Color(159,39,51),Color(187,46,61),Color(107,33,43),Color(242,245,249)
+        for _,button in ipairs({accept,reject}) do button:SetVisible(false);button:SetEnabled(false) end
+        accept.Paint=function(self,w,h)
+            local color=self.HVMRevealUnavailable and disabledRed or (self:IsEnabled() and self:IsHovered() and hoverRed or red)
+            HVM.UI.AngularPanel(0,0,w,h,color)
+            draw.SimpleText(self.HVMText or "СТАТЬ МОНСТРОМ","HVM.UI.Body",w/2,h/2,white,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        end
+        local motionDuration=math.min(.55,revealSeconds)
+        local function place(button,x,y,w,h)
+            -- Independent centered bounds, rounded once for Derma. Once the
+            -- entrance settles there is no further layout work until a resize.
+            w,h=math.floor(w+.5),math.floor(h+.5)
+            x,y=math.floor(x-w/2+.5),math.floor(y-h/2+.5)
+            if button.HVMLayoutX~=x or button.HVMLayoutY~=y or button.HVMLayoutW~=w or button.HVMLayoutH~=h then
+                button.HVMLayoutX,button.HVMLayoutY,button.HVMLayoutW,button.HVMLayoutH=x,y,w,h
+                button:SetPos(x,y);button:SetSize(w,h)
+            end
+        end
         revealPanel.Think=function(self)
             local w,h=ScrW(),ScrH()
             local elapsed=RealTime()-revealStarted
-            local opacity=math.Clamp((elapsed-revealSeconds+1.0)/1.0,0,1)
-            opacity=opacity*opacity*(3-2*opacity)
-            local compact=math.min(1,h/780)
-            local top=math.min(h-106*compact, h*.57+130*compact)+(1-opacity)*22*compact
-            accept:SetPos(w/2-145,top);accept:SetSize(290,54*compact)
-            reject:SetPos(w/2-85,top+62*compact);reject:SetSize(170,38*compact)
-            accept:SetAlpha(255*opacity);reject:SetAlpha(255*opacity)
+            local settled=elapsed>=revealSeconds
+            local reduced=HVM.Config.UI.ReducedMotion==true
+            local visible=settled or not reduced and elapsed>=revealSeconds-motionDuration
+            local progress=settled and 1 or motionDuration>0 and math.Clamp((elapsed-revealSeconds+motionDuration)/motionDuration,0,1) or 0
+            -- Ease-out-back: pop from .82, overshoot about 5%, settle at 1.
+            -- A repeated OPEN reuses RevealStarted for this nonce.
+            local t=progress-1
+            local scale=(settled or reduced) and 1 or .82+.18*(1+4*t*t*t+3*t*t)
+            local top,compact=reveal_top(h)
+            local width=math.min(290,math.max(1,(w-32)/1.06))
+            place(accept,w/2,top+27*compact,width*scale,54*compact*scale)
+            local opacity=progress*progress*(3-2*progress)
+            place(reject,w/2,top+(81+(1-opacity)*8)*compact,math.min(170,w-16),38*compact)
+            accept:SetAlpha(255);reject:SetAlpha(255*opacity)
+            accept:SetVisible(visible);reject:SetVisible(visible)
             local available=CurTime()<(tonumber(picker.SelectionEnds) or 0)
-            accept:SetEnabled(opacity>=1 and not picker.Submitting and available);reject:SetEnabled(opacity>=1 and not picker.Submitting and available)
+            local enabled=settled and not picker.Submitting and available
+            accept:SetEnabled(enabled);reject:SetEnabled(enabled)
+            accept.HVMRevealUnavailable=not available or picker.Submitting
             accept.HVMText=picker.Submitting and "ПРИНИМАЕМ…" or not available and "ОЖИДАЕМ СЕРВЕР…" or "СТАТЬ МОНСТРОМ"
         end
+        revealPanel:Think()
     end
     frame.Think = function()
         if revealUntil and picker.SelectionReady then open_classes() end
@@ -351,7 +400,9 @@ local function create_frame()
         return side.ID~=picker.AllowedSide
     end
     local function area()
-        return math.min(1120, ScrW()-40), math.max(210, math.min(680,ScrH()-176))
+        -- Assigned roles reserve a dedicated bottom deadline, separate from
+        -- the ability confirmation and status line (including low heights).
+        return math.min(1120, ScrW()-40), math.max(210, math.min(680,ScrH()-(assigned and 204 or 176)))
     end
     local function navigation(backAction)
         local width = math.min(1120,ScrW()-40)
@@ -380,8 +431,8 @@ local function create_frame()
     status:SetTextColor(theme.Danger)
     status:SetWrap(true)
     status:SetContentAlignment(5)
-    status:SetPos(20, ScrH()-44)
-    status:SetSize(ScrW()-40, 36)
+    status:SetPos(20, ScrH()-(assigned and 36 or 44))
+    status:SetSize(ScrW()-40,assigned and 32 or 36)
     status:SetZPos(100)
     status.Think = function(self) self:SetText(picker.StatusText or "") end
 
@@ -886,8 +937,8 @@ local function create_frame()
         frame:SetSize(ScrW(),ScrH())
         if IsValid(revealPanel) then revealPanel:SetSize(ScrW(),ScrH()) end
         content:SetSize(ScrW(),ScrH())
-        status:SetPos(20,ScrH()-44)
-        status:SetSize(ScrW()-40,36)
+        status:SetPos(20,ScrH()-(assigned and 36 or 44))
+        status:SetSize(ScrW()-40,assigned and 32 or 36)
         local stage, selected, statusText = picker.Stage, picker.SelectedClass, picker.StatusText
         picker.SlideUntil=0
         if stage=="details" and currentSide and HVM.Classes.Get(selected) then
@@ -992,7 +1043,7 @@ hook.Add("Think","HVM.TeamPicker.PhaseClose",function()
         if cfg.Enabled==true and (phase=="active" or phase=="preparation" or phase=="finished" or phase=="mapvote") then remove_frame() end
         return
     end
-    if phase=="mapvote" or not picker.IsAssignedOpen() and HVM.UI.HumanRevealVisible and HVM.UI.HumanRevealVisible() then remove_frame();return end
+    if phase=="mapvote" or HVM.UI.HumanRevealVisible and HVM.UI.HumanRevealVisible() then remove_frame();return end
     if not picker.IsAssignedOpen() then return end
     local frame=picker.Frame
     local deadline=tonumber(picker.SelectionEnds) or 0

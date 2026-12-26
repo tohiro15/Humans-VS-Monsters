@@ -259,6 +259,17 @@ assert db.execute("SELECT kills FROM hvm_player_stats WHERE steam_id='7656119800
 assert db.execute("SELECT high_seq,last_ack FROM hvm_storage_replica_local").fetchone()==seq
 force_outbox_error=False
 lua.execute('assert(write(p,{kills=1}));tick();assert(HVM.Storage.GetStatus().Pending==0 and remote.rows[p].kills==21)')
+# XP debit is a monotonic additive field: preserve it through local fallback,
+# unknown remote ACK and reconnect without applying a removal twice.
+lua.execute(r"""
+local s=HVM.Storage;assert(s.GetStatus().State=="online")
+local before=remote.rows[p].xp_debited or 0
+remote.offline=true;assert(write(p,{xp_debited=5}));tick()
+assert(s.GetStatus().Pending==1 and (remote.rows[p].xp_debited or 0)==before)
+remote.offline=false;tick();remote.loseAck=true;tick()
+assert(s.GetStatus().Pending==1 and remote.rows[p].xp_debited==before+5)
+tick();assert(s.GetStatus().Pending==0 and remote.rows[p].xp_debited==before+5)
+""")
 # Broken local journal detection cannot acknowledge across missing data.
 lua.execute('HVM.Config.Storage.Backend="sqlite";init();assert(write(p,{kills=1}));assert(write(q,{xp=1}))')
 high,ack=db.execute("SELECT high_seq,last_ack FROM hvm_storage_replica_local").fetchone()

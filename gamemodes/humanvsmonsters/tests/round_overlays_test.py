@@ -39,9 +39,9 @@ HVM.AdminDuty.IsAdministrative=function() return administrative==true end
 HVM.AdminDuty.IsSuspended=function() return suspended==true end
 fitCalls=0;HVM.UI.FitText=function(v) fitCalls=fitCalls+1;return v end
 HVM.UI.Artwork=function() return {IsError=function()return false end,Width=function()return 64 end,Height=function()return 64 end} end
-HVM.UI.PlayerModel=function(p)return "models/player/sample.mdl" end
+HVM.UI.PlayerModel=function()error("round portraits must not load a player model")end
 HVM.UI.ArtUV=function()return 0,0,1,1 end
-HVM.Classes.GetPortrait=function()return {Art="faction_humans"} end
+HVM.Classes.GetPortrait=function()error("round portraits must not load class art")end
 state={Phase="active",Round=3,HumanScore=1,MonsterScore=0,EndsAt=109}
 HVM.Round.GetState=function()return state end
 HVM.Round.GetRemaining=function(s)return math.max(0,s.EndsAt-now) end
@@ -65,7 +65,48 @@ surface={CreateFont=function(name,spec) fonts[name]=spec end,
 draw={NoTexture=function()end,RoundedBox=function(_,x,y,w,h,c)checkcolor(c);assert(w>0 and h>0);rects[#rects+1]={x,y,w,h}end,SimpleText=function(v,f,x,y,c,...)checkcolor(c);labels[#labels+1]={v=v,c=c,x=x,y=y,font=f}end,
     SimpleTextOutlined=function(v,f,x,y,c,...)checkcolor(c);labels[#labels+1]={v=v,c=c,x=x,y=y,font=f}end}
 function Material(path) return {IsError=function()return path:find("maps/thumb")~=nil end,Width=function()return 64 end,Height=function()return 64 end} end
+-- Native AvatarImage, stencil and panel lifecycle are observed independently.
+local avatarBinds,avatarPaints,rectangleClears=0,0,0
+local stencilEnabled=false
+local compare,pass,ref
+STENCIL_ALWAYS=1;STENCIL_EQUAL=2;STENCIL_REPLACE=3;STENCIL_KEEP=4
+render={ClearStencilBufferRectangle=function(x1,y1,x2,y2,value)
+        assert(x1>=0 and y1>=0 and x2<=ScrW() and y2<=ScrH() and x2>x1 and y2>y1 and value==0)
+        rectangleClears=rectangleClears+1
+    end,ClearStencil=function()error("full-screen stencil clear for one avatar")end,
+    SetStencilEnable=function(v)stencilEnabled=v end,
+    SetStencilWriteMask=function(v)assert(v==255)end,SetStencilTestMask=function(v)assert(v==255)end,
+    SetStencilReferenceValue=function(v)ref=v end,
+    SetStencilCompareFunction=function(v)compare=v end,
+    SetStencilPassOperation=function(v)pass=v end,
+    SetStencilFailOperation=function(v)assert(v==STENCIL_KEEP)end,
+    SetStencilZFailOperation=function(v)assert(v==STENCIL_KEEP)end}
+local oldPoly=surface.DrawPoly
+surface.DrawPoly=function(poly)
+    oldPoly(poly)
+    if stencilEnabled then assert(compare==STENCIL_ALWAYS and pass==STENCIL_REPLACE and ref==1 and #poly==28) end
+end
+function AvatarCounts() return avatarBinds,avatarPaints,rectangleClears end
+function StencilClean() return not stencilEnabled end
 local methods={}
+function methods:SetPaintedManually(v)self.manual=v end
+function methods:SetSteamID(id,size)
+    assert(self.kind=="AvatarImage" and (size==64 or size==184) and #id==17 and id:match("^%d+$"))
+    self.steam=id;self.resolution=size;avatarBinds=avatarBinds+1
+end
+function methods:SetPlayer() error("must use SteamID snapshot, not mutable entity") end
+function methods:SetAlpha(a)self.alpha=a end
+function methods:LocalToScreen(x,y)
+    local p=self
+    while p do x,y=x+p.x,y+p.y;p=p.parent end
+    return x,y
+end
+function methods:PaintManual()
+    assert(self.manual and self.steam and not self.mouse and not self.keyboard)
+    assert(stencilEnabled and compare==STENCIL_EQUAL and pass==STENCIL_KEEP and ref==1)
+    assert(self.w==self.h and self.alpha>=0 and self.alpha<=255)
+    avatarPaints=avatarPaints+1
+end
 for _,name in ipairs({"SetTitle","ShowCloseButton","SetDraggable","SetSizable","SetDeleteOnClose","SetText","SetZPos"}) do
     methods[name]=function()end
 end
@@ -92,7 +133,7 @@ vgui={Create=function(kind,parent)
     return p
 end}
 function paint(p)
-    if not p.valid or not p.visible then return end
+    if not p.valid or not p.visible or p.manual then return end
     if p.Paint then p:Paint(p.w,p.h) end
     for _,child in ipairs(p.children) do paint(child) end
 end
@@ -103,7 +144,7 @@ end
 function drawhud()
     labels={};run("HUDPaint")
 end
-function render(p) labels={};rects={};paint(p)end
+function render_frame(p) labels={};rects={};paint(p);assert(StencilClean())end
 function label(text) for _,r in ipairs(labels) do if r.v==text then return r end end end
 function mark(card,id) return card.Stamps[id] end
 function active_stamps(f)
@@ -137,36 +178,93 @@ state.Phase="finished";state.EndsAt=now+15;ply.participant=true
 step(.11);assert(not HVM.RoundUI.ResultFrame)
 labels={};run("PostDrawHUD");assert(has("Раунд завершён") and not has("Победа людей") and HVM.RoundUI.IsOverlayActive())
 ply.participant=false;now=now+.001;labels={};run("PostDrawHUD");assert(not has("Раунд завершён") and not HVM.RoundUI.IsOverlayActive());ply.participant=true
-result={Round=3,EndsAt=state.EndsAt,Winner="humans",HumanScore=1,MonsterScore=0,Personal={
-    Survival=240,Points=125,Kills=2,Damage=77,Healing=35,Revives=4,Repairs=8,Deaths=1},
+result={Round=3,EndsAt=state.EndsAt,Winner="humans",HumanScore=1,MonsterScore=0,PersonalTeam="humans",Personal={
+    Survival=240,Points=125,Kills=2,Damage=77,Healing=35,Revives=4,Repairs=8,Deaths=1},XP={Amount=90,LevelBefore=1,LevelAfter=3},
     MVP={Name="Люмен",Team="humans",SteamID64=ply.id,Points=125,Survival=240,Kills=2},
     Top={{Name="Люмен",Team="humans",SteamID64=ply.id,Points=125,Survival=240,Kills=2},
-    {Name="Разлом",Team="monsters",SteamID64=other.id,Points=110,Survival=220,Kills=3}},
+    {Name="Разлом",Team="monsters",SteamID64=other.id,Points=110,Survival=220,Kills=3},
+    {Name="Offline",Team="humans",SteamID64="76561198000000003",Points=90},
+    {Name="Bot1",Team="monsters",SteamID64="",Points=70},
+    {Name="Bot2",Team="monsters",SteamID64="0",Points=60}},
     -- Exact minimal V2 wire award shape: no Points, Kills or Survival.
     Awards={{Kind="survival",Name="Люмен",Team="humans",SteamID64=ply.id,Value=240},
-        {Kind="damage",Name="Разлом",Team="monsters",SteamID64=other.id,Value=77}}}
+        {Kind="damage",Name="Разлом",Team="monsters",SteamID64=other.id,Value=77},
+        {Kind="revives",Name="Offline",Team="humans",SteamID64="76561198000000003",Value=4},
+        {Kind="kills",Name="Bot1",Team="monsters",SteamID64="",Value=3},
+        {Kind="healing",Name="Bot2",Team="humans",SteamID64="0",Value=15}}}
+ply.team=2 -- received human role must win over the current monster team
 ply.alive=false -- participant may be already in spectator mode
 step(.11);local f=HVM.RoundUI.ResultFrame
 assert(IsValid(f) and f.visible and f.mouse and not f.keyboard)
-render(f);assert(has("Победа людей"),"winner title immediately visible, no blank fade")
+local binds,painted=AvatarCounts()
+assert(binds==7 and painted==0 and f.PersonalTeam=="humans" and #f.Awards==5)
+local ownMVP=f.SteamAvatars.mvp;local ownLeader=f.SteamAvatars.humans1;local offline=f.SteamAvatars.humans2
+assert(ownMVP.steam==ply.id and ownMVP.resolution==184 and ownLeader.steam==ply.id)
+assert(offline.steam=="76561198000000003" and f.SteamAvatars.monsters1.steam==other.id)
+assert(not f.SteamAvatars.monsters2 and not f.SteamAvatars.monsters3)
+assert(f.TeamRows.monsters[2].Face.Avatar==nil and f.TeamRows.monsters[3].Face.Avatar==nil)
+local awardAvatar=f.SteamAvatars["award:survival"]
+assert(awardAvatar.steam==ply.id and f.SteamAvatars["award:damage"].steam==other.id)
+assert(f.SteamAvatars["award:revives"].steam=="76561198000000003")
+assert(not f.SteamAvatars["award:kills"] and not f.SteamAvatars["award:healing"])
+for i,r in ipairs(f.Awards) do
+ local left=f.Left+(i-1)*f.ContentW/5;local right=left+f.ContentW/5
+ assert(r.Face.X>=left and r.Face.X+r.Face.Size<r.TextX and r.TextX<right)
+ assert(r.Face.Y>f.AwardsY and r.Face.Y+r.Face.Size<f.LeadersY)
+end
+render_frame(f);assert(has("Победа людей"),"winner title immediately visible, no blank fade")
 local made=created;step(.11);assert(HVM.RoundUI.ResultFrame==f and created==made)
-step(.5);render(f);assert(has("Победа людей") and not has("ТВОИ РЕЗУЛЬТАТЫ"))
-step(1.3);render(f);assert(has("ТВОИ РЕЗУЛЬТАТЫ"))
-f.SkipButton:DoClick();render(f);assert(has("ТВОИ РЕЗУЛЬТАТЫ") and has("125") and has("04:00") and has("ИГРОК РАУНДА") and has("Лидеры команд") and has("Это ты!") and has("Люмен (ты)"))
+step(.5);render_frame(f);assert(has("Победа людей") and not has("ТВОИ РЕЗУЛЬТАТЫ"))
+step(1.3);render_frame(f);assert(has("ТВОИ РЕЗУЛЬТАТЫ"))
+f.SkipButton:DoClick();render_frame(f);assert(has("ТВОИ РЕЗУЛЬТАТЫ") and has("125") and has("04:00") and has("ИГРОК РАУНДА") and has("Лидеры команд") and has("Это ты!") and has("Люмен (ты)"))
 assert(has("Номинации раунда") and has("Стойкий выживший") and has("77 HP"))
 assert(label("СЛЕДУЮЩИЙ ЭТАП").x>f.Left+f.ContentW*.5 and f.ClassButton.x==f.Left, "timer right, action left")
 local human,monster=label("01"),label("00");assert(human.font==HVM.RoundUI.Font("Heading") and monster.font==HVM.RoundUI.Font("Heading") and human.c.b>human.c.r and monster.c.r>monster.c.b and human.y<f.PersonalY and monster.y<f.PersonalY)
 assert(#sends==0 and state.Phase=="finished","skip must be purely visual")
-result.Personal=nil;step(.12);render(f);assert(has("Личные данные раунда недоступны."))
-result.Personal={Survival=240,Points=125,Kills=2,Damage=77};step(.12);render(f)
+local initialBinds,initialPaints,initialClears=AvatarCounts()
+assert(initialBinds==7 and initialPaints>=7 and initialClears==initialPaints*2)
+for i=1,300 do render_frame(f) end
+local afterBinds,afterPaints=AvatarCounts()
+assert(afterBinds==initialBinds and afterPaints==initialPaints+7*300,"cached panels paint once per visible portrait")
+assert(f.SteamAvatars.mvp==ownMVP and f.SteamAvatars.humans2==offline)
+
+assert(has("+90 XP за раунд") and has("Уровень 1 → 3"))
+result.Personal=nil;step(.12);assert(f.SteamAvatars.mvp==ownMVP and f.SteamAvatars.humans1==ownLeader and AvatarCounts()==7);render_frame(f);assert(has("Личные данные раунда недоступны."))
+result.Personal={Survival=240,Points=125,Kills=2,Damage=77};step(.12);render_frame(f)
+-- The monster gets real combat metrics, not human-specific time/heal/revive;
+-- even if the player now has a human live team and the wire includes survival.
+local priorMVP=f.SteamAvatars.mvp
+result.PersonalTeam="monsters";result.Personal={Survival=987,Points=125,Kills=7,Damage=77,Deaths=2,Healing=35,Revives=4,Repairs=8}
+result.MVP.Team="monsters";result.MVP.Survival=987;ply.team=1
+step(.12);render_frame(f)
+assert(f.PersonalTeam=="monsters" and #f.PersonalExtra==0 and f.PersonalMetrics[1][1]=="Kills" and f.PersonalMetrics[4][1]=="Deaths")
+assert(not has("Время выживания") and not has("16:27") and has("Смерти") and not has("Лечение: 35"))
+assert(f.SteamAvatars.mvp==priorMVP and f.SteamAvatars["award:survival"]==awardAvatar and AvatarCounts()==7)
+-- Legacy snapshots derive the role from snapshot identity, not current team.
+result.PersonalTeam=nil;result.MVP.Team="humans";result.MVP.Survival=240;ply.team=2
+result.Personal={Survival=240,Points=125,Kills=2,Damage=77}
+step(.12);render_frame(f);assert(f.PersonalTeam=="humans" and has("Время выживания") and has("04:00"))
+result.PersonalTeam="humans";step(.12)
 assert(has("Номинации раунда"))
-result.MatchFinal=true;result.HumanScore=1;result.MonsterScore=2
-step(.12);render(f)
+local previousOpened=f.Opened
+result.MatchFinal=true;result.HumanScore=1;result.MonsterScore=2;result.MatchXP={Amount=30,LevelBefore=3,LevelAfter=4}
+state.EndsAt=state.EndsAt+1;result.EndsAt=state.EndsAt
+step(.12);render_frame(f)
+assert(HVM.RoundUI.ResultFrame==f and f.Opened==previousOpened and has("+90 XP за раунд   ·   +30 XP за матч") and has("Уровень 1 → 4"))
 assert(has("МАТЧ · ЗАВЕРШЁН") and has("Монстры победили в матче") and has("ИТОГОВЫЙ СЧЁТ") and has("Последний раунд: Победа людей") and has("01") and has("02"))
 assert(not f.ClassButton.visible and f.SideButton==nil)
 assert(has("ГОЛОСОВАНИЕ ЗА КАРТУ") and has("Начнётся через"))
 result.MatchFinal=false;step(.12)
 screenW,screenH=960,540;step(.12);assert(f.w==960 and f.h==540 and f.SkipVisual and HVM.RoundUI.ResultFrame==f)
+assert(f.SteamAvatars.mvp==ownMVP and f.SteamAvatars.humans2==offline and AvatarCounts()==7)
+assert(ownMVP.w==ownMVP.h and ownMVP.w==f.MVP.Face.Size and f.SteamAvatars["award:survival"]==awardAvatar)
+for i,r in ipairs(f.Awards) do
+ local left=f.Left+(i-1)*f.ContentW/5;local right=left+f.ContentW/5
+ assert(r.Face.X>=left and r.Face.X+r.Face.Size<r.TextX and r.TextX<right)
+ assert(r.Face.Y+r.Face.Size<f.LeadersY)
+end
+
+render_frame(f);assert(has("+90 XP за раунд") and label("+90 XP за раунд").y<f.MVPY and f.FooterY<f.h)
 HVM.Chat.IsOpen=true;step(.12);assert(f.visible==false and f.mouse==false)
 HVM.Chat.IsOpen=false;step(.12);assert(f.visible==true and f.mouse==true and f.keyboard==false)
 samPanel=vgui.Create("SAM.Frame");sam={menu={get=function()return samPanel end}};step(.12);assert(not f.visible and not f.mouse);drawhud();assert(#labels==0)
@@ -174,23 +272,28 @@ samPanel:SetVisible(false);step(.12);assert(f.visible and not f.keyboard and HVM
 administrative=true;step(.12);assert(not IsValid(f) and not HVM.RoundUI.ResultFrame)
 administrative=false;step(.12);f=HVM.RoundUI.ResultFrame;assert(IsValid(f))
 state.Phase="mapvote";state.EndsAt=now+30
-step(.12);assert(not IsValid(f) and not HVM.RoundUI.ResultFrame)
+step(.12);assert(not IsValid(f) and not HVM.RoundUI.ResultFrame and not IsValid(ownMVP) and not IsValid(offline) and not IsValid(awardAvatar))
 vote={VoteID=42,EndsAt=state.EndsAt,AllVoted=false,Eligible=3,OwnChoice=0,
     Options={{Map="gm_a",Title="Карта A",Votes=1,Stamps={{SteamID64=other.id,Name="Разлом",Team="monsters",X=.31,Y=.45}}},
     {Map="gm_b",Title="Карта B",Votes=0,Stamps={}}}}
 step(.12);f=HVM.RoundUI.VoteFrame
 assert(IsValid(f) and f.visible and not f.keyboard and f.Total==1 and #f.Cards==2)
 local c,d=f.Cards[1],f.Cards[2]
-render(f);assert(has("Выберите карту") and has("Карта A") and has("Карта B"))
-local measured=fitCalls;for i=1,300 do render(f) end;assert(fitCalls==measured,"stable vote Paint must not measure text")
-local originalOther=mark(c,other.id);assert(IsValid(originalOther))
+render_frame(f);assert(has("Выберите карту") and has("Карта A") and has("Карта B"))
+local measured=fitCalls;for i=1,300 do render_frame(f) end;assert(fitCalls==measured,"stable vote Paint must not measure text")
+local originalOther=mark(c,other.id);assert(IsValid(originalOther) and IsValid(originalOther.Avatar))
+local otherAvatar=originalOther.Avatar
+assert(otherAvatar.steam==other.id and otherAvatar.manual and not otherAvatar.mouse)
+local stableBinds=AvatarCounts();for i=1,300 do render_frame(f) end
+assert(AvatarCounts()==stableBinds and originalOther.Avatar==otherAvatar)
+
 c.cursorX,c.cursorY=c.w*.25,c.h*.65;c:DoClick()
 assert(#sends==1 and sends[1].index==1 and math.abs(sends[1].x-.25)<.001 and math.abs(sends[1].y-.65)<.001)
 assert(active_stamps(f)==2 and IsValid(mark(c,ply.id)) and f.Total==1 and not c.Selected)
-local selfPanel=mark(c,ply.id);c.cursorX,c.cursorY=c.w*.38,c.h*.50;c:DoClick()
-assert(#sends==1 and mark(c,ply.id)==selfPanel and active_stamps(f)==2)
+local selfPanel=mark(c,ply.id);local selfAvatar=selfPanel.Avatar;assert(selfAvatar.steam==ply.id);local ownBinds=AvatarCounts();c.cursorX,c.cursorY=c.w*.38,c.h*.50;c:DoClick()
+assert(#sends==1 and mark(c,ply.id)==selfPanel and selfPanel.Avatar==selfAvatar and AvatarCounts()==ownBinds and active_stamps(f)==2)
 d.cursorX,d.cursorY=d.w*.8,d.h*.4;d:DoClick()
-assert(#sends==1 and not IsValid(mark(c,ply.id)) and IsValid(mark(d,ply.id)) and f.Total==1)
+assert(#sends==1 and not IsValid(mark(c,ply.id)) and not IsValid(selfAvatar) and IsValid(mark(d,ply.id)) and f.Total==1)
 step(.25);assert(#sends==2 and sends[2].index==2 and math.abs(sends[2].x-.8)<.001)
 vote.OwnChoice=2;vote.OwnX=.8;vote.OwnY=.4;vote.Options[2].Votes=1
 vote.Options[2].Stamps={{SteamID64=ply.id,Name="Люмен",Team="humans",X=.8,Y=.4}}
@@ -201,15 +304,18 @@ local x,y=own:GetPos();assert(x>=0 and y>=88*f.S-1 and x+own.w<=d.w+1 and y+own.
 assert(mark(d,ply.id)==own and f.Total==2)
 step(.25);step(1.1);x,y=own:GetPos();assert(x>0 and y<d.h-own.h,"unaccepted optimistic marker must revert")
 vote.AllVoted=true;vote.EndsAt=now+5;vote.Eligible=2;state.EndsAt=vote.EndsAt
-step(.12);render(f);assert(has("Все проголосовали · смена карты через 5 с"))
+step(.12);render_frame(f);assert(has("Все проголосовали · смена карты через 5 с"))
 local deadline=vote.EndsAt;c.cursorX,c.cursorY=c.w*.66,c.h*.5;c:DoClick();assert(vote.EndsAt==deadline and f.Total==2)
+local beforeResize=AvatarCounts()
 screenW,screenH=2560,1080;step(.12);assert(f.w==2560 and f.h==1080 and #f.Cards==2)
-render(f);assert(has("Выберите карту"))
+assert(mark(c,other.id).Avatar==otherAvatar and AvatarCounts()==beforeResize)
+
+render_frame(f);assert(has("Выберите карту"))
 HVM.Scoreboard.Frame={valid=true};step(.12);assert(not f.visible and not f.mouse)
 HVM.Scoreboard.Frame=nil;step(.12);assert(f.visible and not f.keyboard)
 samPanel:SetVisible(true);step(.12);assert(not f.visible and not f.mouse);local before=#sends;c:DoClick();assert(#sends==before)
 samPanel:SetVisible(false);step(.12);assert(f.visible and not f.keyboard and HVM.RoundUI.VoteFrame==f)
-step(5.2);assert(not IsValid(f) and not HVM.RoundUI.VoteFrame)
+step(5.2);assert(not IsValid(f) and not HVM.RoundUI.VoteFrame and not IsValid(otherAvatar))
 state.Phase="active";step(.12);assert(not HVM.RoundUI.VoteFrame)
 -- No modal shown for staff and never for current-map or missing snapshots.
 state.Phase="mapvote";vote.EndsAt=now+10;vote.Options[1].Map="current_map"

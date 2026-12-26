@@ -73,3 +73,23 @@ references=re.findall(r"art:'([^']+)'",html)
 assert references and set(references)=={name+".jpg" for name in EXPECTED}
 assert all((ART/name).is_file() for name in references)
 print("PASS: five actual 1024x1536 baseline JPEG Q96/4:4:4 hashes, canonical legacy aliases, custom PNG/JPEG, client resources and original preview links")
+
+# Optional original animation dependencies: no client download for a missing
+# server mount; when present, request only Workshop IDs, never repackage files.
+resources=(GM/"core/sv_resources.lua").read_text("utf-8-sig")
+lua.execute(r"""
+HVM.Config={Rounds={Enabled=true,Downed={Enabled=true,Animation={Enabled=true}}}}
+workshop={};warnings=0;infos=0
+resource.AddWorkshop=function(id)workshop[#workshop+1]=id end
+file={Exists=function(path,realm)assert(path=="models/player/wiltos/anim_extension_l4d.mdl" and realm=="GAME");return mounted end}
+HVM.Log={Warn=function()warnings=warnings+1 end,Info=function()infos=infos+1 end}
+""")
+lua.execute(resources);lua.execute(resources)
+lua.execute("assert(#workshop==0 and warnings==1);mounted=true")
+lua.execute(resources);lua.execute(resources)
+lua.execute('assert(#workshop==3 and workshop[1]=="2916561591" and workshop[2]=="2917050373" and workshop[3]=="1540221855" and warnings==2);wOS={DynaBase={GetSource=function(_,name)assert(name=="L4D Extension");return {} end}}')
+lua.execute(resources);lua.execute(resources)
+lua.execute("assert(#workshop==3 and infos==1 and warnings==2);HVM.Config.Rounds.Downed.Animation.Enabled=false;HVM.Assets._DownedWorkshopSent=nil")
+lua.execute(resources);lua.execute(resources)
+lua.execute("assert(#workshop==3 and infos==1 and warnings==2 and HVM.Assets._DownedWorkshopSent==nil)")
+print("PASS: original wOS Workshop dependencies requested only on server mount and startup diagnostics distinguish missing source")

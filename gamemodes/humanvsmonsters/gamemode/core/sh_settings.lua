@@ -10,7 +10,7 @@ local function read(path, shared)
     return value
 end
 for key,path in pairs({General="general.lua",Teams="gameplay/teams.lua",
-    MonsterSlots="gameplay/monster_slots.lua",Progression="gameplay/progression.lua",Rounds="gameplay/rounds.lua",
+    MonsterSlots="gameplay/monster_slots.lua",Rounds="gameplay/rounds.lua",
     Administration="gameplay/administration.lua",
     QMenu="gameplay/qmenu.lua",Building="gameplay/building.lua",Chat="gameplay/chat.lua",
     FallDamage="gameplay/fall_damage.lua",Fear="gameplay/fear.lua",
@@ -34,6 +34,14 @@ local visual = read("ui/theme.lua",true)
 assert(istable(visual.Theme) and istable(visual.Fonts),"HVM: theme must contain Theme and Fonts tables")
 config.UI.Theme,config.UI.Fonts = visual.Theme,visual.Fonts
 if SERVER then
+    config.Progression = read("server/progression.lua",false)
+    -- Live reward rates are fully deployment-private; no client or Git distribution.
+    local privateProgression=HVM.LuaRoot.."config/server/progression.local.lua"
+    if file.Exists(privateProgression,"LUA") then
+        local ok,private=pcall(include,privateProgression)
+        if ok and istable(private) then config.Progression=private
+        else ErrorNoHalt("[HVM] Private progression configuration rejected; XP disabled.\n") end
+    end
     config.Storage = read("server/storage.lua",false)
     -- A deployment-local server-only override is never sent with AddCSLuaFile
     -- and is gitignored. Errors are sanitized and force local storage.

@@ -36,10 +36,13 @@ local function header(ply,id,base,omitTime)
         local n=tonumber(ply:sam_get_play_time())
         if n and n==n and n>=0 and n<math.huge then playTime=uint(n) end
     end
+    local effectiveXP=stats.EffectiveXP(base)
+    local progression=effectiveXP and HVM.Progression and HVM.Progression.DescribeXP(effectiveXP)
     return {nickname=clean_text(ply:Nick(),96),rank=clean_text(rank,64),
         team=clean_text(cfg and cfg.Name or "Наблюдатель",64),className=clean_text(class and class.Name or "",96),
         steamID=clean_text(ply:SteamID(),32),steamID64=id,
-        playSeconds=playTime or base and uint(base.play_seconds),xp=base and uint(base.xp),level=0}
+        playSeconds=playTime or base and uint(base.play_seconds),xp=effectiveXP,level=progression and progression.level,
+        levelXP=progression and progression.levelXP,nextLevelXP=progression and progression.nextLevelXP,maxLevel=progression and progression.maxLevel}
 end
 local function chance_for(ply,base)
     local chance=HVM.Round and HVM.Round.ProfileChance and HVM.Round.ProfileChance(ply)
@@ -127,6 +130,6 @@ function stats.Show(ply)
     if not base then ply:ChatPrint("Статистика временно недоступна.");return end
     local chance=chance_for(ply,base)
     local probability=chance.percent and tostring(chance.percent).."%" or "пока недоступен"
-    ply:ChatPrint("Опыт: "..base.xp.." XP | Раундов без монстра: "..(chance.waitRounds or 0).." | Прогноз следующего раунда: "..probability)
+    ply:ChatPrint("Опыт: "..stats.EffectiveXP(base).." XP | Раундов без монстра: "..(chance.waitRounds or 0).." | Прогноз следующего раунда: "..probability)
 end
 concommand.Add("hvm_stats",function(ply) stats.Show(ply) end)

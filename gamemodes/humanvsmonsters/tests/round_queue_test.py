@@ -218,6 +218,43 @@ assert(round.GetState().Phase=='active' and p:Team()==2)
 """)
 print("PASS: bots auto-confirm valid default class; real humans never auto-confirm")
 
+# Live regression: one real player and four bots, after refusal/replacement
+# and after a previous hunt, exactly the final human gets the full reveal.
+for refused in (True,False):
+    r=runtime("HVM.Config.Rounds.Roles.HumanRevealSeconds=3")
+    r.globals().refused=refused
+    r.execute(r"""
+local round=HVM.Round
+local human=make(1,1,false)
+for i=2,5 do make(i,1,true) end
+round.Driver.Initialize();tick(100)
+if not refused then round.Roles.Covered[round.Roles.Identity(human)]=true end
+tick(102);commit_all();tick(102.1)
+local priorNonce
+if refused then
+ local selectedPlayer,assignment=selected();assert(selectedPlayer==human and assignment.Status=="selecting_monster" and human.picker)
+ priorNonce=assignment.Nonce
+ assert(round.DeclineMonsterAssignment(human,priorNonce));assert(not human.picker)
+ assert(not round.ChooseAssignedMonster(human,"monster",{},priorNonce))
+end
+for i=1,25 do
+ if round.GetState().PrepStage=="reveal" then break end
+ tick(102.1+i*.1);commit_all()
+end
+local reveal=round.GetState();local record=round.GetParticipant(human)
+assert(reveal.Phase=="preparation" and reveal.PrepStage=="reveal" and math.abs(reveal.EndsAt-now-3)<.001)
+assert(record and record.Team==1 and record.Status=="alive" and human:Alive() and human:Team()==1 and not human.picker)
+assert(human.nw["HVM.Round.Participant"]==true and human.nw["HVM.Round.Team"]==1 and human.nw["HVM.Round.Status"]=="alive")
+assert(not human.nw["HVM.Round.Blackout"] and not human.nw["HVM.Round.HuntLocked"])
+local bot,botRec=selected();assert(bot:IsBot() and botRec.Team==2 and botRec.Status=="waiting_monster" and not bot:Alive())
+assert(bot.nw["HVM.Round.Team"]==2 and bot.nw["HVM.Round.Status"]=="waiting_monster")
+assert(markerPublished==0 and not round.GetMonsterAssignment(human))
+if priorNonce then assert(not round.ChooseAssignedMonster(human,"monster",{},priorNonce)) end
+tick(reveal.EndsAt-.01);assert(round.GetState().PrepStage=="reveal")
+tick(reveal.EndsAt);assert(round.GetState().PrepStage=="grace" and markerPublished==1)
+""")
+print("PASS: one real retained/refused human and four bots, final replicated role, no stale assignment, uninterrupted 3s reveal before grace")
+
 for leaving_side,expected in ((1,'idle'),(2,'active')):
     r=runtime()
     r.globals().leavingSide=leaving_side
@@ -293,11 +330,11 @@ local human; for _,q in ipairs(players) do if q~=p then human=q end end
 if forced then assert(round.AdminEndRound()) end
 tick(round.GetState().EndsAt)
 assert(round.GetState().Phase=='finished')
-assert((human.xp or 0)==((forced or missingRun) and 0 or 50))
+assert(not human.xp and (round.GetParticipant(human).RiskSurvived==true)==(not forced and not missingRun))
 assert(not p.xp)
-tick(now+.1);assert((human.xp or 0)==((forced or missingRun) and 0 or 50))
+tick(now+.1);assert(not human.xp and (round.GetParticipant(human).RiskSurvived==true)==(not forced and not missingRun))
 """)
-print("PASS: natural hunt rewards risk exactly once; forced administrative end does not grant XP")
+print("PASS: driver marks natural competitive risk exactly once without direct XP credit; forced and missing runs denied")
 
 # A removed human class must never resurrect the previous monster role.
 r=runtime()
@@ -693,16 +730,20 @@ assert(p:Team()==1 and p:Alive())
 """)
 print("PASS: ACTIVE freeze keeps exact body, unfreeze resumes it, jail exits participation, frozen boundary defers until SAM releases")
 
-for allow in (False,True):
+for allow,allowXP in ((False,False),(True,False),(True,True)):
     r=runtime()
     r.globals().allowBots=allow
+    r.globals().allowXP=allowXP
+    r.globals().HVM.Config.Progression=r.execute((ROOT.parent/"tests/fixtures/progression.lua").read_text("utf-8-sig"))
     r.execute(r"""
 function SysTime()return now end
 timer.Create=function()end
 concommand={Add=function()end}
-HVM.Config.Progression={RecordBotRounds=allowBots}
+HVM.Config.Progression.RecordBotRounds=allowBots;HVM.Config.Progression.RewardBotRounds=allowXP
+for key,reward in pairs(HVM.Config.Progression.Rewards) do if key~="RiskSurvived" then reward.Rate=0 end end
 """)
     r.execute((ROOT/'storage/sv_storage.lua').read_text('utf-8-sig'))
+    r.execute((ROOT/'players/sv_progression.lua').read_text('utf-8-sig'))
     r.execute((ROOT/'players/sv_stats.lua').read_text('utf-8-sig'))
     r.execute(r"""
 local round=HVM.Round
@@ -718,9 +759,9 @@ local human;for _,q in ipairs(players) do if q~=p and not q:IsBot() then human=q
 assert(round.GetParticipant(human).HVMStatsRun.Competitive==allowBots)
 tick(round.GetState().EndsAt)
 local record=HVM.Stats.Records[human:SteamID64()]
-assert(record and (record.Pending.xp or 0)==(allowBots and 50 or 0), "allow="..tostring(allowBots).." actual="..tostring(record and record.Pending.xp).." risk="..tostring(round.GetParticipant(human) and round.GetParticipant(human).Risk).." status="..tostring(round.GetParticipant(human) and round.GetParticipant(human).Status))
+assert(record and (record.Pending.xp or 0)==(allowBots and allowXP and HVM.Config.Progression.Rewards.RiskSurvived.Rate or 0), "allow="..tostring(allowBots).." actual="..tostring(record and record.Pending.xp).." risk="..tostring(round.GetParticipant(human) and round.GetParticipant(human).Risk).." status="..tostring(round.GetParticipant(human) and round.GetParticipant(human).Status))
 """)
-print("PASS: actual Stats.RoundStarted competitive marker denies mixed-bot risk XP by default, explicit opt-in permits")
+print("PASS: actual Stats.RoundStarted competitive marker denies mixed-bot risk XP unless both flags allow; exact synthetic config reward without activity")
 
 r=runtime()
 r.execute(r"""
@@ -736,3 +777,48 @@ tick(round.GetState().EndsAt)
 assert(round.GetState().Phase=="finished" and round.GetState().PlannedRounds==2 and not round.Driver.LastFinal)
 """)
 print("PASS: restricted participant excluded from remaining dynamic match coverage")
+
+for mode,active in (("round",False),("round",True),("match",True),("promote",True)):
+    r=runtime()
+    r.globals().mode=mode
+    r.globals().qualified=active
+    r.globals().HVM.Config.Progression=r.execute((ROOT.parent/"tests/fixtures/progression.lua").read_text("utf-8-sig"))
+    r.execute(r"""
+function SysTime()return now end
+timer.Create=function()end
+concommand={Add=function()end}
+HVM.Config.Progression.MatchMinRounds=1
+""")
+    r.execute((ROOT/'storage/sv_storage.lua').read_text('utf-8-sig'))
+    r.execute((ROOT/'players/sv_progression.lua').read_text('utf-8-sig'))
+    r.execute((ROOT/'players/sv_stats.lua').read_text('utf-8-sig'))
+    r.execute((ROOT/'rounds/sv_round_metrics.lua').read_text('utf-8-sig'))
+    r.execute(r"""
+local round=HVM.Round
+local a,b=make(1,1,false),make(2,1,false)
+for _,q in ipairs({a,b}) do local record=HVM.Stats.Track(q);record.Base={} end
+round.Space.RecordRisk=function(m,records)for p,rec in pairs(records) do if rec.Team==1 then rec.Risk=true end end end
+round.Driver.Initialize();tick(100);tick(102);tick(102.1)
+local monster,rec=selected();assert(accept_choose(monster,rec.Nonce))
+settle_grace(103);finish_grace()
+local human=monster==a and b or a
+if qualified then round.RecordDamage(human,monster,10) end
+if mode=="match" then assert(round.AdminEndMatch()) else assert(round.AdminEndRound()) end
+tick(now+.1);assert(round.GetState().Phase=="finished")
+local record=HVM.Stats.Records[human:SteamID64()]
+local hrec=round.GetParticipant(human)
+assert(record.Pending.human_rounds_won==1 and hrec.HVMStatsRun.Finalized and not hrec.RiskSurvived)
+assert(((hrec.XPAward or 0)>0)==qualified)
+if not qualified then assert((record.Pending.xp or 0)==0) end
+local xp=record.Pending.xp or 0
+if mode=="promote" then
+    assert(round.AdminEndMatch())
+    assert(record.Pending.human_rounds_won==1 and record.Pending.matches_won==1)
+    assert((record.Pending.xp or 0)>=xp and not round.AdminEndMatch())
+elseif mode=="match" then
+    assert(record.Pending.matches_won==1)
+else assert(not record.Pending.matches_won) end
+local old=record.Pending.xp or 0;tick(now+.1)
+assert(record.Pending.human_rounds_won==1 and (record.Pending.xp or 0)==old)
+""")
+print("PASS: actual manual ACTIVE endround/endmatch/promotion settle once; earned XP only, no instant/forced risk XP")

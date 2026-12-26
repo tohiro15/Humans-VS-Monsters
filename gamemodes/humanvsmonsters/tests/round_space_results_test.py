@@ -243,7 +243,7 @@ lua.execute(r'''
 sent={};sentNames={};packet=nil;receivers={}
 local function write(t,v,bits)packet[#packet+1]={t=t,v=v,bits=bits}end
 net={
- Start=function(name)assert(name=="HVM.Round.ResultsV2" or name=="HVM.Round.MatchResultsV3");packet={};packetName=name end,
+ Start=function(name)assert(name=="HVM.Round.ResultsV5" or name=="HVM.Round.MatchResultsV5");packet={};packetName=name end,
  WriteString=function(v)write("s",v)end,
  WriteBool=function(v)write("b",v)end,
  WriteUInt=function(v,bits)
@@ -252,7 +252,7 @@ net={
  end,
  WriteFloat=function(v)write("f",v)end,
  Send=function(p)sent[p]=packet;sentNames[p]=packetName end,
- Receive=function(name,fn)assert(name=="HVM.Round.Results" or name=="HVM.Round.ResultsV2" or name=="HVM.Round.MatchResultsV3");receivers[name]=fn end,
+ Receive=function(name,fn)assert(name=="HVM.Round.Results" or name=="HVM.Round.ResultsV2" or name=="HVM.Round.MatchResultsV3" or name=="HVM.Round.ResultsV4" or name=="HVM.Round.MatchResultsV4" or name=="HVM.Round.ResultsV5" or name=="HVM.Round.MatchResultsV5");receivers[name]=fn end,
 }
 local index=0
 local function read(t,bits)
@@ -264,10 +264,16 @@ net.ReadBool=function()return read("b")end
 net.ReadUInt=function(b)return read("u",b)end
 net.ReadFloat=function()return read("f")end
 function deliver(p)packet=sent[p];index=0;receivers[sentNames[p]]();assert(index==#packet)end
-function deliver_legacy(p)
- local v2=sent[p];packet={}
- for i=1,#v2-26 do packet[i]=v2[i] end
- index=0;receivers["HVM.Round.Results"]();assert(index==#packet)
+function deliver_legacy(p,v2)
+ local v5=sent[p];packet={}
+ -- Drop the V5 role and r1's five-field XP receipt; V1 also omits awards.
+ for i=1,#v5-6-(v2 and 0 or 26) do packet[i]=v5[i] end
+ index=0;receivers[v2 and "HVM.Round.ResultsV2" or "HVM.Round.Results"]();assert(index==#packet)
+end
+function deliver_v4(p,final)
+ local v5=sent[p];packet={}
+ for i=1,#v5-1 do packet[i]=v5[i] end
+ index=0;receivers[final and "HVM.Round.MatchResultsV4" or "HVM.Round.ResultsV4"]();assert(index==#packet)
 end
 ''')
 load("rounds/sv_round_results.lua")
@@ -289,6 +295,8 @@ ordinaryAdmin=make_player(76,1,0);ordinaryAdmin.admin=true
 for _,p in ipairs({r1,r2,r3,r4,m1,m2,m3,m4,duty,withdrawn,wrongRound,stale,ordinaryAdmin}) do state(p) end
 records[withdrawn].Status="withdrawn";records[wrongRound].Round=0;records[stale].UserID=999
 records[r1].Stats.Survival=100;records[r1].Stats.Healing=10;records[r1].Stats.Revives=1
+records[r1].XPAward=90;records[r1].XPLevelBefore=1;records[r1].XPLevelAfter=3
+records[r2].XPAward=17 -- baseline unknown, no level claim
 records[r2].Stats.Survival=200;records[r2].Stats.Kills=1
 records[r3].Stats.Survival=50;records[r3].Stats.Damage=100;records[r4].Stats.Survival=10
 records[ordinaryAdmin].Stats.Survival=1
@@ -296,6 +304,8 @@ records[m1].Stats.Kills=4;records[m1].Stats.Damage=100
 records[m2].Stats.Kills=2;records[m3].Stats.Kills=1;records[m4].Stats.Kills=0
 snapshot={Phase="active",Round=1,EndsAt=200,HumanScore=2,MonsterScore=4}
 assert(not r.Results.Publish(records,snapshot,"monsters") and next(sent)==nil)
+-- A switched live team is intentionally inconsistent with the roster role.
+m2.team=1
 snapshot.Phase="finished";assert(r.Results.Publish(records,snapshot,"monsters"))
 for _,p in ipairs({r1,r2,r3,r4,m1,m2,m3,m4,ordinaryAdmin}) do assert(sent[p]) end
 for _,p in ipairs({duty,withdrawn,late,wrongRound,stale}) do assert(not sent[p]) end
@@ -315,7 +325,14 @@ assert(r.Results.GetState()==nil)
 snapshot.Phase="finished"
 local s=r.Results.GetState()
 assert(s.Round==1 and s.Winner=="monsters" and s.HumanScore==2 and s.MonsterScore==4)
-assert(s.Personal.Healing==10 and s.Personal.Revives==1 and s.Personal.Points==85)
+assert(s.Personal.Healing==10 and s.Personal.Revives==1 and s.Personal.Points==85 and s.PersonalTeam=="humans")
+assert(s.XP.Amount==90 and s.XP.LevelBefore==1 and s.XP.LevelAfter==3 and s.MatchXP==nil)
+-- Unicast excludes r1's progression from other recipients, including bots.
+localP=r2;r2.nw["HVM.Round.Participant"]=true;deliver(r2);local r2xp=r.Results.GetState().XP
+assert(r2xp.Amount==17 and r2xp.LevelBefore==nil)
+localP=m2;m2.nw["HVM.Round.Participant"]=true;deliver(m2)
+assert(r.Results.GetState().XP==nil and r.Results.GetState().PersonalTeam=="monsters" and m2:Team()==1)
+localP=r1;deliver(r1)
 assert(s.MVP.Name==m1:Nick() and s.MVP.Points==430 and s.MVP.SteamID64==m1:SteamID64())
 assert(#s.Top==6 and s.Top[1].Name==r2:Nick() and s.Top[2].Name==r1:Nick() and s.Top[3].Name==r3:Nick())
 assert(s.Top[4].Name==m1:Nick() and s.Top[5].Name==m2:Nick() and s.Top[6].Name==m3:Nick())
@@ -330,11 +347,19 @@ local fresh=r.Results.GetState()
 assert(fresh.Personal.Healing==10 and fresh.Top[1].Name==r2:Nick() and fresh.MVP.Points==430 and fresh.Awards[1].Value==200)
 -- A V1 server can still send the original result, with no fabricated awards.
 deliver_legacy(r1)
-assert(#r.Results.GetState().Awards==0)
-deliver(r1);assert(not r.Results.GetState().MatchFinal)
+assert(#r.Results.GetState().Awards==0 and r.Results.GetState().XP==nil)
+deliver_legacy(r1,true);assert(#r.Results.GetState().Awards==5 and r.Results.GetState().XP==nil)
+deliver_v4(r1);assert(r.Results.GetState().XP.Amount==90 and r.Results.GetState().PersonalTeam==nil)
+deliver(r1);assert(not r.Results.GetState().MatchFinal and r.Results.GetState().PersonalTeam=="humans")
+records[r1].MatchXPAward=30;records[r1].MatchXPLevelBefore=3;records[r1].MatchXPLevelAfter=4
 assert(serverPublish(records,snapshot,"monsters",true));deliver(r1)
 local final=r.Results.GetState()
-assert(final.MatchFinal and final.HumanScore==2 and final.MonsterScore==4 and #final.Awards>0)
+assert(final.MatchFinal and final.HumanScore==2 and final.MonsterScore==4 and #final.Awards>0 and final.PersonalTeam=="humans")
+deliver_v4(r1,true);assert(r.Results.GetState().MatchXP.Amount==30 and r.Results.GetState().PersonalTeam==nil)
+deliver(r1)
+assert(final.XP.Amount==90 and final.MatchXP.Amount==30 and final.MatchXP.LevelBefore==3 and final.MatchXP.LevelAfter==4)
+-- Promotion/republication is a receipt only; XP metadata is identical.
+assert(serverPublish(records,snapshot,"monsters",true));deliver(r1);assert(r.Results.GetState().XP.Amount==90 and r.Results.GetState().MatchXP.Amount==30)
 ''')
 load("rounds/cl_round_results_state.lua")  # partial refresh retains one-shot result
 lua.execute(r'''
@@ -384,6 +409,9 @@ kit=weapon(medic);medic.weapons={kit}
 ''')
 load("rounds/sv_round_metrics.lua")
 lua.execute(r'''
+HVM.Progression={Record=function(rec,event,n,key)
+ rec.ObservedXP=rec.ObservedXP or {};rec.ObservedXP[event]=(rec.ObservedXP[event] or 0)+n
+end}
 -- Health delta, not nominal damage and never ally/duplicate/failed hit.
 local hit={}
 enemy.health=80;r.CaptureDamage(enemy,enemy,medic,hit)
@@ -398,6 +426,7 @@ assert(records[medic].Stats.Damage==15)
 r.CaptureDamage(patient,patient,medic,hit);patient.health=80
 run("PostEntityTakeDamage","HVM.Round.ActualDamage",patient,hit,true)
 assert(records[medic].Stats.Damage==15)
+assert(records[medic].ObservedXP.EnemyDamage==15 and records[enemy].ObservedXP.DamageTaken==15 and not records[patient].ObservedXP)
 -- Native DoHeal heals at most missing health, consumes exact ammo, and awards
 -- only actual teammate gain. The wrapper must deny hostile/downed/late/self credit.
 patient.health=92
@@ -413,7 +442,7 @@ records[patient].Status="alive";medic.canInteract=false
 assert(not kit:DoHeal(patient))
 medic.canInteract=true
 driving=false;assert(kit:DoHeal(patient) and patient.health==26)
-assert(records[medic].Stats.Healing==8) -- existing game behavior outside round
+assert(records[medic].Stats.Healing==8 and records[medic].ObservedXP.AllyHeal==8) -- existing game behavior outside round
 ''')
 load("rounds/sv_round_metrics.lua") # no nested wrappers/credit duplication
 lua.execute(r'''

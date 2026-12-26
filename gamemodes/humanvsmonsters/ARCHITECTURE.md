@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | Изменить число мест монстров | `monster_slots.lua` | `teams/sv_rules.lua` считает лимит для меню и жеребьёвки. Состав допущенных игроков зависит от режима |
 | Изменить ротацию, ожидание или приоритет | `rounds.lua` → `Roles`, `DynamicRounds`, `MinPlayers`, `CountBots` | `rounds/sv_round_roster.lua` проверяет готовность, `sv_round_roles.lua` рассчитывает вероятности и проводит жеребьёвку |
-| Изменить начисление очков и XP | `rounds.lua` → `Points`, `Risk` и `progression.lua` → `RecordBotRounds` | `rounds/sv_round_results.lua` считает очки. Драйвер выдаёт XP за риск. `players/sv_stats.lua` учитывает соревновательные раунды |
+| Очки и прогресс XP | `rounds.lua` (очки) и закрытый `config/server/progression.local.lua` (XP) | `sv_round_results.lua`, `players/sv_progression.lua`, `players/sv_stats.lua`; конфигурация наград не передаётся клиенту. |
 | Изменить прочность и лимиты построек | `building.lua` | Сервер ведёт слоты и таймеры в `building/sv_props.lua`. Разрешения Sandbox и SAM проверяются отдельно |
 | Изменить дальность эффекта страха | `fear.lua` | `players/sv_fear.lua` проверяет дистанцию до реального тела и видимость. Клиенту приходит только интенсивность |
 | Настроить наблюдение администрации | `administration.lua` → `Spectate` | `admin/sh_spectate.lua` задаёт команды SAM и формат связи. Выдачу данных разрешает только `admin/sv_spectate.lua` |

@@ -22,7 +22,7 @@ return {
     DynamicRounds={Min=2,Max=6},
     Roles={SelectionSeconds=30,RevealSeconds=3,HumanRevealSeconds=3,ReadyGraceSeconds=8,ReplacementSelectionSeconds=30,RetryBackoffSeconds=5,MaxWait=10,NewPlayerBonus=2,VIPMultiplier=1.15},
     -- HVM: Опасная зона измеряется в метрах от фактического спавна монстра.
-    Risk={RadiusMeters=20,XP=50},
+    Risk={RadiusMeters=20},
     -- HVM: Длительности фаз (секунды): ожидание готовых участников, фора
     -- людям/логово монстров, охота, итоги. Дефолт 10 минут охоты; карта может
     -- переопределить Duration до 20 минут или иное проверенное значение.
@@ -43,6 +43,10 @@ return {
         ReviveHealth=35, MedicReviveHealth=65, -- HP после подъёма, не выше max
         Range=80, -- дистанция спасения в единицах Source с прямой видимостью
         CrawlSpeed=35, -- скорость ползущего/присевшего персонажа
+        -- Необязательные визуальные последовательности из оригинальной Workshop
+        -- зависимости 1540221855 (авторство в ASSETS.md). Без неё штатная анимация.
+        Animation={Enabled=true,IdleSequence="wos_l4d_idle_incap_pistol",
+            CrawlSequence="wos_l4d_incap_crawl",ReviveSequence="wos_l4d_heal_incap_crouching"},
     },
     Vote={
         Seconds=30, -- время выбора из не более трёх иных установленных карт
