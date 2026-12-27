@@ -372,7 +372,10 @@ assert(q:Team()==0 and not q.HVM_HumanPreference) -- client cannot choose monste
 t.Register({ID=4,Key='test',Name='Test',Color=Color(1,2,3)})
 HVM.Classes.Register('test',{Team=4,Name='Test',Weapons={}})
 assert(HVM.Classes.Default(4).ID=='test')
+local priorAlive=p.Alive
+p.Alive=function()return false end -- completed native death, not a notification while alive
 hook.Run('PlayerDeath',p,nil,q)
+p.Alive=priorAlive
 now=65
 HVM.Stats.FlushAll()
 local ok, snapshot
@@ -1273,7 +1276,15 @@ GM:DrawDeathNotice()
 assert(drawnIcon=='weapon_crowbar')
 for i=1,8 do hook.Run('AddDeathNotice',string.rep('Ж',100),1,'unknown','Victim',2) end
 GM:DrawDeathNotice()
-assert(#feed==5 and #feed[1].LeftName<#feed[1].Attacker)
+assert(#feed==5 and #feed[1].Layout.Attacker<#feed[1].Attacker)
+-- Steady-state paint must not measure text or probe native icon sizes again.
+local oldMeasure,oldSize=surface.GetTextSize,killicon.GetSize
+local measurements,sizes=0,0
+surface.GetTextSize=function(...)measurements=measurements+1;return oldMeasure(...)end
+killicon.GetSize=function(...)sizes=sizes+1;return oldSize(...)end
+for i=1,120 do GM:DrawDeathNotice()end
+assert(measurements==0 and sizes==0)
+surface.GetTextSize,killicon.GetSize=oldMeasure,oldSize
 now=107
 GM:DrawDeathNotice()
 assert(#feed==0)

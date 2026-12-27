@@ -134,7 +134,10 @@ function find(key,value)
  error('missing '..key..' '..tostring(value))
 end
 ''')
-lua.globals().HVM.Config.UI.Fonts = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig")).Fonts
+theme_config = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig"))
+lua.globals().HVM.Config.UI.Fonts = theme_config.Fonts
+for key in ("Background", "Surface", "Raised", "Border", "Danger"):
+    lua.globals().HVM.Config.UI.Theme[key] = theme_config.Theme[key]
 for path in (ROOT / "core/sh_assets.lua", ROOT / "ui/cl_theme.lua", ROOT / "ui/cl_components.lua", ROOT / "ui/cl_icons.lua", ROOT / "ui/cl_team_picker.lua"):
     text = path.read_text("utf-8-sig")
     lua.execute("assert(loadstring(...))", text)
@@ -231,6 +234,20 @@ assert(find('HVMDeploy',true) and find('HVMBack',true))
 -- Real configured alternatives are visible and update the submitted selection.
 find('HVMAbilityOption','heavy'):DoClick()
 assert(HVM.TeamPicker.SelectedAbilities[1]=='heavy')
+-- Narrow cards retain their glyph, key, selected option and cached text.
+local slot,option=find('HVMAbilitySlot',1),find('HVMAbilityOption','heavy')
+local oldFit,oldIcon,oldAngular,oldText,oldRect=HVM.UI.FitText,HVM.UI.DrawAbilityIcon,HVM.UI.AngularPanel,draw.SimpleText,surface.DrawRect
+local fits,icons=0,0
+HVM.UI.FitText=function(...)fits=fits+1;return oldFit(...)end
+HVM.UI.DrawAbilityIcon=function(id,x,y,sz)assert(id=='heavy' and sz==28);icons=icons+1 end
+HVM.UI.AngularPanel=noop;surface.DrawRect=noop;draw.SimpleText=noop
+slot:Paint(250,54);option:Paint(250,68)
+local initialFits=fits
+assert(initialFits>0 and icons==2)
+for i=1,120 do slot:Paint(250,54);option:Paint(250,68) end
+assert(fits==initialFits and icons==242)
+slot:Paint(330,54);assert(fits>initialFits)
+HVM.UI.FitText,HVM.UI.DrawAbilityIcon,HVM.UI.AngularPanel,draw.SimpleText,surface.DrawRect=oldFit,oldIcon,oldAngular,oldText,oldRect
 find('HVMAbilityOption','locked'):DoClick()
 assert(HVM.TeamPicker.SelectedAbilities[1]=='heavy')
 -- A changed loadout requires an explicit confirmation; cancel sends nothing.
@@ -663,3 +680,54 @@ HVM.Round.GetState=function()return {Phase='active'}end;HVM.Config.Rounds.Enable
 HVM.Config.Rounds.Enabled=true;HVM.Config.Rounds.Automatic=false;hook.events.Think['HVM.TeamPicker.PhaseClose']();assert(not HVM.TeamPicker.IsOpen, 'locked manual phase closes free picker')
 """)
 print("PASS: free-mode human/monster group toggle, zero-nonce class submission, slot revocation, stale context, unchanged assigned flow")
+
+lua.execute(r"""
+-- Only usable monster becomes the centered card, even when locked previews crowd the list.
+net.receivers.closed();allowedSide=2;nonceRead=90011;canCloseRead=false;readyRead=true
+HVM.Config.Rounds.Enabled=true;HVM.Config.Rounds.Automatic=true
+HVM.Round.GetState=function()return {Phase='preparation'}end
+local oldList=HVM.Classes.List
+local available=oldList(2)[1]
+HVM.Classes.List=function(id)
+ if id==2 then return {available,{ID='locked1',Name='Locked',Locked=true,Description='Unavailable'},
+ {ID='locked2',Name='Locked',Locked=true,Description='Unavailable'}} end
+ return oldList(id)
+end
+local before,ready=sentChoices,sentReady
+net.receivers.open()
+assert(find('HVMClassID','assigned').HVMLayout.open==1)
+assert(HVM.TeamPicker.Stage=='classes' and sentChoices==before and sentReady==ready)
+local activeCTA,lockedCTA=find('HVMClassCTA','assigned'),find('HVMClassCTA','locked1')
+local oldBox,oldText=draw.RoundedBox,draw.SimpleText
+local painted,caption
+draw.RoundedBox=function(_,_,_,_,_,c)painted=c end
+draw.SimpleText=function(text,font,x,y,_,ha,va)caption={text=text,font=font,x=x,y=y,ha=ha,va=va}end
+for _,width in ipairs({160,200,320}) do
+ activeCTA:Paint(width,30)
+ local accent=HVM.UI.Accent(2)
+ local base=HVM.UI.Theme.Surface
+ assert(math.abs(painted.r-Lerp(.36,base.r,accent.r))<1
+ and math.abs(painted.g-Lerp(.36,base.g,accent.g))<1
+ and math.abs(painted.b-Lerp(.36,base.b,accent.b))<1)
+ assert(caption.font=='HVM.UI.PickerCTA' and caption.x==width/2 and caption.y==15 and caption.ha==TEXT_ALIGN_CENTER and caption.va==TEXT_ALIGN_CENTER)
+ surface.SetFont(caption.font)
+ assert(surface.GetTextSize(caption.text)<=width-24)
+end
+lockedCTA:Paint(200,30);assert(painted==HVM.UI.Theme.Raised and caption.x==100 and caption.y==15)
+draw.RoundedBox,draw.SimpleText=oldBox,oldText
+find('HVMClassID','assigned'):DoClick()
+assert(HVM.TeamPicker.Stage=='details' and sentChoices==before)
+net.receivers.closed();HVM.Classes.List=oldList
+""")
+print("PASS: only available monster preselected without an automatic consent or class submission")
+
+lua.execute(r"""
+-- Cyrillic Р has UTF-8 continuation 0xA0, locale-sensitive whitespace in
+-- some Windows Lua builds. Wrapping must never split or corrupt a codepoint.
+local text,height=HVM.UI.WrapText("Рядом\tс\nранеными РАНЕН","HVM.UI.PickerSummary",100)
+assert(utf8.len(text) and height>0)
+assert(text:gsub("\n"," ")=="Рядом с ранеными РАНЕН")
+local clipped=HVM.UI.BoundedText("Рядом с ранеными РАНЕН","HVM.UI.PickerSummary",42,20)
+assert(utf8.len(clipped))
+""")
+print("PASS: locale-independent Cyrillic whitespace and bounded UTF-8 text")

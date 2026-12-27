@@ -153,47 +153,51 @@ function public.Open(ply)
     if layer.SetAlpha and layer.AlphaTo then layer:SetAlpha(0);layer:AlphaTo(255,.18,0) end
     local w,h=math.min(880,parent:GetWide()-20),parent:GetTall()-20
     local card=vgui.Create("DPanel",layer);card:SetPos((parent:GetWide()-w)/2,10);card:SetSize(w,h)
-    local displayName=fit(ply:Nick(),"HVM.Scoreboard.ProfileName",math.max(40,w-250))
-    local art=ply:Team()==HVM.Constants.Team.MONSTERS and "faction_monsters" or "faction_humans"
+    local displayName=fit(ply:Nick(),"HVM.Scoreboard.ProfileName",math.max(40,w-202))
+    local bannerColor=Color(7,10,14)
+    local closeTint,closeHover=Color(255,108,115),Color(255,159,165)
     local statusKey,statusCaption
     card.Paint=function(_,cw,ch)
         if not owns() then return end
         draw.RoundedBox(12,0,0,cw,ch,ui.Theme.Border)
         draw.RoundedBox(10,1,1,cw-2,ch-2,ui.Theme.Background)
         local accent=tabs[tab].color
-        draw.RoundedBox(8,12,12,cw-24,72,ui.Theme.Surface)
-        if ui.RoundedImage and ui.DrawArtwork then
-            -- Reuse the local team artwork; no browser, network or new asset.
-            ui.RoundedImage(8,12,12,cw-24,72,function()ui.DrawArtwork(art,12,12,cw-24,72,35)end)
+        -- Separate toolbar and an intentionally neutral banner. This
+        -- reserves the exact future customization area without artwork.
+        draw.SimpleText("СТАТИСТИКА ИГРОКА","HVM.Scoreboard.Section",17,26,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        draw.RoundedBox(8,12,52,cw-24,72,bannerColor)
+        draw.RoundedBox(2,12,52,3,72,accent)
+        draw.SimpleText(displayName,"HVM.Scoreboard.ProfileName",78,88,ui.Theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        if data and status then
+            if statusKey~=status then
+                statusKey=status;statusCaption=fit(status,"HVM.Scoreboard.Meta",cw-202)
+            end
+            draw.SimpleText(statusCaption,"HVM.Scoreboard.Meta",78,110,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         end
-        draw.RoundedBox(2,12,12,3,72,accent)
-        draw.SimpleText("СТАТИСТИКА ИГРОКА","HVM.Scoreboard.Section",78,24,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.SimpleText(displayName,"HVM.Scoreboard.ProfileName",78,46,ui.Theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        local message=status or "Обновляется автоматически"
-        if statusKey~=message then
-            statusKey=message;statusCaption=fit(message,"HVM.Scoreboard.Meta",cw-250)
-        end
-        draw.SimpleText(statusCaption,"HVM.Scoreboard.Meta",78,68,ui.Theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         -- The larger level tile has its own dark background and team accent.
-        local bx=cw-157
-        local accent=headerLevel~=nil and tabs[tab].color or ui.Theme.Muted
-        draw.RoundedBox(8,bx,17,89,61,Color(accent.r,accent.g,accent.b,95))
-        draw.RoundedBox(7,bx+1,18,87,59,ui.Theme.Background)
-        draw.SimpleText("УРОВЕНЬ","HVM.Scoreboard.Section",bx+44,30,ui.Theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-        draw.SimpleText(headerLevel==nil and "—" or tostring(headerLevel),levelFont,bx+44,55,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        local bx=cw-110
+        local levelAccent=headerLevel~=nil and accent or ui.Theme.Muted
+        draw.RoundedBox(8,bx,57,89,61,Color(levelAccent.r,levelAccent.g,levelAccent.b,95))
+        draw.RoundedBox(7,bx+1,58,87,59,ui.Theme.Background)
+        draw.SimpleText("УРОВЕНЬ","HVM.Scoreboard.Section",bx+44,70,ui.Theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        draw.SimpleText(headerLevel==nil and "—" or tostring(headerLevel),levelFont,bx+44,95,levelAccent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
-    local avatar=vgui.Create("AvatarImage",card);avatar:SetPos(21,24);avatar:SetSize(48,48);avatar:SetMouseInputEnabled(false)
+    local avatar=vgui.Create("AvatarImage",card);avatar:SetPos(21,64);avatar:SetSize(48,48);avatar:SetMouseInputEnabled(false)
     if avatar.SetPlayer then avatar:SetPlayer(ply,64) end
     local close=button(card,"",public.Close,function(self,bw,bh)
         local hover=self:IsHovered()
-        draw.RoundedBox(7,0,0,bw,bh,hover and ui.Theme.Raised or ui.Theme.Background)
-        surface.SetDrawColor(hover and tabs[tab].color or ui.Theme.Text)
-        local x,y=bw/2,bh/2
-        surface.DrawLine(x-6,y-6,x+6,y+6);surface.DrawLine(x-6,y-5,x+6,y+7)
-        surface.DrawLine(x-6,y+6,x+6,y-6);surface.DrawLine(x-6,y+7,x+6,y-5)
-    end,owns);close:SetPos(w-56,17);close:SetSize(36,36)
+        local tint=hover and closeHover or closeTint
+        draw.RoundedBox(7,0,0,bw,bh,Color(tint.r,tint.g,tint.b,hover and 68 or 35))
+        if ui.DrawIcon then ui.DrawIcon("close",(bw-25)/2,(bh-25)/2,25,tint)
+        else
+            surface.SetDrawColor(tint)
+            local x,y=bw/2,bh/2
+            surface.DrawLine(x-6,y-6,x+6,y+6);surface.DrawLine(x-6,y-5,x+6,y+7)
+            surface.DrawLine(x-6,y+6,x+6,y-6);surface.DrawLine(x-6,y+7,x+6,y-5)
+        end
+    end,owns);close:SetPos(w-51,8);close:SetSize(36,36)
     if close.SetTooltip then close:SetTooltip("Закрыть") end
-    local scroll=vgui.Create("DScrollPanel",card);scroll:SetPos(16,141);scroll:SetSize(w-32,math.max(1,h-157))
+    local scroll=vgui.Create("DScrollPanel",card);scroll:SetPos(16,181);scroll:SetSize(w-32,math.max(1,h-197))
     local grid=vgui.Create("DPanel",scroll);grid:Dock(TOP)
     local columns= w>=520 and 3 or 2
     local cardHeight,gap=70,9
@@ -246,7 +250,7 @@ function public.Open(ply)
             if selected then draw.RoundedBox(2,8,bh-4,bw-16,3,spec.color) end
             draw.SimpleText(spec.name,"HVM.UI.ScoreboardRole",bw/2,bh/2,selected and spec.color or ui.Theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         end,owns)
-        b:SetPos(16+(i-1)*(buttonWidth+tabGap),94);b:SetSize(buttonWidth,36)
+        b:SetPos(16+(i-1)*(buttonWidth+tabGap),134);b:SetSize(buttonWidth,36)
     end
     resize_grid()
     local escapeHeld=input and input.IsKeyDown and KEY_ESCAPE and input.IsKeyDown(KEY_ESCAPE)

@@ -169,7 +169,7 @@ function duty.InstallPossessionGate(body)
             self.HVM_AdminTestBody=true
             ply.HVM_AdminManualBody=self
             service_body_safe(self);guard_binds(self);update_binds(self)
-            if self:GetClass()=="npc_drg_huggy_wuggy" and HVM.Monsters.DrG and HVM.Monsters.DrG.FixHuggyMelee then
+            if (self:GetClass()=="npc_drg_huggy_wuggy" or self:GetClass()=="npc_drg_hvm_huggy_wuggy") and HVM.Monsters.DrG and HVM.Monsters.DrG.FixHuggyMelee then
                 HVM.Monsters.DrG.FixHuggyMelee(self)
             end
             if HVM.Monsters.ProtectTargetActions and not self.HVM_AdminTestProtected then

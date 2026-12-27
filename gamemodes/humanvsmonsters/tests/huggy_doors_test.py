@@ -84,7 +84,27 @@ spawnFails=false;noPhysics=true;fresh();fix(bot);bot:CustomThink()
 assert(created.spawned and created.invalid and not door.removed and not door.sounded)
 ''')
 spawn=(ROOT/"monsters/sv_drg.lua").read_text("utf-8-sig")
-assert 'class.EntityClass=="npc_drg_huggy_wuggy" then' in spawn
+# Exercise actual drg.Spawn dispatch for both aliases and an unrelated NPC.
+lua.execute(r'''
+function isnumber(v)return type(v)=='number'end
+local drg=HVM.Monsters.DrG
+HVM.Monsters.FindSpawn=function()return Vector(0,0,0)end
+local melee,compat=0,0
+drg.FixHuggyMelee=function()melee=melee+1 end
+drg.InstallRoundInputGate=function()end
+HVMHuggyCompat={Configure=function()compat=compat+1 end}
+for _,row in ipairs({{"npc_drg_huggy_wuggy",true},{"npc_drg_hvm_huggy_wuggy",true},{"npc_other",false}})do
+ fresh();noPhysics=false
+ local ply={DrG_IsPossessing=function()return true end};local session={body=bot}
+ local broken=bot.DestroyedDoor;bot.IsDrGNextbot=true;bot.CollisionBounds=Vector(9,9,140);bot.ModelScale=1
+ function bot:Possess()return "ok"end function bot:Dispossess()end function bot:IsPossessor()return true end
+ function bot:SetAIDisabled()end function bot:SetPos()end function bot:Activate()end
+ function bot:IsMarkedForDeletion()return false end
+ function bot:Spawn()assert((self.DestroyedDoor~=broken)==row[2]);if row[2] then self:CustomThink();assert(door.removed)end end
+ assert(drg.Spawn(ply,{EntityClass=row[1]},session))
+end
+assert(melee==2 and compat==2)
+''')
 assert 'drg.FixHuggyDoors(body);drg.FixHuggyMelee(body,ply,session)' in spawn
 assert spawn.index('drg.FixHuggyMelee(body,ply,session)') < spawn.index('body:Spawn()')
 # Melee behavior is covered in depth by huggy_melee_test.py, including the

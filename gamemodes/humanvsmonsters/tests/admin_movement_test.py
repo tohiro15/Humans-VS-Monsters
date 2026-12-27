@@ -34,6 +34,16 @@ function V:__mul(n) return Vector(self.x*n,self.y*n,self.z*n) end
 function E:SetVelocity(v) self.velocity=v end
 function E:SetPos(v) self.pos=v end
 function E:ExitVehicle() self.exited=true end
+function E:Team() return self.team or 1 end
+function E:GetObserverMode() return self.obs or 0 end
+function E:GetObserverTarget() return self.follow end
+function E:Spectate(mode) self.obs=mode end
+function E:SpectateEntity(target) self.follow=target end
+function E:GetMoveType() return self.move or 2 end
+function E:SetMoveType(mode) self.move=mode end
+function E:Spawn() self.spawnCalls=(self.spawnCalls or 0)+1;self.dead=false;self.move=2 end
+TEAM_SPECTATOR=1002 OBS_MODE_ROAMING=6 MOVETYPE_OBSERVER=10 MOVETYPE_NOCLIP=8 MASK_SOLID=123
+NULL={invalid=true}
 function entity(player,x) return setmetatable({isplayer=player,pos=Vector(x,0,0)}, {__index=E}) end
 monster=entity(true,9000);body=entity(false,90)
 monster.body=body;monster.HVM_BodySession={body=body,linked=true}
@@ -95,10 +105,50 @@ commands.bring.on_execute(admin,{monster})
 assert(checked.target==admin and body.pos.x==admin.pos.x+125 and monster.pos.x==9000 and monster.sam_tele_pos==oldBody)
 commands["return"].on_execute(admin,{monster})
 assert(body.pos.x==oldBody.x+125 and monster.sam_tele_pos==nil and lastMessage=='returned')
-local new={permission="goto",on_execute=function() recreatedFallback=true end}
+-- Authorized existing round observer never goes through native Spawn(),
+-- even when teleporting to a managed monster. Check camera hull and mode.
+HVM.Round={CanFreeObserve=function(p)return p.freeAllowed==true end}
+HVM.AdminDuty={CanNoClip=function(p)return p.noclipAllowed==true end}
+util={IsInWorld=function()return true end,TraceHull=function(q)
+ assert(q.mask==MASK_SOLID and q.mins.z==-6 and q.maxs.z==6)
+ return {Hit=observerBlocked==true,StartSolid=false,AllSolid=false}
+end}
+local observer=entity(true,500)
+observer.dead=true;observer.team=TEAM_SPECTATOR;observer.obs=OBS_MODE_ROAMING;observer.move=MOVETYPE_OBSERVER
+observer.HVM_RoundFreeObserver=true;observer.freeAllowed=true
+local oldObserver=observer.pos
+-- Simulate engine relocation disturbing movement while keeping observer status.
+observer.SetPos=function(self,pos)self.pos=pos;self.move=2 end
+commands["goto"].on_execute(observer,{human})
+assert(observer.dead and observer.spawnCalls==nil and observer.move==MOVETYPE_OBSERVER
+ and observer.obs==OBS_MODE_ROAMING and observer.pos.x==human.pos.x+64 and observer.sam_tele_pos==oldObserver)
+assert(nativeCalls["goto"]==1 and lastMessage=='goto')
+commands["return"].on_execute(admin,{observer})
+assert(observer.dead and observer.pos.x==oldObserver.x and observer.move==MOVETYPE_OBSERVER and observer.sam_tele_pos==nil)
+commands["goto"].on_execute(observer,{monster})
+assert(observer.dead and observer.pos.x==body.pos.x+64 and observer.spawnCalls==nil and observer.move==MOVETYPE_OBSERVER)
+local beforeBring=observer.pos
+commands.bring.on_execute(admin,{observer})
+assert(observer.dead and observer.pos.x==admin.pos.x+64 and observer.sam_tele_pos==beforeBring and observer.move==MOVETYPE_OBSERVER and not observer.spawnCalls)
+-- No safe camera destination means no relocation or saved return overwrite.
+observerBlocked=true;local beforeBlocked,returnPos=observer.pos,observer.sam_tele_pos
+commands["goto"].on_execute(observer,{human})
+assert(observer.pos==beforeBlocked and observer.sam_tele_pos==returnPos and observer.dead)
+observerBlocked=false
+-- Unauthorized / restricted dead actors cannot use the observer helper.
+observer.freeAllowed=false;observer.move=2;observer.exclusive='frozen'
+assert(not HVM.Monsters.TeleportPhysical(observer,human.pos,human) and observer.move==2)
+commands["goto"].on_execute(observer,{monster});assert(observer.pos==beforeBlocked and observer.move==2)
+-- Native ordinary living path is preserved; only previously authorized
+-- noclip can be restored if the real executor disturbed its move type.
+local new={permission="goto",on_execute=function(ply) recreatedFallback=true;ply.move=2 end}
 commands["goto"]=new;hooks["SAM.CommandModified"]("goto",new)
 commands["goto"].on_execute(admin,{monster});assert(checked.target==body and not recreatedFallback)
 commands["goto"].on_execute(admin,{human});assert(recreatedFallback)
+admin.move=MOVETYPE_NOCLIP;admin.noclipAllowed=true
+commands["goto"].on_execute(admin,{human});assert(admin.move==MOVETYPE_NOCLIP)
+admin.noclipAllowed=false
+commands["goto"].on_execute(admin,{human});assert(admin.move==2)
 ''')
 lua.execute(r'''
 MASK_PLAYERSOLID=101 MASK_NPCSOLID=202 MASK_SOLID_BRUSHONLY=303

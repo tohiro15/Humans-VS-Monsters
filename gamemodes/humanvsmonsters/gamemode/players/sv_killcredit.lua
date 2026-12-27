@@ -23,6 +23,14 @@ end
 -- Separate metadata precedes that one event, with exact labels captured on the
 -- server before either participant can swap class or leave.
 function GM:SendDeathNotice(attacker,inflictor,victim,flags)
+    -- Native and addon notices may be raised independently of this
+    -- gamemode's death hook. A living/downed player is not a casualty.
+    if IsValid(victim) and victim:IsPlayer() then
+        if victim:Alive() then return end
+        local serial=victim.HVM_SpawnSerial or 0
+        if victim.HVM_DeathNoticeSentSerial==serial then return end
+        victim.HVM_DeathNoticeSentSerial=serial
+    end
     local rawA,labelA=actor_label(attacker)
     local rawV,labelV=actor_label(victim)
     if rawA~=labelA or rawV~=labelV then
@@ -62,12 +70,20 @@ end
 -- event has an explicit source; don't guess from recent grabs or proximity.
 function GM:DoPlayerDeath(victim, attacker, damage)
     if victim.HVM_RoundInternalDeath then return end
+    -- DoPlayerDeath may run before the engine flips Alive() on a real
+    -- lethal hit. Reject only a positive-health incapacitated player.
+    local rec=HVM.Round and HVM.Round.GetParticipant and HVM.Round.GetParticipant(victim)
+    if rec and rec.Status=="downed" and victim:Alive() and victim:Health()>0 then return end
+    local grace=HVM.Round and HVM.Round.ConfirmGraceEnvironmentalDeath and HVM.Round.ConfirmGraceEnvironmentalDeath(victim,damage)
     if HVM.Round and HVM.Round.IsDriving and HVM.Round.IsDriving()
-        and (not HVM.Round.IsHuntOpen() and not HVM.Round.IsFinalizing(victim)
+        and (not grace and not HVM.Round.IsHuntOpen() and not HVM.Round.IsFinalizing(victim)
             or not HVM.Round.GetParticipant(victim)) then return end
     if victim.HVM_PendingSelection or (HVM.AdminDuty and HVM.AdminDuty.IsNonCombatant(victim)) then return end
-    local owner=credit.Resolve(attacker)
+    local owner=grace and game.GetWorld() or credit.Resolve(attacker)
     if HVM.AdminDuty and HVM.AdminDuty.IsNonCombatant(owner) then owner=game.GetWorld() end
+    local serial=victim.HVM_SpawnSerial or 0
+    if victim.HVM_BaseDeathSerial==serial then return end
+    victim.HVM_BaseDeathSerial=serial
     self.BaseClass.DoPlayerDeath(self,victim,owner,damage)
 end
 
@@ -77,15 +93,20 @@ hook.Add("PlayerSilentDeath","HVM.KillCredit.Silent",function(victim)
 end)
 
 function GM:PlayerDeath(victim, inflictor, attacker)
-    if victim.HVM_RoundInternalDeath then return end
+    -- Unlike DoPlayerDeath, this callback describes a completed engine
+    -- death. Third-party hook.Run calls on a living player must not consume
+    -- a death serial or transition their round record.
+    if not IsValid(victim) or victim:Alive() or victim.HVM_RoundInternalDeath then return end
     -- Direct addon Kill/KillSilent may bypass DamageInfo. A pending
     -- selection is rolled back by its deferred spawn, not counted as PvP.
     if victim.HVM_PendingSelection then return end
     if HVM.AdminDuty and HVM.AdminDuty.HandleDeath(victim) then return end
-    local owner=credit.Resolve(attacker)
+    local grace=HVM.Round and HVM.Round.IsGraceEnvironmentalDeath and HVM.Round.IsGraceEnvironmentalDeath(victim)
+    local owner=grace and game.GetWorld() or credit.Resolve(attacker)
+    if grace then inflictor=owner end
     if HVM.AdminDuty and HVM.AdminDuty.IsNonCombatant(owner) then owner=game.GetWorld() end
     if HVM.Round and HVM.Round.IsDriving and HVM.Round.IsDriving()
-        and (not HVM.Round.IsHuntOpen() and not HVM.Round.IsFinalizing(victim)
+        and (not grace and not HVM.Round.IsHuntOpen() and not HVM.Round.IsFinalizing(victim)
             or not HVM.Round.GetParticipant(victim)) then
         HVM.Round.HandleDeath(victim,owner)
         return
@@ -97,7 +118,8 @@ function GM:PlayerDeath(victim, inflictor, attacker)
         and victim.HVM_SilentDeathSerial==serial and victim.HVM_SilentDeathTime==CurTime()
     victim.HVM_SilentDeathSerial=nil
     victim.HVM_SilentDeathTime=nil
-    if direct then
+    if direct and victim.HVM_BaseDeathSerial~=serial then
+        victim.HVM_BaseDeathSerial=serial
         -- KillSilent does not run DoPlayerDeath. Count this one confirmed
         -- synthetic death exactly as the regular base gamemode would.
         victim:AddDeaths(1)

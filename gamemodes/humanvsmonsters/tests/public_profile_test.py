@@ -45,7 +45,7 @@ function stats.ProfileSnapshot(p)
  human={starts=5,won=3,lost=1,drawn=1,kills=2,deaths=1,damage=300,points=345,bestPoints=111,propsBuilt=8,repairs=10,revives=2,healed=22,survived=3,secret=333},
  monster={starts=2,won=1,lost=1,drawn=0,kills=9,deaths=2,damage=156,points=444,bestPoints=123,propsDestroyed=4}}
 end
-HVM={Constants={Team={HUMANS=1,MONSTERS=2}},Stats=stats,Storage=storage,Progression={DescribeXP=function(x)return {level=math.min(100,math.floor(x/100))}end},
+HVM={Constants={Team={HUMANS=1,MONSTERS=2}},Config={UI={PlayerNames={TestBotLevel=0}}},Stats=stats,Storage=storage,Progression={DescribeXP=function(x)return {level=math.min(100,math.floor(x/100))}end},
  AdminDuty={IsAdministrative=function(p)return p.side==3 end,IsNonCombatant=function(p)return p.staff==true end}}
 timers={};timer={Create=function(name,interval,_,fn)assert(interval==1);timers[name]=fn end}
 hook={Add=function()end};registered={};util={AddNetworkString=function(n)registered[n]=true end}
@@ -68,6 +68,11 @@ local public=HVM.PublicProfile
 local rec=HVM.Stats.Records[target.id]
 rec.Pending={xp=50};rec.InFlight={xp=100,xp_debited=50};tick()
 assert(public.Level(target)==3 and public.Level(viewer)==0 and public.Level(bot)==nil and public.Level(staff)==nil and public.Level(observer)==nil)
+assert(public.DisplayLevel(bot)==0 and not public.IsTarget(bot) and bot.sets==0 and not HVM.Stats.Records[bot.id])
+HVM.Config.UI.PlayerNames.TestBotLevel=false;assert(public.DisplayLevel(bot)==nil)
+HVM.Config.UI.PlayerNames.TestBotLevel=0
+bot.side=3;assert(public.DisplayLevel(bot)==nil);bot.side=1
+bot.cloaked=true;assert(public.DisplayLevel(bot)==nil);bot.cloaked=false
 local sets=target.sets;tick();assert(target.sets==sets and snapshots==0,"unchanged scalar only, no profile cache reads")
 rec.Pending.xp_debited=250;tick();assert(public.Level(target)==0,"admin XP decrease reflected")
 target.side=3;tick();assert(target:GetNWInt(public.LevelKey,-1)==-1);target.side=2;rec.Pending.xp_debited=0;tick()
@@ -117,8 +122,10 @@ local no=function()end
 surface={CreateFont=no,SetDrawColor=no,DrawLine=no}
 guiVisible=false;gui={IsGameUIVisible=function()return guiVisible end}
 escapeDown=false;KEY_ESCAPE=70;input={IsKeyDown=function(key)assert(key==KEY_ESCAPE);return escapeDown end}
-HVM.UI.RoundedImage=function(_,_,_,_,_,fn)fn()end
-HVM.UI.DrawArtwork=function(name)assert(name=="faction_monsters" or name=="faction_humans")end
+HVM.UI.DrawArtwork=function() error("approved black banner must not use artwork") end
+closeGlyphs=0;HVM.UI.DrawIcon=function(name,_,_,size,tint)
+ assert(name=="close" and size==25 and tint.r>tint.g and tint.r>tint.b);closeGlyphs=closeGlyphs+1
+end
 texts={};draw={RoundedBox=function()end,SimpleText=function(s)texts[#texts+1]=s end}
 TEXT_ALIGN_CENTER=1 TEXT_ALIGN_LEFT=0 TOP=1
 local recv,cursor,input,writing
@@ -144,10 +151,12 @@ serverPacket[1]=requests[1][1];deliver(serverPacket)
 local layer=public.Frame;local card=layer.children[1]
 assert(layer.transitions==1,"one opening fade")
 texts={};paint_children(layer);assert(has("УБИЙСТВА") and has("11") and has("ПОБЕДЫ В МАТЧАХ") and has("УРОВЕНЬ"))
+assert(not has("Обновляется автоматически") and closeGlyphs==1)
 local fitsBefore=fits;paint_children(layer);assert(fits==fitsBefore,"card values/layout cached on stable paint")
 -- Three native tab controls, no new network requests on page changes.
 local buttons={};for _,p in ipairs(card.children)do if p.kind=="DButton" then buttons[#buttons+1]=p end end
 assert(#buttons==4 and buttons[1].tooltip=="Закрыть" and buttons[1].w==36 and buttons[1].h==36)
+assert(buttons[1].y+buttons[1].h<52,"red X must be outside the neutral banner")
 assert(buttons[2].x+buttons[2].w+9<=buttons[3].x and buttons[3].x+buttons[3].w+9<=buttons[4].x)
 buttons[3].DoClick();texts={};paint_children(layer);assert(has("ПОДНЯТО СОЮЗНИКОВ") and has("ВЫЖИВАНИЯ") and #requests==1)
 buttons[4].DoClick();texts={};paint_children(layer);assert(has("ПОСТРОЕК УНИЧТОЖЕНО") and #requests==1)

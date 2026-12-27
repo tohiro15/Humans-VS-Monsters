@@ -374,6 +374,26 @@ load("players/sv_killcredit.lua")
 load("storage/sv_storage.lua")
 load("players/sv_stats.lua")
 lua.execute(r'''
+-- A third-party early event while the human is downed must not count as a
+-- kill, publish a notice, or spend the same-life death serial.
+local priorRound=HVM.Round
+local downRec={Status='downed',Team=1}
+HVM.Round={GetParticipant=function(p)return p==victim and downRec or nil end,IsDriving=function()return false end}
+victim.Health=function()return 1 end
+local sentBefore=#sent
+GM:DoPlayerDeath(victim,monster.body,{})
+hook.Run('PlayerDeath',victim,monster.body,monster.body)
+GM:SendDeathNotice(monster,'weapon_fists',victim,0)
+assert(victim:Alive() and not victim.notices and not victim.deaths and not monster.frags and #sent==sentBefore)
+assert(not victim.HVM_NoticeSerial and not victim.HVM_BaseDeathSerial and not victim.HVM_StatsDeathSerial)
+local mStats,vStats=HVM.Stats.Records[monster.id],HVM.Stats.Records[victim.id]
+assert(not mStats or (mStats.Pending.kills or 0)==0)
+assert(not vStats or (vStats.Pending.deaths or 0)==0)
+-- Revive on the same life; no fake death persists into a second episode.
+downRec.Status='alive';hook.Run('PlayerDeath',victim,monster.body,monster.body)
+assert(not victim.notices and not victim.HVM_NoticeSerial)
+downRec.Status='downed'
+HVM.Round=priorRound
 -- DrG_RagdollDeath runs KillSilent then a synthetic PlayerDeath with the
 -- active body; ensure normal base accounting is neither missing nor duplicated.
 victim:KillSilent()
@@ -383,7 +403,9 @@ hook.Run('PlayerDeath',victim,monster.body,monster.body)
 assert(victim.notices==1 and monster.frags==1 and victim.deaths==1)
 assert(HVM.Stats.Records[monster.id].Pending.kills==1 and HVM.Stats.Records[victim.id].Pending.deaths==1)
 victim.dead=false;victim.HVM_SpawnSerial=2
-GM:DoPlayerDeath(victim,far,{})
+GM:DoPlayerDeath(victim,far,{}) -- engine may still report Alive in DoPlayerDeath
+GM:DoPlayerDeath(victim,far,{}) -- duplicate accounting is ignored
+victim.dead=true -- PlayerDeath is the completed death
 hook.Run('PlayerDeath',victim,far,far)
 assert(victim.lastKiller==far and victim.notices==2 and far.frags==1 and victim.deaths==2)
 victim.dead=false;victim.HVM_SpawnSerial=3
@@ -397,8 +419,13 @@ GM:SendDeathNotice(monster,'weapon_fists',victim,0)
 local meta=sent[#sent]
 assert(meta.name=='HVM.KillFeedLabels' and meta.values[4]=='Хагги Ваги (Monster)')
 assert(lastStockNotice[1]==monster and lastStockNotice[3]==victim) -- one stock notice retains achievements
+local priorSent=#sent
+GM:SendDeathNotice(monster,'weapon_fists',victim,0)
+assert(#sent==priorSent) -- duplicate notice after real death
+monster.dead=true
 GM:SendDeathNotice(victim,'weapon_pistol',monster,0)
 assert(sent[#sent].values[5]=='Хагги Ваги (Monster)')
+monster.dead=false
 ''')
 print("PASS: active controlled body attribution, direct DrG death/frag, duplicate prevention, ordinary killer and forced fallback")
 

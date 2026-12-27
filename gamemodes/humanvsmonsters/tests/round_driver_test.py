@@ -234,36 +234,74 @@ assert(driver.Records[h3].Status=='withdrawn' and round.GetParticipant(h3)==nil)
 h3.duty=false;assert(round.QueueDutyReturn(h3,{teamID=1,classID='human',loadout={}}))
 assert(h3.team==TEAM_SPECTATOR and h3.obs==OBS_MODE_ROAMING and h3.HVM_RoundQueuedJoin and not round.IsVoteEligible(h3))
 late=make(6,1);assert(round.QueueJoin(late) and late.HVM_RoundQueuedJoin and late.team==TEAM_SPECTATOR and late.obs==OBS_MODE_ROAMING)
--- Downed but not finally dead at round deadline still gives team survival;
--- personal survival freezes at 3 + (123-115) = 11 s.
+-- The last standing human is knocked: no remaining rescuer, so the next
+-- driver tick records a real final death and monster victory, not timeout.
+-- Personal standing survival still freezes at 3 + (123-115) = 11 s.
 now=123;assert(round.Downed.Begin(h1,m));assert(round.GetParticipant(h1).Stats.Survival==11)
-tick(127);snapshot('active',1,128,0,0)
-tick(128);snapshot('finished',1,131,1,0)
-assert(lastDownTick==128 and driver.Completed==1 and propClears==2 and not round.CanCombat(m))
+tick(127);snapshot('finished',1,130,0,1)
+tick(128);snapshot('finished',1,130,0,1)
+assert(lastDownTick==127 and driver.Completed==1 and propClears==2 and not round.CanCombat(m))
 assert(command(m).buttons and command(h2).buttons) -- observer native controls consumed
-assert(round.Space.GetHold(h1).HardLook and round.Space.GetHold(m).HardLook)
+assert(round.GetParticipant(h1).Status=="dead" and round.Space.GetHold(m).HardLook)
 assert(command(h1).angles and command(m).angles and command(h2).angles) -- spectators also hard-lock during results
 assert(command(h3).angles and h3.HVM_RoundQueuedJoin)
 local packet=last(h1,'HVM.Round.ResultsV5')
-assert(packet[2]==1 and packet[3]==1 and packet[4]==131 and packet[5]==1 and packet[6]==0 and packet[13]==11)
-assert(last(h2,'HVM.Round.ResultsV5')[8]==1 and last(m,'HVM.Round.ResultsV5')[7]==1)
+assert(packet[2]==1 and packet[3]==2 and packet[4]==130 and packet[5]==0 and packet[6]==1 and packet[8]==1 and packet[13]==11)
+assert(last(h2,'HVM.Round.ResultsV5')[8]==1 and last(m,'HVM.Round.ResultsV5')[7]==2)
 assert(last(bot,'HVM.Round.ResultsV5') and not last(h3,'HVM.Round.ResultsV5') and not last(late,'HVM.Round.ResultsV5'))
-tick(131);snapshot('mapvote',1,161,1,0)
+tick(130);snapshot('mapvote',1,160,0,1)
 local voteID=driver.VoteID
 assert(last(h2,'HVM.Round.VoteState') and not last(bot,'HVM.Round.VoteState')
   and not last(h3,'HVM.Round.VoteState') and not last(late,'HVM.Round.VoteState'))
 choose(h1,voteID,1);choose(h2,voteID,1);choose(m,voteID,1)
-tick(131);snapshot('mapvote',1,136,1,0)
-tick(135);assert(changes==0)
-tick(136);assert(changes==1 and changedMap=='nextmap')
-tick(137);assert(changes==1)
+tick(130);snapshot('mapvote',1,135,0,1)
+tick(134);assert(changes==0)
+tick(135);assert(changes==1 and changedMap=='nextmap')
+tick(136);assert(changes==1)
 -- Mock changelevel doesn't change map; 15s fail-safe keeps current map and resets.
-tick(151);snapshot('idle',0,0,0,0)
+tick(150);snapshot('idle',0,0,0,0)
 assert(changes==1 and driver.Completed==0 and not next(driver.Records))
 assert(h2.team==1 and h2.HVM_ClassID=='human' and h3.team==1 and h3.HVM_ClassID=='human')
 assert(late.picker==true and late.team==TEAM_UNASSIGNED and not late.HVM_RoundQueuedJoin)
 ''')
 print("PASS: actual warmup/grace/hunt/results/map vote, bot count, spawn permits, direct action/down/revive, death/respawn, spectator, late and duty, scores, exact timer, ranked results, one changelevel and timeout recovery")
+for scenario in ("single","all","standing","bot","disconnect","deadline"):
+    r=runtime()
+    r.globals().scenario=scenario
+    r.execute(r"""
+local round=HVM.Round;local a,m=make(1,1),make(2,2)
+local b=scenario~="single" and make(3,1,scenario=="bot") or nil
+HVM.Progression={Record=function(rec,event,n,key)rec.Award=rec.Award or {};rec.Award[event]=(rec.Award[event] or 0)+n end}
+hook.Run("InitPostEntity");tick(100);tick(102);a:Commit();m:Commit();if b then b:Commit() end;tick(102);tick(105)
+local A,M=round.GetParticipant(a),round.GetParticipant(m)
+local B=b and round.GetParticipant(b)
+now=106
+assert(round.Downed.Begin(a,m) and A.Status=="downed" and a:Alive())
+if scenario=="all" then assert(round.Downed.Begin(b,m)) end
+if scenario=="disconnect" or scenario=="deadline" then
+ if scenario=="deadline" then now=125.1 end
+ hook.Run("PlayerDisconnected",b);b.valid=false
+end
+if scenario=="standing" then b.reviving=true end
+tick(scenario=="deadline" and 125.1 or 106.1)
+if scenario=="standing" or scenario=="bot" then
+ assert(round.GetState().Phase=="active" and a:Alive() and A.Status=="downed" and M.Stats.Kills==0)
+ assert(round.SetRevived(a,b,35) and A.Status=="alive")
+elseif scenario=="deadline" then
+ -- At cutoff the healthy rescuer still existed; post-cutoff disconnect
+ -- cannot retroactively kill the injured teammate or reverse the win.
+ assert(round.GetState().Phase=="finished" and round.GetState().HumanScore==1 and a:Alive() and A.Stats.Deaths==0)
+else
+ local deaths=scenario=="all" and 2 or 1
+ assert(round.GetState().Phase=="finished" and round.GetState().MonsterScore==1 and round.Driver.Completed==1)
+ assert(A.Status=="dead" and not a:Alive() and A.Stats.Deaths==1 and A.Award.Death==1)
+ assert(M.Stats.Kills==deaths and M.Award.KillHuman==deaths)
+ if scenario=="all" then assert(B.Status=="dead" and not b:Alive() and B.Stats.Deaths==1 and B.Award.Death==1) end
+ local count=#net.sent;tick(now+.1);assert(round.Driver.Completed==1 and M.Stats.Kills==deaths and #net.sent==count)
+end
+""")
+print("PASS: last/no standing human auto-bleedout; all downed, actual rescuer incl bot and revive, disconnect, cutoff, kill/XP/finish once")
+
 
 for failure in ("throw","timeout","prepare","release"):
     r=runtime()
@@ -468,6 +506,52 @@ assert(dead.obs==OBS_MODE_ROAMING and not IsValid(dead.target))
 assert(round.IsVoteEligible(dead) and round.GetParticipant(dead).Team==1 and not round.CanInteract(dead) and not round.CanCombat(dead))
 local late=make(5,1);assert(round.QueueJoin(late) and round.CanFreeObserve(late))
 assert(late.obs==OBS_MODE_ROAMING and not round.GetParticipant(late) and not round.IsVoteEligible(late) and not round.CanCombat(late))
+-- Server receives only direction, never client coordinates or target. A
+-- living actor or a restricted observer cannot trigger any trace or move.
+local vm={};vm.__index=vm
+function Vector(x,y,z)return setmetatable({x=x,y=y,z=z},vm)end
+function vm.__add(a,b)return Vector(a.x+b.x,a.y+b.y,a.z+b.z)end
+function vm.__sub(a,b)return Vector(a.x-b.x,a.y-b.y,a.z-b.z)end
+function vm:Angle()return {direction=self}end
+for _,q in ipairs({dead,ally1,ally2,enemy,late}) do
+    function q:GetPos()return self.pos or Vector(self.uid*1000,0,0)end
+    function q:SetPos(v)self.pos=v;self.relocations=(self.relocations or 0)+1 end
+    function q:SetEyeAngles(v)self.eye=v end
+end
+local traceCount,blocked=0,false
+MASK_SOLID=123
+util.IsInWorld=function()return true end
+util.TraceHull=function(t)
+    traceCount=traceCount+1
+    assert(t.mask==123 and t.mins.x==-6 and t.maxs.x==6 and t.filter[1]==dead)
+    return {Hit=blocked or traceCount==1,StartSolid=false,AllSolid=false}
+end
+function net.ReadBool()return table.remove(net.read,1)end
+local function cycle(p,dir,length)
+    net.read={dir};net.receivers["HVM.Round.ObserverCycleV2"](length or 1,p)
+end
+ally2.sam_get_nwvar=function()return true end -- cloaked actor, never selected
+function net.WriteEntity(v)net.writes[#net.writes+1]=v end
+HVM.PublicProfile={Level=function(q)if q==ally1 then return 28 end end}
+enemy.bot=true
+cycle(ally1,true);cycle(dead,true,2);assert(traceCount==0 and not dead.relocations)
+cycle(dead,true);assert(dead.relocations==1 and dead.pos.x==1900 and traceCount==2)
+assert(dead.obs==OBS_MODE_ROAMING and not IsValid(dead.target))
+local packet=last(dead,"HVM.Round.ObserverCycleV2")
+assert(#packet==9 and packet[2]==round.GetState().Round and packet[3]==round.GetState().Revision
+    and packet[4]==ally1 and packet[5]==ally1:UserID() and packet[6]==1 and packet[7]==28 and packet[8]=="human" and packet[9]==ally1:Nick())
+assert(not last(ally1,"HVM.Round.ObserverCycleV2"))
+cycle(dead,true);assert(dead.relocations==1) -- server-side throttle
+now=106.4;cycle(dead,true);assert(dead.relocations==2 and dead.pos.x==4100)
+local monsterPacket=last(dead,"HVM.Round.ObserverCycleV2")
+assert(monsterPacket[4]==enemy and monsterPacket[6]==2 and monsterPacket[7]==0 and monsterPacket[8]=="monster" and monsterPacket[9]==enemy:Nick())
+enemy.bot=false
+now=106.8;cycle(dead,false);assert(dead.relocations==3 and dead.pos.x==2100)
+blocked=true;now=107.2;cycle(dead,true);assert(dead.relocations==3)
+dead.restricted=true;HVM.AdminDuty.IsRestricted=function(p)return p.restricted==true end
+blocked=false;now=107.6;cycle(dead,true);assert(dead.relocations==3)
+dead.restricted=false;ally2.sam_get_nwvar=nil;now=106
+
 HVM.AdminDuty.IsRestricted=function(p)return p.restricted==true end
 dead.restricted=true;late.restricted=true
 assert(not round.CanFreeObserve(dead) and not round.CanFreeObserve(late))
@@ -653,8 +737,13 @@ A.Identity="a";B.Identity="b";M.Identity="m"
 command(a);for i=1,20 do command(a) end
 assert(A.ObservedXP.ActivitySample==1)
 now=106;command(a);assert(A.ObservedXP.ActivitySample==2)
+round.HandleDeath(a,m) -- fake live callback before knock
+assert(a:Alive() and A.Status=="alive" and A.DeathSerial~=a.HVM_SpawnSerial and A.Stats.Deaths==0 and M.Stats.Kills==0)
 assert(round.DirectAction(m,a))
 assert(M.ObservedXP.EnemyDamage==99 and A.ObservedXP.DamageTaken==99 and M.ObservedXP.DownEnemy==1 and A.ObservedXP.Downed==1)
+round.HandleDeath(a,m);round.HandleDeath(a,m) -- fake addon deaths after successful knock
+assert(a:Alive() and A.Status=="downed" and A.DeathSerial~=a.HVM_SpawnSerial)
+assert(A.Stats.Deaths==0 and M.Stats.Kills==0 and not A.ObservedXP.Death and not M.ObservedXP.KillHuman)
 assert(round.DirectAction(m,a) and M.ObservedXP.EnemyDamage==99)
 assert(round.SetRevived(a,b,35) and not round.SetRevived(a,b,35))
 assert(B.ObservedXP.Revive==1 and B.ObservedXP.AllyHeal==35)
@@ -669,6 +758,30 @@ die(a,m);assert(M.ObservedXP.KillHuman==1 and M.ObservedXPKeys.KillHuman=="a" an
 round.HandleDeath(a,m);assert(M.ObservedXP.KillHuman==1 and not M.ObservedXP.KillMonster and not M.ObservedXP.EnemyKill)
 """)
 print("PASS: verified direct down/damage/revive/death/respawn events, stable no duplicate, voluntary activity throttled")
+r=runtime()
+r.execute(r"""
+local round=HVM.Round;local a,b,m=make(1,1),make(2,1),make(3,2)
+hook.Run("InitPostEntity");tick(100);tick(102);a:Commit();b:Commit();m:Commit();tick(102);tick(105)
+local A,M=round.GetParticipant(a),round.GetParticipant(m)
+-- Lost native death hook on bleedout still finalizes exactly once.
+assert(round.Downed.Begin(a,m))
+HVM.KillCredit.ForceSilent=function()end
+assert(round.Bleedout(a,m) and not a:Alive() and A.Status=="dead")
+assert(A.Stats.Deaths==1 and M.Stats.Kills==1)
+round.HandleDeath(a,m);assert(A.Stats.Deaths==1 and M.Stats.Kills==1)
+-- A stale fatal record from a former spawn cannot authorize a live kill.
+M.PendingBodyFatal={Session={},Serial=m.HVM_SpawnSerial-1,At=now,Cutoff=125}
+round.HandleDeath(m,b)
+assert(m:Alive() and M.Status=="alive" and M.Stats.Deaths==0)
+M.PendingBodyFatal=nil
+-- The known current managed body may die while its hidden proxy is alive.
+local session={deathCredit={attacker=b}}
+round.NoteBodyFatal(m,session)
+round.CompleteBodyTransfer(m,session)
+assert(not m:Alive() and M.Stats.Deaths==1 and round.GetParticipant(b).Stats.Kills==1)
+""")
+print("PASS: fake alive/death events cannot consume life, real bleedout and managed transfer fallbacks remain authoritative")
+
 
 for cause in ("ally","self","world","admin"):
     r=runtime()
@@ -683,3 +796,106 @@ die(a,cause=="ally" and b or cause=="self" and a or cause=="admin" and admin or 
 assert(round.GetParticipant(a).Status=="dead")
 """)
 print("PASS: role-specific XP kill keys with stable victim ID, no old duplicate or ally/self/world/admin reward")
+
+# Actual damage, native death and stats hooks: grace hazards are independent
+# of hunt/ranking, only verified native death settles lifetime statistics.
+r=runtime()
+r.execute(r"""
+a,b,m,admin=make(1,1),make(2,1),make(3,2),make(4,3);admin.duty=true
+HVM.AdminDuty.IsNonCombatant=function(p)return IsValid(p) and p.duty==true end
+HVM.AdminDuty.IsRestricted=function(p)return IsValid(p) and p.restricted==true end
+HVM.AdminDuty.HandleDeath=function()return false end
+function isfunction(v)return type(v)=='function' end
+function isstring(v)return type(v)=='string' end
+function Vector(x,y,z)return {x=x,y=y,z=z} end
+DMG_FALL=32;DMG_DROWN=16384;DMG_BULLET=2
+local world=game.GetWorld()
+function world:IsNPC()return false end;function world:IsNextBot()return false end
+function world:GetOwner()return nil end;function world:GetClass()return 'worldspawn' end
+for _,p in ipairs(players) do
+ function p:IsNPC()return false end;function p:IsNextBot()return false end
+ function p:GetOwner()return nil end
+ function p:Name()return self:Nick()end
+ function p:AddDeaths(n)self.lifetimeBase=(self.lifetimeBase or 0)+n end
+ function p:AddFrags(n)self.frags=(self.frags or 0)+n end
+end
+body={HVM_BodyOwner=m};function body:IsPlayer()return false end;function body:IsNPC()return true end
+function body:IsNextBot()return true end;function body:GetOwner()return m end
+function body:GetCreator()return m end
+m.HVM_BodySession={body=body,linked=true}
+HVM.Round.Downed.HandleDamage=function()return false end
+function HVM.Monsters.ResolvePlayer(ent)
+ if not IsValid(ent) then return end
+ if ent:IsPlayer() then return ent end
+ if ent==body and not body.stale then return m end
+end
+HVM.Monsters.IsFriendlyFire=function()return false end
+function hazard(owner)
+ local ent={owner=owner}
+ function ent:IsPlayer()return false end;function ent:IsNPC()return false end
+ function ent:IsNextBot()return false end;function ent:GetOwner()return self.owner end
+ return ent
+end
+mapProp=hazard(nil);ownedProp=hazard(b)
+staleNPC=hazard(nil);staleNPC.HVM_BodyOwner=m
+function make_damage(source,inflictor,kind)
+ local d={amount=80,kind=kind,source=source,inflictor=inflictor}
+ function d:GetAttacker()return self.source end;function d:GetInflictor()return self.inflictor end
+ function d:GetDamageType()return self.kind end;function d:GetDamage()return self.amount end
+ function d:SetDamage(v)self.amount=v end;function d:SetDamageForce(v)self.force=v end
+ return d
+end
+GM={BaseClass={DoPlayerDeath=function(_,p,owner)assert(owner==world);p:AddDeaths(1)end,
+ PlayerDeath=function(_,p,inflictor,owner)assert(owner==world and inflictor==world);p.notices=(p.notices or 0)+1 end,
+ SendDeathNotice=function()end}}
+HVM.Storage={ValidIdentity=function()return true end}
+timer.Create=function()end;SysTime=CurTime
+""")
+for module in ("players/sv_damage.lua","players/sv_killcredit.lua","players/sv_stats.lua"):
+    r.execute((ROOT.parent/module).read_text("utf-8-sig"))
+r.execute(r"""
+local round=HVM.Round
+HVM.Stats.Add=function(p,key) p.lifeStats=p.lifeStats or {};p.lifeStats[key]=(p.lifeStats[key] or 0)+1 end
+local hit=hook.events.EntityTakeDamage['HVM.Combat.MonsterFriendlyFire']
+local world=game.GetWorld()
+local function denied(p,source,inflictor,kind)
+ local d=make_damage(source,inflictor,kind);assert(hit(p,d)==true and d.amount==0)
+end
+local function admitted(p,source,inflictor,kind)
+ local d=make_damage(source,inflictor,kind);assert(hit(p,d)~=true and d.amount==80);return d
+end
+hook.Run('InitPostEntity');tick(100)
+denied(a,world,world,DMG_FALL) -- training protection unchanged
+tick(102)
+denied(a,world,world,DMG_FALL) -- uncommitted setup
+a:Commit();b:Commit();m:Commit();tick(102)
+assert(round.GetPreparationStage(round.GetState())=='grace')
+local A,M=round.GetParticipant(a),round.GetParticipant(m)
+admitted(a,world,world,DMG_FALL)
+admitted(a,a,a,DMG_DROWN)
+admitted(a,mapProp,mapProp,DMG_BULLET)
+denied(a,a,a,DMG_BULLET);denied(a,b,b,DMG_BULLET)
+denied(a,m,m,DMG_BULLET);denied(a,body,body,DMG_BULLET)
+denied(a,staleNPC,staleNPC,DMG_BULLET);denied(a,ownedProp,ownedProp,DMG_BULLET)
+denied(m,world,world,DMG_FALL);denied(admin,world,world,DMG_FALL)
+a.restricted=true;denied(a,world,world,DMG_FALL);a.restricted=false
+assert(not round.CanCombat(a) and not round.CanCombat(m) and round.DirectAction(m,a))
+local d=admitted(a,a,a,DMG_FALL)
+-- Different/unadmitted damage and a fake live death cannot count.
+assert(not round.ConfirmGraceEnvironmentalDeath(a,make_damage(m,m,DMG_BULLET)))
+GM:PlayerDeath(a,a,a);assert(not a.lifeStats and not a.notices)
+a.alive=false;a.health=0
+GM:DoPlayerDeath(a,a,d)
+assert(round.IsGraceEnvironmentalDeath(a) and a.lifetimeBase==1)
+hook.Run('PlayerDeath',a,a,a)
+GM:PlayerDeath(a,a,a)
+assert(a.lifeStats.deaths==1 and not a.lifeStats.kills and a.notices==1 and not a.frags)
+assert(A.Status=='withdrawn' and A.Stats.Deaths==0 and M.Stats.Kills==0)
+assert(round.GetState().HumanScore==0 and round.GetState().MonsterScore==0)
+hook.Run('PlayerDeath',a,a,a);GM:PlayerDeath(a,a,a)
+assert(a.lifeStats.deaths==1 and a.notices==1)
+-- A remaining committed human still takes active environmental damage.
+tick(105);assert(round.GetState().Phase=='active')
+admitted(b,world,world,DMG_FALL)
+""")
+print("PASS: real grace environment damage, typed self fall/drown, world props, locked PvP/monsters/restrictions, native lifetime death once without round kill/XP/score")

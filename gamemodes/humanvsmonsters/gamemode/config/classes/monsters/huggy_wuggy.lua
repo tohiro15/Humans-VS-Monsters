@@ -1,4 +1,8 @@
 -- HVM: Игровой класс монстра на DrGBase. Требуется установленный аддон монстра и его зависимости; параметры не изменяют исходный DrGBase.
+-- Локальная облегчённая сборка: включать только после проверки отдельного клиента.
+-- false возвращает оригинальный Workshop-класс, если его контент смонтирован.
+-- true — локальная установка; не публиковать настройку без доступных разрешённых ресурсов.
+local UseLocalHuggy = false
 return {
     -- HVM: Уникальный технический идентификатор класса, 1–32 символа ASCII: буквы, цифры и подчёркивание.
     ID = "huggy_wuggy",
@@ -19,13 +23,30 @@ return {
     -- HVM: Идентификатор адаптера управления, должен существовать в режиме.
     Adapter = "generic",
     -- HVM: Точное зарегистрированное имя сущности из установленного аддона.
-    EntityClass = "npc_drg_huggy_wuggy",
+    EntityClass = UseLocalHuggy and "npc_drg_hvm_huggy_wuggy" or "npc_drg_huggy_wuggy",
     -- HVM: Путь к модели; для управляемого NPC служит предпросмотру, реальная модель задаётся аддоном.
-    Model = "models/mentrillum/poppyplaytime/gmod_port/huggywuggy.mdl",
+    Model = UseLocalHuggy and "models/hvm/huggy/hvm_huggy.mdl" or "models/mentrillum/poppyplaytime/gmod_port/huggywuggy.mdl",
     -- HVM: Настройки предпросмотра: Sequence — анимация, Yaw — поворот в градусах, PortraitLive — живой портрет.
     Preview = { Sequence = "idle2", Yaw = 12, PortraitLive = true },
     -- HVM: До трёх отображаемых способностей; описания, клавиши и варианты относятся к интерфейсу, сами механики реализованы отдельно.
     -- HVM: ID — технический ключ, Name — название, Key — подпись управления, Description — подсказка; Locked скрывает недоступный выбор, Options описывает альтернативы.
+    -- HVM compatibility addon: configurable movement and hunt-only private echolocation.
+    Huggy = {
+        Health = 2000, -- здоровье тела монстра при появлении.
+        YawRate = 420, WalkSpeed = 190, RunSpeed = 550, CrouchSpeed = 100,
+        Acceleration = 2200, Deceleration = 2600, ApproachDistance = 128, -- плавный поворот и одна цель движения на тик.
+        Footsteps = false, -- шаги отключены, звук приземления остаётся.
+        -- При фактической потере HP от человека: краткое замедление без накопления/продления.
+        HitSlowMultiplier = 0.82, HitSlowDuration = 0.5, HitSlowCooldown = 0.8,
+        -- Только автономный NPC бота: предсказуемый замах и проход под низкими потолками.
+        BotAI = { Damage = 35, MeleeRange = 115, Windup = 0.4, Cooldown = 1.15,
+            CrouchLookAhead = 48, ClearanceInterval = 0.15, StandDelay = 0.35, ReplanDelay = 0.8 },
+        EchoEnabled = true, EchoCooldown = 60, EchoDuration = 5, EchoRange = 0, -- 0 = вся карта, иначе Hammer units.
+        HuntIntro = true, IntroSoundLevel = 80, IntroVolume = 0.65, -- звук только рядом с телом при старте охоты.
+    },
+    Controls = {
+        { ID = "echo", Name = "Эхолокация", Key = "R", Description = "Ненадолго показывает силуэты живых людей даже за стенами. Доступна только во время охоты." },
+    },
     Abilities = {
         { ID = "strike", Name = "Удар", Key = "ЛКМ", Description = "Хагги резко взмахивает длинными руками и атакует цель перед собой. Подойдите к противнику на расстояние ближнего боя: широкий размах плюшевых лап опасен лишь для тех, кто оказался рядом." },
     },

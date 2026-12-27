@@ -242,15 +242,18 @@ hook.Add("PlayerDisconnected","HVM.Stats.Disconnect",function(ply)
     -- a final shutdown flush also includes detached identities.
 end)
 hook.Add("PlayerDeath", "HVM.Stats.Death", function(victim, _, attacker)
-    if victim.HVM_RoundInternalDeath then return end
+    -- Do not count synthetic addon notifications on a living/downed player.
+    if not IsValid(victim) or victim:Alive() or victim.HVM_RoundInternalDeath then return end
+    local grace=HVM.Round and HVM.Round.IsGraceEnvironmentalDeath and HVM.Round.IsGraceEnvironmentalDeath(victim)
     if HVM.Round and HVM.Round.IsDriving and HVM.Round.IsDriving()
-        and (not HVM.Round.IsHuntOpen() and not HVM.Round.IsFinalizing(victim)
+        and (not grace and not HVM.Round.IsHuntOpen() and not HVM.Round.IsFinalizing(victim)
             or not HVM.Round.GetParticipant(victim)) then return end
     if victim.HVM_PendingSelection or not HVM.Teams.IsPlayableTeam(victim:Team()) then return end
     local serial=victim.HVM_SpawnSerial
     if serial~=nil and victim.HVM_StatsDeathSerial==serial then return end
     victim.HVM_StatsDeathSerial=serial
     stats.Add(victim, "deaths")
+    if grace then return end -- lifetime environmental death, never a kill
     -- Total PvP kills, including bot victims. DrG's synthetic PlayerDeath
     -- can identify the controlled NPC rather than its player.
     if HVM.KillCredit then attacker = HVM.KillCredit.Resolve(attacker) end

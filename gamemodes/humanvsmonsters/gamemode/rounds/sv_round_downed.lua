@@ -327,7 +327,9 @@ end)
 hook.Add("CanPlayerSuicide","HVM.Round.DownedActions",function(ply)
     if down.IsDowned(ply) then return false end
 end)
-hook.Add("PlayerDeath","HVM.Round.DownedClear",function(ply) down.Clear(ply) end)
+hook.Add("PlayerDeath","HVM.Round.DownedClear",function(ply)
+    if IsValid(ply) and not ply:Alive() then down.Clear(ply) end
+end)
 hook.Add("PlayerDisconnected","HVM.Round.DownedClear",function(ply) down.Clear(ply) end)
 
 -- Called by the match driver. Expiry is processed before rescue, including

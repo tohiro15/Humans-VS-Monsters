@@ -68,6 +68,8 @@ end
 function entityMethods:GetNW2Bool(key,default)
  if key=="HVM.Round.Participant" then return self.participant==true end
  if key=="HVM.Round.Downed" then return self.downed==true end
+ if key=="HVM.Round.FreeObserver" then return self.freeObserver==true end
+ if key=="HVM.Round.Blackout" then return self.blackout==true end
  return default
 end
 function entityMethods:GetNW2Float(key,default)
@@ -131,6 +133,12 @@ target.body=entity(4,'Body',2,'actual_drg.mdl',100,300)
 far=entity(5,'Far',1,'human.mdl',2000);far.player=true;far.class=human
 players={viewer,friend,target,far}
 player={GetAll=function() return players end,Iterator=function() return ipairs(players) end}
+function Entity(id)for _,p in ipairs(players)do if p.id==id and not p.absent then return p end end end
+local input={}
+net={receivers={},Receive=function(name,fn) net.receivers[name]=fn end}
+local function read()return table.remove(input,1)end
+net.ReadBool=read;net.ReadUInt=read;net.ReadFloat=read;net.ReadVector=read
+function woundPacket(...)input={...};net.receivers["HVM.Round.WoundedV1"]();assert(#input==0)end
 function LocalPlayer() return viewer end
 function EyePos() return Vector(10,20,90) end
 function EyeAngles() return Angle(0,0,0) end
@@ -148,6 +156,10 @@ HVM={Config={UI={Sounds={},Fonts={}},Teams={Humans=teams[1],Monsters=teams[2]},G
 theme = lua.execute((ROOT / "config/ui/theme.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Theme, g.HVM.Config.UI.Fonts = theme.Theme, theme.Fonts
 g.HVM.Config.UI.PlayerNames = lua.execute((ROOT / "config/ui/player_names.lua").read_text("utf-8-sig"))
+assert g.HVM.Config.UI.PlayerNames.TestBotLevel == 0
+# Most legacy presentation fixtures use bots to stand in for players with
+# missing history; verify the new explicit test setting separately.
+g.HVM.Config.UI.PlayerNames.TestBotLevel = False
 g.HVM.Config.UI.Scoreboard = lua.execute((ROOT / "config/ui/scoreboard.lua").read_text("utf-8-sig"))
 g.HVM.Config.UI.Sounds = lua.execute((ROOT / "config/ui/sounds.lua").read_text("utf-8-sig"))
 lua.execute((ROOT / "classes/sh_classes.lua").read_text("utf-8-sig"))
@@ -195,10 +207,27 @@ assert(lastTrace.start.z==90 and lastPosition.z==72+HVM.Config.UI.PlayerNames.He
 -- a legitimate level; bots, enemies, hidden and downed allies get no digit.
 friend.IsBot=function()return false end;friend.publicLevel=0
 target.IsBot=function()return false end;target.publicLevel=99
+local oldText=draw.SimpleText;local levelX,levelY,nameY,levelFont
+local oldDisc=HVM.UI.DrawDisc;local levelDiscs={}
+HVM.UI.DrawDisc=function(x,y,r,tint)
+ levelDiscs[#levelDiscs+1]={x=x,y=y,r=r,a=tint.a}
+ return oldDisc(x,y,r,tint)
+end
+draw.SimpleText=function(text,font,x,y,...)
+ if font=="HVM.PlayerNames.Level" or font=="HVM.PlayerNames.LevelLong" then levelX,levelY,levelFont=x,y,font end
+ if font=="HVM.PlayerNames.Name" then nameY=y end
+ return oldText(text,font,x,y,...)
+end
 texts={};traceCalls=0;render(false,false,false)
-assert(#texts==4 and texts[4]=='0' and traceCalls==1)
+assert(#texts==4 and texts[1]=='0' and traceCalls==1)
+assert(levelX==0 and levelY<nameY,"level is centered above the name inside the prepared plate")
+assert(#levelDiscs==2 and levelDiscs[1].x==0 and levelDiscs[1].r==HVM.Config.UI.PlayerNames.LevelBadgeSize/2
+ and levelDiscs[1].a<110 and levelDiscs[2].r<levelDiscs[1].r,"subdued circular badge")
+local oldMeasure=surface.GetTextSize;local levelMeasurements=0
+surface.GetTextSize=function(text)levelMeasurements=levelMeasurements+1;return oldMeasure(text)end
 friend.publicLevel=100;texts={};render(false,false,false)
-assert(#texts==4 and texts[4]=='100' and traceCalls==2)
+assert(#texts==4 and texts[1]=='100' and traceCalls==2 and levelMeasurements==0 and levelFont=="HVM.PlayerNames.LevelLong")
+surface.GetTextSize=oldMeasure;draw.SimpleText=oldText;HVM.UI.DrawDisc=oldDisc
 HVM.Config.UI.PlayerNames.ShowLevel=false;texts={};render(false,false,false);assert(#texts==3)
 HVM.Config.UI.PlayerNames.ShowLevel=true
 occluded=true;texts={};render(false,false,false);assert(#texts==0)
@@ -207,6 +236,10 @@ friend.downed=false;friend.cloaked=true;texts={};render(false,false,false);asser
 friend.cloaked=false;viewer.side=1002;texts={};render(false,false,false);assert(#texts==0)
 viewer.side=1;friend.IsBot=nil;target.IsBot=nil;friend.publicLevel=nil;target.publicLevel=nil
 texts={};render(false,false,false);assert(#texts==3)
+HVM.Config.UI.PlayerNames.TestBotLevel=0
+texts={};render(false,false,false);assert(#texts==4 and texts[1]=='0')
+assert(HVM.PublicProfile.Level(friend)==nil and not HVM.PublicProfile.IsTarget(friend),"bot zero is only display data")
+HVM.Config.UI.PlayerNames.TestBotLevel=false
 -- Known-behind camera is discarded before world tracing. As soon as that
 -- anchor is in front, a fresh trace on each frame controls visibility.
 friend.pos=Vector(-200,0,0);traceCalls=0;texts={};render(false,false,false)
@@ -308,6 +341,78 @@ target.body.dormant=false;target.body=nil;render(false,false,false);assert(#text
 target.body=realBody
 ''')
 print("PASS: actual NPC model/fallback, friendly class labels, hidden owner bodies, range, occlusion and render passes")
+
+# Exercise the actual shared observer gate, not a local imitation. Camera
+# distance is independent of the dead spectator's old player-body position.
+lua.execute(r'''
+oldObserverRound,oldObserverCfg,oldObserverDuty=HVM.Round,HVM.Config.Rounds,HVM.AdminDuty
+oldSpectatorTeam,oldGetGlobalString=TEAM_SPECTATOR,GetGlobalString
+TEAM_SPECTATOR=1002
+HVM.Round=nil;HVM.Config.Rounds={Enabled=true,Automatic=true}
+observerWire=""
+function GetGlobalString(_,default)return observerWire or default end
+''')
+lua.execute((ROOT / "rounds/sh_round_state.lua").read_text("utf-8-sig"))
+lua.execute(r'''
+local render=hook.events.PostDrawTranslucentRenderables['HVM.PlayerNames.DrawFriendlyNames']
+local oldBody,oldPos,oldSide,oldClass=viewer.body,viewer.pos,viewer.side,viewer.class
+local oldFriendAdmin,oldFriendTyping,oldFriendSpeaking=friend.admin,friend.typing,friend.speaking
+local oldTargetAdmin,oldTargetTyping,oldTargetSpeaking=target.admin,target.typing,target.speaking
+HVM.AdminDuty={IsAdministrative=function(p)return p.side==3 end,
+ IsNonCombatant=function(p)return p.staff==true or p.side==3 end,
+ IsRestricted=function(p)return p.restricted==true end,CanEnter=function()return false end}
+local state={Phase="active",Round=1,EndsAt=now+100,HumanScore=0,MonsterScore=0,Revision=1,PlannedRounds=5,PrepStage="none"}
+local function publish()observerWire=HVM.Round.Encode(state);assert(observerWire)end
+publish()
+viewer.side=TEAM_SPECTATOR;viewer.dead=true;viewer.pos=Vector(10000,0,0);viewer.body=nil
+viewer.participant=true;viewer.roundStatus="dead";viewer.freeObserver=true
+friend.participant=true;friend.roundStatus="alive";friend.admin=true;friend.typing=true;friend.speaking=true
+target.participant=true;target.roundStatus="alive";target.admin=true;target.typing=true;target.speaking=true
+far.participant=true;far.roundStatus="alive"
+local teams=HVM.Teams.List();teams[3]={ID=3,Key="admin",Name="Администрация",IsAdministrative=true,Color=Color(255,255,255)}
+local duty=entity(91,"Duty",3,"admin.mdl",150);duty.player=true;duty.participant=true;duty.roundStatus="alive"
+players[#players+1]=duty
+local oldCrown,oldCommunication=HVM.UI.DrawAdminCrown,HVM.UI.DrawCommunicationIcon
+local crownCount,communicationCount=0,0
+HVM.UI.DrawAdminCrown=function(...)crownCount=crownCount+1;return oldCrown(...)end
+HVM.UI.DrawCommunicationIcon=function(...)communicationCount=communicationCount+1;return oldCommunication(...)end
+local function has(name)for _,text in ipairs(texts)do if text==name then return true end end;return false end
+local function step()
+ texts={};traceCalls=0;crownCount=0;communicationCount=0
+ render(false,false,false)
+end
+assert(HVM.Round.IsClientFreeObserver(viewer));step()
+assert(has("Medic") and has("Monster") and not has("Duty") and not has("Far") and traceCalls==2)
+assert(crownCount==0 and communicationCount==0,"no staff or communication metadata in spectator labels")
+occluded=true;step();assert(#texts==0 and traceCalls==2);occluded=false
+friend.cloaked=true;step();assert(not has("Medic") and has("Monster"));friend.cloaked=false
+friend.staff=true;step();assert(not has("Medic") and has("Monster"));friend.staff=false
+target.roundStatus="spawning";step();assert(has("Medic") and not has("Monster"))
+target.roundStatus="alive";target.dead=true;step();assert(not has("Monster"));target.dead=false
+friend.roundStatus="downed";friend.downed=true;step();assert(has("Medic") and has("Monster"))
+friend.roundStatus="alive";friend.downed=false
+viewer.blackout=true;step();assert(#texts==0);viewer.blackout=false
+viewer.freeObserver=false;step();assert(#texts==0);viewer.freeObserver=true
+viewer.restricted=true;step();assert(#texts==0);viewer.restricted=false
+state.Phase="preparation";state.PrepStage="selection";publish();step();assert(#texts==0)
+state.Phase="active";state.PrepStage="none";state.EndsAt=now;publish();step();assert(#texts==0)
+state.EndsAt=now+100;publish()
+-- A live human with a stale replicated observer flag only sees allies.
+table.remove(players);teams[3]=nil
+viewer.dead=false;viewer.side=1;viewer.pos=Vector(0,0,0);viewer.roundStatus="alive"
+step();assert(has("Medic") and not has("Monster"))
+-- Return all fixture fields (including old provider body) to their state
+-- before this observer-only test so the rescue/TAB suite remains isolated.
+viewer.body,viewer.pos,viewer.side,viewer.class=oldBody,oldPos,oldSide,oldClass
+viewer.dead=nil;viewer.participant=nil;viewer.roundStatus=nil;viewer.freeObserver=nil;viewer.blackout=nil;viewer.restricted=nil
+friend.admin,friend.typing,friend.speaking=oldFriendAdmin,oldFriendTyping,oldFriendSpeaking
+target.admin,target.typing,target.speaking=oldTargetAdmin,oldTargetTyping,oldTargetSpeaking
+for _,p in ipairs({friend,target,far})do p.participant=nil;p.roundStatus=nil;p.downed=nil;p.dead=nil;p.staff=nil end
+HVM.UI.DrawAdminCrown,HVM.UI.DrawCommunicationIcon=oldCrown,oldCommunication
+HVM.Round,HVM.Config.Rounds,HVM.AdminDuty=oldObserverRound,oldObserverCfg,oldObserverDuty
+TEAM_SPECTATOR,GetGlobalString=oldSpectatorTeam,oldGetGlobalString
+''')
+print("PASS: actual free-observer gate, camera-relative LOS participant names, no duty/cloak/dead/admin metadata or live enemy tracking")
 
 # Wounded marker follows the actual existing overhead, HUD and halo hooks.
 lua.execute(r"""
@@ -417,6 +522,41 @@ state.Phase="active";state.EndsAt=100
 HVM.Config.UI.PlayerNames.Enabled=false;step();assert(has("РАНЕН") and not has("Medic") and #glows==1)
 HVM.Config.UI.PlayerNames.Wounded.Glow=false;step();assert(has("РАНЕН") and #glows==0)
 HVM.Config.UI.PlayerNames.Wounded.DistanceMeters=5;friend.pos=Vector(500,0,0);step();assert(not has("РАНЕН") and #glows==0)
+-- A true out-of-PVS entity cannot provide current NW2 or local position.
+-- Private vector snapshot still draws exactly one marker and authoritative timer.
+HVM.Config.UI.PlayerNames.Enabled=true;HVM.Config.UI.PlayerNames.Wounded.Glow=true
+HVM.Config.UI.PlayerNames.Wounded.DistanceMeters=35
+friend.pos=Vector(10000,0,0);friend.dormant=true;friend.absent=true
+friend.bleedEnd=0;friend.bleedPaused=-1;occluded=true
+woundPacket(true,1,1,friend.id,friend:UserID(),Vector(1000,0,0),now+22,-1)
+step();assert(has("00:22") and has("25 м") and #glows==0,"missing body/PVS marker")
+local count=0;for _,t in ipairs(texts)do if t=="00:22" then count=count+1 end end;assert(count==1)
+-- Dormant entity exists but has stale position; pause is a snapshot, not NW2.
+friend.absent=false
+woundPacket(true,1,1,friend.id,friend:UserID(),Vector(1000,0,0),now+2,19)
+step();assert(has("00:19"));now=now+.8;step();assert(has("00:19"))
+now=now+.5;step();assert(not has("00:19"),"expired snapshot TTL")
+-- Body reenters PVS with validated fresh state: one ordinary marker only.
+friend.dormant=false;friend.pos=Vector(100,0,0);friend.bleedEnd=now+15
+woundPacket(true,1,1,friend.id,friend:UserID(),Vector(1000,0,0),now+15,-1)
+frameCounter=frameCounter+1;glows={};glow();assert(#glows==1 and glows[1][1]==friend,"halo before translucent pass")
+step();count=0;for _,t in ipairs(texts)do if t=="00:15" then count=count+1 end end
+assert(count==1 and #glows==1)
+friend.downed=false;friend.roundStatus="alive";step();assert(not has("00:15") and #glows==0,"revived body rejects stale packet")
+friend.downed=true;friend.roundStatus="downed";friend.dormant=true
+woundPacket(true,1,1,friend.id,friend:UserID(),Vector(1000,0,0),now+18,-1)
+step();assert(has("00:18"));woundPacket(false);step();assert(not has("00:18"),"server immediately revokes snapshot")
+woundPacket(true,1,1,friend.id,friend:UserID(),Vector(1000,0,0),now+18,-1)
+step();assert(has("00:18"));friend.uid=888;step();assert(not has("00:18"),"recycled entity slot")
+friend.uid=nil;friend.absent=true
+woundPacket(true,1,1,friend.id,friend:UserID(),Vector(1600,0,0),now+18,-1)
+step();assert(not has("00:18"),"out of radius")
+woundPacket(true,2,1,friend.id,friend:UserID(),Vector(1000,0,0),now+18,-1)
+step();assert(not has("00:18"),"different round")
+woundPacket(true,1,1,friend.id,friend:UserID(),Vector(1000,0,0),now+18,-1)
+viewer.side=2;step();assert(not has("00:18") and #glows==0,"monster receiver gate")
+viewer.side=1;state.Phase="finished";step();assert(not has("00:18"))
+woundPacket(false);friend.absent=false;friend.dormant=false;occluded=false;now=originalNow
 -- Restore the original scoreboard/player presentation fixture.
 HVM.Config.UI.PlayerNames.Enabled=oldNames;HVM.Config.UI.PlayerNames.Wounded.Glow=oldGlow;HVM.Config.UI.PlayerNames.Wounded.DistanceMeters=oldRange
 HVM.Round,HVM.Config.Rounds,HVM.AdminDuty=oldRound,oldCfg,oldDuty
@@ -494,6 +634,19 @@ end
 assert(rowFor(target).ModelIcon.model=='actual_drg.mdl')
 assert(HVM.Scoreboard.TotalPlayers==4 and rowFor(target).RoleIcon and rowFor(target).PingIcon)
 assert(HVM.Scoreboard.TotalAdmins==0 and rowFor(friend).RankBadge.RankText=='Игрок')
+assert(HVM.Scoreboard.SelectedPlayer==viewer and rowFor(viewer).OwnPlayer and not rowFor(friend).OwnPlayer)
+texts={};rowFor(viewer):Paint(300,56);assert(texts[#texts]=="ВЫ")
+texts={};rowFor(friend):Paint(300,56);for _,v in ipairs(texts)do assert(v~="ВЫ")end
+texts={};HVM.Scoreboard.Profile:Paint(HVM.Scoreboard.Profile:GetWide(),HVM.Scoreboard.Profile:GetTall())
+assert(texts[#texts]=="ВАШ ПРОФИЛЬ")
+do
+ local oldMeasure=surface.GetTextSize;local measures=0
+ surface.GetTextSize=function(text)measures=measures+1;return oldMeasure(text)end
+ local f=HVM.Scoreboard.Frame
+ f:Paint(f.w,f.h);assert(measures>0)
+ measures=0;f:Paint(f.w,f.h);assert(measures==0,"stable TAB header captions are not measured every frame")
+ surface.GetTextSize=oldMeasure
+end
 do
  local rank=rowFor(friend).RankBadge
  local oldMeasure=surface.GetTextSize
@@ -608,6 +761,8 @@ assert(not HVM.Scoreboard.BotVoiceMuted[far])
  far.publicLevel=3;callbacks['HVM.Scoreboard.Refresh']()
  assert(rowFor(far)==realRow and realRow.LevelBadge.Caption=='3')
  assert(rowFor(friend).LevelBadge.Caption=='—' and not rowFor(friend).LevelBadge.HasLevel)
+ HVM.Config.UI.PlayerNames.TestBotLevel=0;callbacks['HVM.Scoreboard.Refresh']()
+ assert(rowFor(friend).LevelBadge.Caption=='0' and rowFor(friend).LevelBadge.HasLevel and not HVM.PublicProfile.IsTarget(friend))
  realRow:PerformLayout(300,56)
  assert(realRow.LevelBadge.w==realRow.LevelBadge.h and realRow.LevelBadge.w>0)
  assert(realRow.LevelBadge.x+realRow.LevelBadge.w<realRow.NameLabel.x)
@@ -636,8 +791,10 @@ assert(not HVM.Scoreboard.BotVoiceMuted[far])
  assert(profile.KillsValue:GetParent().y>=detail.y+detail.h+8)
  HVM.Scoreboard.Close();ScrW,ScrH=oldW,oldH;HVM.Scoreboard.Open()
  rowFor(friend).SelectButton:DoClick();detail=publicButton();assert(IsValid(detail) and not detail.enabled)
- assert(HVM.Scoreboard.Profile.LevelBadge.Caption=='—' and not HVM.Scoreboard.Profile.LevelBadge.HasLevel)
+ assert(HVM.Scoreboard.Profile.LevelBadge.Caption=='0' and HVM.Scoreboard.Profile.LevelBadge.HasLevel)
  opened=nil;detail:DoClick();assert(not opened,"bot action cannot request persistent data")
+ HVM.Config.UI.PlayerNames.TestBotLevel=false;callbacks['HVM.Scoreboard.Refresh']()
+ assert(HVM.Scoreboard.Profile.LevelBadge.Caption=='—' and not HVM.Scoreboard.Profile.LevelBadge.HasLevel)
  HVM.PublicProfile.Open=nil
 far.IsBot=nil;far.uid=nil;callbacks['HVM.Scoreboard.Refresh']()
 RunConsoleCommand=oldRun
@@ -658,9 +815,14 @@ assert(HVM.Scoreboard.TotalAdmins==0 and rowFor(friend).RankBadge.RankKind=='use
 assert(HVM.Scoreboard.Profile.RankBadge.RankText=='Игрок')
 friend.GetUserGroup=nil
 local drawPoly=surface.DrawPoly;local group={}
-surface.DrawPoly=function(points) group[#group+1]=points end
+-- Engine consumes the vertices immediately. Copy the captured values
+-- because the common icon library reuses one table for both player heads.
+surface.DrawPoly=function(points)
+ local copy={};for i,p in ipairs(points)do copy[i]={x=p.x,y=p.y}end
+ group[#group+1]=copy
+end
 HVM.UI.DrawScoreboardIcon('players',0,0,21,Color(174,211,255));surface.DrawPoly=drawPoly
-assert(#group==4 and #group[1]==16 and #group[3]==16 and #group[2]==8 and #group[4]==8)
+assert(#group==4 and #group[1]==16 and #group[3]==12 and #group[2]==8 and #group[4]==8)
 local function maxX(points) local x=-math.huge;for _,p in ipairs(points) do x=math.max(x,p.x) end;return x end
 local function minX(points) local x=math.huge;for _,p in ipairs(points) do x=math.min(x,p.x) end;return x end
 assert(maxX(group[1])<minX(group[3]) and maxX(group[2])<minX(group[4])) -- negative space

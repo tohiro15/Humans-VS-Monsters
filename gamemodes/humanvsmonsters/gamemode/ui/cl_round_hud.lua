@@ -99,7 +99,9 @@ function HVM.RoundHUD.GetBottomY()
     local state=snapshot()
     if not istable(state) or not ready(state) then return end
     refresh_layout()
-    return height*.032+(state.Phase=="preparation" and state.PrepStage=="selection" and 82 or 66)*scale
+    -- Keep this approved score/timer HUD independent of tutorial copy. F1
+    -- already explains practice and the ability bar shows the actual Q key.
+    return height*.032+66*scale
 end
 
 local function text(value,kind,x,y,tint)
@@ -208,12 +210,6 @@ local function paint()
     text(timer,"Number",cx,numberY,timeTint)
     local phaseLabel,phaseKind=phase_text(phase)
     text(phaseLabel,phaseKind,cx,labelY,MUTED)
-    if state.Phase=="preparation" and state.PrepStage=="selection" then
-        local ply=LocalPlayer()
-        if IsValid(ply) and ply:Team()==HVM.Constants.Team.HUMANS then
-            text("Тренировочные постройки исчезнут перед форой","Label",cx,labelY+16*s,MUTED)
-        end
-    end
     score_text("Monster",nonnegative(state.MonsterScore),right,numberY,MONSTER,now,animate)
     text("МОНСТРЫ","Label",right,labelY,MONSTER)
 

@@ -15,6 +15,62 @@ local function downed(ply)
     return active() and IsValid(ply) and ply:Alive() and ply:Team()==HUMAN
         and ply:GetNW2Bool(KEY.."Downed",false)
 end
+-- Local presentation only. Never move the player or alter attack/crawl
+-- origin. A trace is recomputed from the current real eye every CalcView.
+local camera={blend=0,clearance=1}
+local cameraMins,cameraMaxs=Vector(-6,-6,-6),Vector(6,6,6)
+local cameraLift=Vector(0,0,20)
+-- Trace filters return true to hit an entity. Players and actual owned
+-- monster bodies may pass through this cosmetic camera; other NPCs, doors,
+-- world geometry and physics props still block its full hull.
+local function camera_filter(ent)
+    if not IsValid(ent) then return true end
+    if ent:IsPlayer() then return false end
+    if ent:IsNPC() or ent:IsNextBot() then
+        local owner=HVM.Monsters.ResolvePlayer(ent)
+        if IsValid(owner) and owner:Team()==HVM.Constants.Team.MONSTERS
+            and HVM.Monsters.GetBody(owner)==ent then return false end
+    end
+    return true
+end
+local cameraTrace={mins=cameraMins,maxs=cameraMaxs,filter=camera_filter,mask=MASK_SOLID}
+
+local function reset_camera()
+    camera.ply,camera.at=nil,nil
+    camera.blend,camera.clearance=0,1
+end
+hook.Add("CalcView","HVM.Round.DownedCamera",function(ply,origin,angles,fov,znear,zfar)
+    if ply~=LocalPlayer() or not active() or not IsValid(ply) or not ply:Alive()
+        or ply:Team()~=HUMAN or ply:InVehicle()
+        or not ply:GetNW2Bool(KEY.."Participant",false)
+        or HVM.Round.IsRestricted(ply)
+        or (HVM.AdminDuty and HVM.AdminDuty.IsNonCombatant(ply))
+        or (HVM.TeamPicker and HVM.TeamPicker.IsOpen)
+        or (HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive())
+        or IsValid(HVM.Monsters.GetBody(ply)) then reset_camera();return end
+    local isDown=downed(ply)
+    local now=RealTime()
+    if camera.ply~=ply then reset_camera();camera.ply,camera.at=ply,now end
+    local dt=math.Clamp(now-(camera.at or now),0,.1)
+    camera.at=now
+    -- A bounded reversible blend, rather than snapping when the NW state
+    -- changes. The same trace clamps both outward and return transitions.
+    camera.blend=math.Clamp(camera.blend+(isDown and dt/.28 or -dt/.23),0,1)
+    if camera.blend<=0 then camera.clearance=1;return end
+    local t=camera.blend
+    local ease=t*t*(3-2*t)
+    local offset=(-angles:Forward()*106+cameraLift)*ease
+    cameraTrace.start,cameraTrace.endpos=origin,origin+offset
+    local trace=util.TraceHull(cameraTrace)
+    local allowed=(trace.StartSolid or trace.AllSolid) and 0 or math.Clamp(trace.Fraction or (trace.Hit and 0 or 1),0,1)
+    -- Avoid crossing a newly encountered wall. Recover smoothly when the
+    -- obstruction disappears; the current trace can always cut it shorter.
+    camera.clearance=math.min(allowed,camera.clearance+dt*4)
+    local distance=offset:Length()*camera.clearance
+    if distance<1 then return end
+    return {origin=origin+offset*camera.clearance,angles=angles,fov=fov,
+        znear=znear,zfar=zfar,drawviewer=distance>18}
+end)
 -- Render suppression only; returning nil immediately restores default rendering
 -- after revive/death/phase change without persistent viewmodel flags.
 hook.Add("PreDrawViewModel","HVM.Round.DownedViewModel",function(_,ply)

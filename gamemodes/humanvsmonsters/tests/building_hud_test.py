@@ -21,7 +21,7 @@ function receive(q)queue=q;pos=1;receivers['HVM.BuildingSlots']();assert(pos==#q
 p={flags={},builder=true,alive=true}
 function p:Alive()return self.alive end function p:Team()return 1 end
 function p:GetNW2Bool(k,d)return self.flags[k] or d end
-function p:GetEyeTrace()return {Entity=target} end function LocalPlayer()return p end
+function p:GetEyeTrace()return {Entity=target} end function p:GetActiveWeapon()return weapon end function LocalPlayer()return p end
 gui={IsGameUIVisible=function()return gameui end}
 function GetConVar()return {GetBool=function()return not hidden end}end
 local tint=Color(80,140,200,255)
@@ -53,26 +53,39 @@ root=Path(__file__).resolve().parents[1]/"gamemode"
 lua.execute((root/"building/cl_props.lua").read_text("utf-8-sig"))
 lua.execute(r"""
 initial()
-paint();assert(texts['0 / 10'] and texts['01'] and texts['10'] and pulses==0)
+paint();assert(texts['0 / 10'] and texts['ПОСТРОЙКИ'] and not texts['01'] and not texts['10'] and pulses==0)
+assert(boxes[1].w<=210 and boxes[1].h<=55 and #boxes==11,"one compact header + ten microcells")
 local oldFit,oldMeasures=fit,measures
 for i=1,120 do paint()end
 assert(fit==oldFit and measures==oldMeasures)
-ent={}
+ent={hp=50,maximum=100,locked=true}
+function ent:GetNW2Int(key,default)return key=='HVM.PropHP' and self.hp or key=='HVM.PropMaxHP' and self.maximum or default end
+function ent:GetNW2Bool(key,default)return key=='HVM.PropRemovalLocked' and self.locked or default end
 receive({false,1,1,1,ent,'models/props/foo_bar.mdl',50,100,t+1})
-paint();assert(texts['1 / 10'] and texts['foo bar'] and texts['50/100 HP'] and pulses==1)
-t=t+.1
+paint();assert(texts['1 / 10'] and not texts['foo bar'] and not texts['50 / 100 HP'] and pulses==1)
+-- Exact HP and removal rule still appear for the real aimed-at prop, even
+-- without the tools or expanded slot list. Health fill is kept in its cell.
+target=ent;paint();assert(texts['50 / 100 HP'] and texts['Повреждена · удалить нельзя'] and boxes[1].h<=55)
+local healthCell=boxes[3];assert(healthCell.w>0 and healthCell.w<boxes[2].w)
+ent.hp=80;ent.locked=false;paint();assert(texts['80 / 100 HP'] and not texts['Повреждена · удалить нельзя'])
+target=nil;t=t+.1
 paint();assert(texts['1 / 10'] and pulses==1)
 receive({false,1,1,2,t+3})
-paint();assert(texts['1 / 10'] and texts['3 с'] and texts['Восстановление'] and pulses==1)
-t=t+.5;paint();assert(pulses==0)
+paint();assert(texts['1 / 10'] and not texts['Свободно: 9 · Возврат: 3 с'] and boxes[1].h<=55 and pulses==1)
+weapon={GetClass=function()return 'gmod_tool'end};paint();assert(texts['Свободно: 9 · Возврат: 3 с'] and boxes[1].h<=80)
+oldFit,oldMeasures=fit,measures;for i=1,120 do paint()end;assert(fit==oldFit and measures==oldMeasures)
+t=t+.5;paint();assert(pulses==0);t=t+.6;paint();assert(texts['Свободно: 9 · Возврат: 2 с'])
+weapon=nil;paint();assert(boxes[1].h<=55 and not texts['Свободно: 9 · Возврат: 2 с'])
 receive({false,1,1,0});paint();assert(texts['0 / 10'] and pulses==1)
 t=t+1;initial();paint();assert(pulses==0)
 receive({false,1,10,1,ent,'models/long_name.mdl',65535,65535,t+1})
-paint();assert(texts['65535/65535 HP']);hooks['HVM.Building.DamageHighlight']();assert(haloCount==1)
+ent.hp=65535;ent.maximum=65535;target=ent;paint();assert(texts['65535 / 65535 HP']);hooks['HVM.Building.DamageHighlight']();assert(haloCount==1)
 for _,size in ipairs({{2048,864},{960,540},{2560,1080}})do
- w,h=size[1],size[2];paint();assert(texts['01'] and texts['10'])
+ w,h=size[1],size[2];paint();assert(texts['1 / 10'] and boxes[1].w<=210 and boxes[1].h<=55)
  local before=fit;paint();assert(fit==before)
 end
+-- No duplicated scan or lost HP when a different role aims at the same prop.
+p.builder=false;paint();assert(texts['65535 / 65535 HP'] and not texts['ПОСТРОЙКИ']);p.builder=true;target=nil
 p.flags['HVM.Round.Downed']=true;paint();assert(not next(texts));p.flags={}
 p.flags['HVM.Round.Reviving']=true;paint();assert(not next(texts));p.flags={}
 revealing=true;paint();assert(not next(texts));revealing=false
@@ -80,6 +93,6 @@ overlay=true;paint();assert(not next(texts));overlay=false
 hidden=true;paint();assert(not next(texts));hidden=false
 HVM.Config.UI.ReducedMotion=true
 receive({false,1,10,0});paint();assert(pulses==0 and texts['0 / 10'])
-HVM.Config.Building.MaxProps=63;paint();assert(texts['63'])
-print('PASS: cached slots, full/delta snapshots, recovery, animations, responsive sizes, overlay gates')
+HVM.Config.Building.MaxProps=63;paint();assert(texts['0 / 63'] and #boxes==64 and boxes[1].w<=210 and boxes[1].h<140)
+print('PASS: compact 10-cell geometry 210×55, 63-slot fallback, active tool recovery, exact aimed HP/lock, cached paints, halo and overlay gates')
 """)

@@ -55,3 +55,6 @@ Thumbs.db
 
 # Private HVM live XP balance; only server deployment.
 /gamemodes/humanvsmonsters/gamemode/config/server/progression.local.lua
+
+# Private local Huggy model/audio staging; never publish or force-add.
+/addons/hvm_huggy_resources/

@@ -18,8 +18,63 @@ function monsters.AdminPhysical(ply)
     return ply,false
 end
 
+-- A round observer is intentionally not Alive(). Never route a camera
+-- relocation through Spawn(), which can reset native spectator movement.
+function monsters.AdminFreeObserver(ply)
+    local round=HVM.Round
+    return IsValid(ply) and ply:IsPlayer() and not ply:Alive()
+        and TEAM_SPECTATOR~=nil and ply:Team()==TEAM_SPECTATOR and ply.HVM_RoundFreeObserver==true
+        and round and round.CanFreeObserve and round.CanFreeObserve(ply) or false
+end
+
+function monsters.AdminNoclip(ply)
+    local duty=HVM.AdminDuty
+    return IsValid(ply) and ply:IsPlayer() and ply:Alive()
+        and MOVETYPE_NOCLIP~=nil and ply.GetMoveType and ply:GetMoveType()==MOVETYPE_NOCLIP
+        and duty and duty.CanNoClip and duty.CanNoClip(ply) or false
+end
+function monsters.RestoreAdminNoclip(ply,wasFlying)
+    local duty=HVM.AdminDuty
+    if wasFlying and IsValid(ply) and ply:Alive() and duty and duty.CanNoClip and duty.CanNoClip(ply)
+        and ply:GetMoveType()~=MOVETYPE_NOCLIP then ply:SetMoveType(MOVETYPE_NOCLIP) end
+end
+
+local function observer_pos(ply,destination,targetBody)
+    if not isvector(destination) or not util or not util.IsInWorld or not util.TraceHull then return end
+    local offsets=IsValid(targetBody) and {{64,0,20},{-64,0,20},{0,64,20},{0,-64,20},{0,0,64}}
+        or {{0,0,0},{32,0,0},{-32,0,0},{0,32,0},{0,-32,0},{0,0,32}}
+    local mins,maxs=Vector(-6,-6,-6),Vector(6,6,6)
+    local filter={ply}
+    if IsValid(targetBody) then filter[#filter+1]=targetBody end
+    for _,offset in ipairs(offsets) do
+        local pos=destination+Vector(offset[1],offset[2],offset[3])
+        if util.IsInWorld(pos) then
+            local trace=util.TraceHull({start=pos,endpos=pos,mins=mins,maxs=maxs,filter=filter,mask=MASK_SOLID})
+            if not trace.Hit and not trace.StartSolid and not trace.AllSolid then return pos end
+        end
+    end
+end
+
 function monsters.TeleportPhysical(ply,destination,targetBody)
-    if not IsValid(ply) or not ply:IsPlayer() or not ply:Alive() then return false end
+    if not IsValid(ply) or not ply:IsPlayer() then return false end
+    if monsters.AdminFreeObserver(ply) then
+        local pos=observer_pos(ply,destination,targetBody)
+        if not pos or not monsters.AdminFreeObserver(ply) then return false end
+        local mode=OBS_MODE_ROAMING or 6
+        if ply:GetObserverMode()~=mode or IsValid(ply:GetObserverTarget()) then
+            ply:Spectate(mode);ply:SpectateEntity(NULL)
+        end
+        if MOVETYPE_OBSERVER and ply:GetMoveType()~=MOVETYPE_OBSERVER then ply:SetMoveType(MOVETYPE_OBSERVER) end
+        if ply.SetLocalVelocity then ply:SetLocalVelocity(Vector(0,0,0)) else ply:SetVelocity(-ply:GetVelocity()) end
+        ply:SetPos(pos)
+        -- SetPos does not confer any privilege; reapply only the mode this
+        -- same authoritative observer already possessed.
+        if MOVETYPE_OBSERVER and monsters.AdminFreeObserver(ply) and ply:GetMoveType()~=MOVETYPE_OBSERVER then
+            ply:SetMoveType(MOVETYPE_OBSERVER)
+        end
+        return true
+    end
+    if not ply:Alive() then return false end
     local entity=monsters.AdminPhysical(ply)
     if not IsValid(entity) then return false end
     local body=entity~=ply and entity or nil
@@ -43,9 +98,11 @@ function monsters.TeleportPhysical(ply,destination,targetBody)
         elseif body.SetLocalVelocity then body:SetLocalVelocity(Vector(0,0,0)) end
         body:SetPos(pos)
     else
+        local flying=monsters.AdminNoclip(ply)
         ply:ExitVehicle()
         ply:SetVelocity(-ply:GetVelocity())
         ply:SetPos(pos)
+        monsters.RestoreAdminNoclip(ply,flying)
     end
     return true
 end

@@ -136,12 +136,14 @@ HVM.Config.Rounds.Enabled=true
 local rects,texts=0,{}
 local alpha
 surface={SetDrawColor=function(_,_,_,a)alpha=a end,DrawRect=function()assert(alpha==255);rects=rects+1 end}
-draw={SimpleText=function(s)texts[#texts+1]=s end}
-function ScrW()return 2048 end
-function ScrH()return 864 end
+local positions={}
+draw={SimpleText=function(label,font,x,y)texts[#texts+1]=label;positions[#positions+1]={x=x,y=y} end}
+local SW,SH=2048,864
+function ScrW()return SW end
+function ScrH()return SH end
 HVM.TeamPicker={IsAssignedOpen=function()return pickerOpen==true end}
 local function render()
- rects,texts=0,{}
+ rects,texts,positions=0,{},{}
  hook.Run("PostDrawHUD")
  return rects,#texts
 end
@@ -157,6 +159,55 @@ state("active",2,"alive",false,false);expect(0,0)
 state("finished",2,"alive",false,false);expect(0,0)
 state("preparation",TEAM_UNASSIGNED,nil,false,false);expect(1,3)
 assert(texts[1]=="РАУНД УЖЕ ИДЁТ")
+-- Free observer only: public phase deadline, no target/position feed or
+-- input changes. The neutral late joiner gets no promise of participation XP.
+local cards=0
+local shortcuts={}
+draw.RoundedBox=function(_,x,y,w,h,tint)
+ assert(w<=628 and x>=0 and y>=0 and x+w<=SW and y+h<=SH and h<=131);cards=cards+1
+ if h==34 then shortcuts[#shortcuts+1]={x=x,y=y,w=w} end
+end
+local function separated_controls()
+ assert(#shortcuts==3)
+ for i=2,3 do
+    local prev,current=shortcuts[i-1],shortcuts[i]
+    assert(math.abs(current.x-(prev.x+prev.w)-10)<.01 and current.y==prev.y and current.w==prev.w)
+ end
+ shortcuts={}
+end
+local function has(term)
+ for i,label in ipairs(texts)do if string.find(label,term,1,true) then return positions[i] end end
+end
+p.nw["HVM.Round.FreeObserver"]=true
+state("active",TEAM_SPECTATOR,"dead",false,false)
+expect(0,11);separated_controls()
+assert(cards>5 and has("00:30") and has("ДО КОНЦА ОХОТЫ") and not has("раньше") and not has("XP") and has("WASD") and has("ЛКМ / ПКМ") and has("КЛАСС"))
+assert(has("00:30").x>has("Свободный полёт").x and has("00:30").y<has("WASD").y and has("WASD").x<has("ЛКМ / ПКМ").x)
+SW,SH=960,540;expect(0,11);separated_controls()
+for _,pos in ipairs(positions) do assert(pos.x>=0 and pos.y>=0 and pos.x<=SW and pos.y<=SH) end
+SW,SH=2048,864
+now=101;expect(0,11);assert(has("00:29"))
+state("active",TEAM_SPECTATOR,nil,false,false);expect(0,11)
+assert(not has("XP"))
+HVM.TeamPicker.IsOpen=true;expect(0,0);HVM.TeamPicker.IsOpen=false
+HVM.Scoreboard={Frame={}};expect(0,0);HVM.Scoreboard=nil
+HVM.Profile={IsOpen=function()return true end};expect(0,0);HVM.Profile=nil
+HVM.Chat={IsOpen=true};expect(0,0);HVM.Chat=nil
+gui={IsGameUIVisible=function()return true end};expect(0,0);gui=nil
+state("active",1,"alive",false,false);expect(0,0)
+state("active",TEAM_SPECTATOR,"waiting_monster",false,false);expect(0,0)
+state("active",TEAM_SPECTATOR,"dead",false,false)
+HVM.AdminDuty.IsRestricted=function()return true end;expect(0,0);HVM.AdminDuty.IsRestricted=nil
+-- Early finish changes to the real results phase deadline instantly and drops
+-- free-movement controls; mapvote is the next actual deadline, not a summed
+-- predicted start. Actual panels suppress the auxiliary card.
+state("finished",TEAM_SPECTATOR,"dead",false,false);expect(0,5)
+assert(has("Итоги раунда") and has("00:29") and not has("WASD"))
+HVM.RoundUI={IsOverlayActive=function()return true end};expect(0,0);HVM.RoundUI=nil
+state("mapvote",TEAM_SPECTATOR,"dead",false,false);expect(0,5)
+assert(has("Голосование за карту") and has("00:29") and not has("WASD"))
+state("warmup",TEAM_SPECTATOR,nil,false,false);expect(0,0)
+p.nw["HVM.Round.FreeObserver"]=false;now=100
 ''')
 print("PASS: assigned picker and waiting blackout never layer competing captions; active clears overlay")
 # Ground markers: trace only when the snapshot arrives; actual 3D2D ring
@@ -190,10 +241,57 @@ cam={Start3D2D=function(pos,angle,scale)assert(pos.z==2 and scale>=.45 and scale
 HVM.UI={DrawMonsterRevealIcon=function(x,y,size,tint)assert(size==30 and tint.r>tint.g);icons=icons+1 end}
 draw={NoTexture=function()end,SimpleText=function(s)markerTexts[#markerTexts+1]=s end}
 surface.SetDrawColor=function()end
-surface.DrawPoly=function(points)assert(#points==4);local v=points[1];local worldRadius=math.sqrt(v.x*v.x+v.y*v.y)*activeScale;assert(worldRadius>=44.99 and worldRadius<=59.01);polys=polys+1 end
+surface.DrawPoly=function(points)assert(#points==4 or #points==24);local v=points[1];local worldRadius=math.sqrt(v.x*v.x+v.y*v.y)*activeScale;local r=#points==24 and worldRadius/.87 or worldRadius;assert(r>=44.99 and r<=59.01);polys=polys+1 end
 ''')
 load("ui/cl_round_den.lua")
 lua.execute(r'''
+-- LMB/RMB intercepted only in free observer mode; spectator command mask
+-- remains unchanged and modal/living clicks never send requests.
+local requests={}
+function net.Start(name)assert(name=="HVM.Round.ObserverCycleV2")end
+function net.WriteBool(v)requests[#requests+1]=v end
+function net.SendToServer()end
+function string.Trim(s)return s:match("^%s*(.-)%s*$")end
+state("active",TEAM_SPECTATOR,"dead",false,false)
+p.nw["HVM.Round.FreeObserver"]=true
+local bind=hook.events.PlayerBindPress["HVM.Round.ObserverCycle"]
+assert(bind(p,"+attack",true) and #requests==1 and requests[1]==true)
+assert(bind(p,"+attack2",true) and #requests==1)
+now=100.4;assert(bind(p,"+attack2",true) and #requests==2 and requests[2]==false)
+HVM.TeamPicker.IsOpen=true;now=101;assert(not bind(p,"+attack",true) and #requests==2);HVM.TeamPicker.IsOpen=false
+state("active",1,"alive",false,false);assert(not bind(p,"+attack",true) and #requests==2)
+-- Owner-only response attaches public level/class/team to a currently
+-- admitted target. A stale round or cloak/death removes the card.
+state("active",TEAM_SPECTATOR,"dead",false,false)
+local actor={team=2,alive=true,nw={["HVM.Round.Participant"]=true,["HVM.Round.Status"]="alive"}}
+function actor:IsPlayer()return true end
+function actor:UserID()return 9 end
+function actor:Alive()return self.alive end
+function actor:Team()return self.team end
+function actor:GetNW2Bool(k,d)if self.nw[k]==nil then return d end;return self.nw[k]end
+function actor:GetNW2String(k,d)return self.nw[k] or d end
+HVM.Classes={Get=function(id)if id=="monster" then return {ID=id,Team=2,Name="Хаги Ваги"} end end}
+local read={}
+local oldUInt=net.ReadUInt
+function net.ReadUInt()return table.remove(read,1)end
+function net.ReadEntity()return table.remove(read,1)end
+function net.ReadString()return table.remove(read,1)end
+draw.RoundedBox=function()end
+local function response(round,revision)
+ read={round,revision,actor,9,2,0,"monster","Bot 9"}
+ net.receivers["HVM.Round.ObserverCycleV2"]()
+ markerTexts={};hook.Run("PostDrawHUD")
+end
+local function hasLabel(term)
+ for _,label in ipairs(markerTexts)do if label:find(term,1,true) then return true end end
+end
+response(1,1);assert(hasLabel("Bot 9") and hasLabel("МОНСТР") and hasLabel("Хаги Ваги") and hasLabel("0"))
+actor.alive=false;markerTexts={};hook.Run("PostDrawHUD");assert(not hasLabel("Bot 9"))
+actor.alive=true;response(1,0);assert(not hasLabel("Bot 9"))
+response(1,1);assert(hasLabel("Bot 9"))
+now=105;markerTexts={};hook.Run("PostDrawHUD");assert(not hasLabel("Bot 9"))
+net.ReadUInt=oldUInt;HVM.Classes=nil;markerTexts={}
+p.nw["HVM.Round.FreeObserver"]=false;now=100
 net.receivers['HVM.Round.MonsterMarkersV1']();assert(traceCalls==2)
 state('preparation',1,'alive',false,false)
 local world=hook.events.PostDrawTranslucentRenderables['HVM.Round.MonsterGroundMarkers']
@@ -203,7 +301,7 @@ for _,stage in ipairs({'selection','setup','reveal'}) do
 end
 state('preparation',1,'alive',false,false,'grace')
 world(true,false,false);world(false,true,false);assert(ringStarts==0)
-world(false,false,false);assert(ringStarts==2 and ringEnds==2 and polys==48)
+world(false,false,false);assert(ringStarts==2 and ringEnds==2 and polys==50)
 hud();assert(icons==2 and markerTexts[1]=='Монстр' and markerTexts[2]=='3 м' and markerTexts[4]=='5 м')
 for i=1,120 do world(false,false,false);hud()end
 assert(traceCalls==2 and ringStarts==ringEnds)

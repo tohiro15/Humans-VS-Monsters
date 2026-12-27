@@ -54,19 +54,6 @@ end
 local function draw_icon(...)
     if ui.DrawScoreboardIcon then ui.DrawScoreboardIcon(...) end
 end
--- A small chart, not the score/plus glyph or an administrative action.
-local chartHeights={.34,.57,.83}
-local function draw_profile_chart(x,y,size,tint)
-    surface.SetDrawColor(tint)
-    local bar=math.max(1,math.floor(size*.18))
-    local gap=math.max(1,math.floor(size*.12))
-    local base=y+size-2
-    for i,height in ipairs(chartHeights) do
-        local h=math.floor(size*height)
-        surface.DrawRect(x+2+(i-1)*(bar+gap),base-h,bar,h)
-    end
-    surface.DrawRect(x+1,base+1,math.min(size-1,3*bar+2*gap+2),1)
-end
 local function ping_tint(ping)
     if ui.PingQuality then local _,tint=ui.PingQuality(ping);return tint end
     local theme=ui.Theme
@@ -348,23 +335,32 @@ local function update_public_level(badge,ply)
     if not IsValid(badge) or not IsValid(ply) then return end
     local public=HVM.PublicProfile
     local bot=ply:IsBot()
-    local level=not bot and public and public.Level and public.Level(ply) or nil
+    local level=public and (public.DisplayLevel or public.Level) and (public.DisplayLevel or public.Level)(ply) or nil
     if badge.LastLevel~=level or badge.LastBot~=bot then
         badge.LastLevel,badge.LastBot=level,bot
         badge.Caption=level==nil and "—" or tostring(level)
         badge.HasLevel=level~=nil
         local tooltip=badge.TooltipTarget or badge
         if IsValid(tooltip) and tooltip.SetTooltip then
-            tooltip:SetTooltip(bot and "У ботов нет уровней" or level==nil and "Уровень игрока пока недоступен" or "Уровень игрока: "..level)
+            tooltip:SetTooltip(bot and (level~=nil and "Тестовый уровень бота — история не сохраняется" or "У ботов нет уровней")
+                or level==nil and "Уровень игрока пока недоступен" or "Уровень игрока: "..level)
         end
     end
 end
-local function draw_level_square(badge,w,h,accent,font)
+local function draw_level_badge(badge,w,h,accent,font)
     if w<3 or h<3 then return end
     local tint=badge.HasLevel and accent or C.MutedText
-    draw.RoundedBox(4,0,0,w,h,opacity(tint,badge.HasLevel and 92 or 38))
-    draw.RoundedBox(3,1,1,w-2,h-2,HVM.UI.Theme.Background)
-    draw.SimpleText(badge.Caption or "—",font,w/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    local radius=math.min(w,h)/2
+    local edge=opacity(tint,badge.HasLevel and 80 or 30)
+    if ui.DrawDisc then
+        ui.DrawDisc(w/2,h/2,radius,edge)
+        ui.DrawDisc(w/2,h/2,radius-1,HVM.UI.Theme.Background)
+    else
+        draw.RoundedBox(math.floor(radius),0,0,w,h,edge)
+        draw.RoundedBox(math.floor(radius)-1,1,1,w-2,h-2,HVM.UI.Theme.Background)
+    end
+    local caption=badge.Caption or "—"
+    draw.SimpleText(caption,#caption>=3 and "HVM.Scoreboard.Meta" or font,w/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
 end
 local function update_row_state(row)
     if not IsValid(row) or not IsValid(row.Player) then return end
@@ -398,11 +394,14 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
     row.TeamColor = teamConfig.Color
     row.TextColor = teamConfig.TextColor or C.Text
     row.Alternate = rowIndex % 2 == 0
+    row.OwnPlayer=targetPlayer==LocalPlayer()
     row.HoverAmount = 0
 
     row.Paint = function(self, w, h)
         local color = self.TeamColor
-        local shade = self.Alternate and 0.19 or 0.13
+        -- Softer team tint; selected row, class, rank and identity remain
+        -- the focus rather than a roster full of equally bright rectangles.
+        local shade = self.Alternate and 0.12 or 0.08
         local bg = Color(
             math.floor(HVM.UI.Theme.Surface.r + color.r * shade),
             math.floor(HVM.UI.Theme.Surface.g + color.g * shade),
@@ -412,7 +411,7 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
 
         local hovered = IsValid(self.SelectButton) and self.SelectButton:IsHovered()
         self.HoverAmount = Lerp(math.min(1, FrameTime() * 12), self.HoverAmount, hovered and 1 or 0)
-        local brighten = self.HoverAmount * 28
+        local brighten = self.HoverAmount * 18
         bg = Color(
             math.min(255, bg.r + brighten),
             math.min(255, bg.g + brighten),
@@ -430,6 +429,11 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
             draw.RoundedBox(6, 1, 1, w - 2, h - 2, bg)
         else
             draw.RoundedBox(7, 0, 0, w, h, bg)
+        end
+        -- The local player's reserved voice slot is otherwise empty.
+        -- Distinguish your own row even while inspecting somebody else.
+        if self.OwnPlayer and w>=150 then
+            draw.SimpleText("ВЫ","HVM.Scoreboard.Meta",w-19,h/2,C.MutedText,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         end
     end
 
@@ -603,7 +607,7 @@ local function create_player_row(parent, ply, teamConfig, rowIndex)
         levelBadge.Caption="—"
         levelBadge.TooltipTarget=selectButton
         levelBadge.Paint=function(self,w,h)
-            draw_level_square(self,w,h,row.TextColor,"HVM.Scoreboard.Meta")
+            draw_level_badge(self,w,h,row.TextColor,"HVM.Scoreboard.Meta")
         end
         row.LevelBadge=levelBadge
     end
@@ -854,11 +858,12 @@ function scoreboard.BuildProfile(ply)
         return
     end
 
+    local ownProfile=ply==LocalPlayer()
     profile.Paint = function(_, w, h)
         draw.RoundedBox(10, 0, 0, w, h, C.Panel)
         draw.RoundedBox(10, 0, 0, w, 2, Color(90, 105, 125, 135))
         draw_icon("human",16,10,20,C.MutedText)
-        draw.SimpleText("ПРОФИЛЬ ИГРОКА","HVM.Scoreboard.Section",39,20,
+        draw.SimpleText(ownProfile and "ВАШ ПРОФИЛЬ" or "ПРОФИЛЬ ИГРОКА","HVM.Scoreboard.Section",39,20,
             C.MutedText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
 
@@ -906,7 +911,7 @@ function scoreboard.BuildProfile(ply)
         badge.Caption="—"
         local accent=teamID==HVM.Constants.Team.MONSTERS and C.RedText or C.BlueText
         badge.Paint=function(self,w,h)
-            draw_level_square(self,w,h,accent,"HVM.Scoreboard.PlayerName")
+            draw_level_badge(self,w,h,accent,"HVM.Scoreboard.PlayerName")
         end
         profile.LevelBadge=badge
         update_public_level(badge,ply)
@@ -955,12 +960,17 @@ function scoreboard.BuildProfile(ply)
     local steamPanel = vgui.Create("DPanel", canvas)
     steamPanel:SetPos(16, y)
     steamPanel:SetSize(profile:GetWide() - 32, 44)
-    steamPanel.Paint = function(_, w, h)
+    steamPanel.Paint = function(self, w, h)
         draw.RoundedBox(6, 0, 0, w, h, HVM.UI.Theme.Raised)
         draw_icon("id",9,12,22,C.BlueText)
         draw.SimpleText("STEAM ID","HVM.Scoreboard.Section",38,10,
             C.MutedText,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.SimpleText(ui.FitText(steamID,"HVM.UI.ScoreboardID",math.max(10,w-84)),
+        local width,revision=math.max(10,w-84),ui.TextLayoutRevision
+        if self.HVMFitWidth~=width or self.HVMFitRevision~=revision then
+            self.HVMFitWidth,self.HVMFitRevision=width,revision
+            self.HVMFitCaption=ui.FitText(steamID,"HVM.UI.ScoreboardID",width)
+        end
+        draw.SimpleText(self.HVMFitCaption,
             "HVM.UI.ScoreboardID",38,29,C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
 
@@ -969,6 +979,8 @@ function scoreboard.BuildProfile(ply)
     copyButton:DockMargin(0, 6, 6, 6)
     copyButton:SetWide(34)
     copyButton:SetText("")
+    copyButton:SetCursor("hand")
+    copyButton:SetTooltip("Скопировать SteamID")
     copyButton.Paint = function(self, w, h)
         draw.RoundedBox(5, 0, 0, w, h,
             self:IsHovered() and Color(57, 75, 99) or Color(36, 47, 63))
@@ -1014,9 +1026,14 @@ function scoreboard.BuildProfile(ply)
             local tint=enabled and C.BlueText or C.MutedText
             draw.RoundedBox(6,0,0,w,h,opacity(tint,enabled and (self:IsHovered() and 84 or 55) or 15))
             local icon=enabled and w>=78
-            if icon then draw_profile_chart(6,(h-15)/2,15,tint) end
+            if icon then draw_icon("profile_chart",6,(h-15)/2,15,tint) end
             local left=icon and 25 or 6
-            draw.SimpleText(ui.FitText(caption,"HVM.Scoreboard.Meta",math.max(1,w-left-6)),"HVM.Scoreboard.Meta",(w+left-6)/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            local width,revision=math.max(1,w-left-6),ui.TextLayoutRevision
+            if self.HVMFitWidth~=width or self.HVMFitRevision~=revision then
+                self.HVMFitWidth,self.HVMFitRevision=width,revision
+                self.HVMFitCaption=ui.FitText(caption,"HVM.Scoreboard.Meta",width)
+            end
+            draw.SimpleText(self.HVMFitCaption,"HVM.Scoreboard.Meta",(w+left-6)/2,h/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         end
         statsButton.OnCursorEntered=function()if statsButton:IsEnabled() then play_ui_sound("ScoreboardPlayerHover") end end
         statsButton:SetTooltip(ply:IsBot() and "У ботов нет постоянной статистики" or "Посмотреть полную статистику игрока")
@@ -1327,6 +1344,16 @@ function scoreboard.Open()
     frame:MakePopup()
     frame:SetKeyboardInputEnabled(false)
     frame:SetZPos(32000)
+    local headerCache={}
+    local function fit_header(key,caption,font,width)
+        local row=headerCache[key]
+        local revision=ui.TextLayoutRevision
+        if not row or row.caption~=caption or row.width~=width or row.revision~=revision then
+            row={caption=caption,width=width,revision=revision,text=ui.FitText(caption,font,width)}
+            headerCache[key]=row
+        end
+        return row.text
+    end
     frame.Paint = function(_, w, h)
         draw.RoundedBox(14, 0, 0, w, h, HVM.UI.Theme.Border)
         draw.RoundedBox(12, 2, 2, w - 4, h - 4, C.Background)
@@ -1337,17 +1364,17 @@ function scoreboard.Open()
         local badgeX=w-badgeW-15
         local adminW=math.min(150,math.max(65,w*.23))
         local adminX=badgeX-adminW-7
-        draw.SimpleText(ui.FitText(HVM.Config.General.Name or "Люди VS Монстры","HVM.Scoreboard.Title",math.max(10,adminX-29)),
+        draw.SimpleText(fit_header("title",HVM.Config.General.Name or "Люди VS Монстры","HVM.Scoreboard.Title",math.max(10,adminX-29)),
             "HVM.Scoreboard.Title",18,30,C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         ui.AngularPanel(adminX,17,adminW,27,opacity(rankColors.staff,48))
         if ui.DrawAdminCrown then ui.DrawAdminCrown(adminX+7,20,21,rankColors.staff) end
         local admins="АДМИНЫ: "..tostring(scoreboard.TotalAdmins or 0)
-        draw.SimpleText(ui.FitText(admins,"HVM.UI.ScoreboardCount",math.max(10,adminW-34)),
+        draw.SimpleText(fit_header("admins",admins,"HVM.UI.ScoreboardCount",math.max(10,adminW-34)),
             "HVM.UI.ScoreboardCount",adminX+30,30,rankColors.staff,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         ui.AngularPanel(badgeX,17,badgeW,27,opacity(C.Blue,60))
         draw_icon("players",badgeX+7,20,21,C.BlueText)
         local total="ИГРОКОВ: "..tostring(scoreboard.TotalPlayers or 0)
-        draw.SimpleText(ui.FitText(total,"HVM.UI.ScoreboardCount",math.max(10,badgeW-34)),
+        draw.SimpleText(fit_header("players",total,"HVM.UI.ScoreboardCount",math.max(10,badgeW-34)),
             "HVM.UI.ScoreboardCount",badgeX+30,30,C.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
 

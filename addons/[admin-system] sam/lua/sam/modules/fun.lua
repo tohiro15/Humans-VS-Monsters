@@ -96,7 +96,7 @@ command.new("armor")
 	:SetPermission("armor", "admin")
 
 	:AddArg("player")
-	:AddArg("number", {hint = "amount", min = 1, max = 2147483647, round = true, optional = true, default = 100})
+	:AddArg("number", {hint = "amount", min = 0, max = 2147483647, round = true, optional = true, default = 100})
 
 	:Help("armor_help")
 

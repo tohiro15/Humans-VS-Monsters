@@ -252,8 +252,32 @@ for i,beat in ipairs(played) do
 end
 local peak=0;for _,alpha in ipairs(drawn) do assert(alpha<=158);peak=math.max(peak,alpha) end
 assert(peak>=130 and nativePolys==0 and textureDraws>0) -- no second/square layer
-HVM.Config.Fear.MaxVignetteAlpha=1;packet(255);step()
-assert(drawn[#drawn]>240) -- a valid config value of 1 is no longer silently capped
+HVM.Config.Fear.MaxVignetteAlpha=1
+local function measure(v)
+    for i=1,70 do if i%7==1 then packet(v) end;step() end
+    local low,high=255,0
+    local beats=0
+    for i=1,40 do
+        if i%7==1 then packet(v) end
+        local before=#played;step()
+        local alpha=drawn[#drawn]
+        low,high=math.min(low,alpha),math.max(high,alpha)
+        if #played>before then
+            assert(played[#played].when==now)
+            beats=beats+1
+            local expected=math.floor(255*(.75*(v/255)^.48+.25*(v/255)^.8)+.5)
+            assert(math.abs(alpha-expected)<=1,"visual peak must coincide with the scheduled heartbeat")
+        end
+    end
+    assert(beats>1)
+    return low,high
+end
+local farLow,farHigh=measure(96)
+local nearLow,nearHigh=measure(255)
+assert(nearHigh>=254 and nearLow>=190 and nearLow<=193)
+assert(nearHigh-nearLow>farHigh-farLow and farHigh>farLow)
+-- A fully close monster still pulses, and a valid config value of 1
+-- remains an actual max opacity at each heartbeat peak.
 assert(commands.hvm_fear_status) -- diagnostic on the running client
 -- Missing PNG and suppressed standard HUDPaint must still paint once.
 materialError=true;local nPoly,nTexture=nativePolys,textureDraws

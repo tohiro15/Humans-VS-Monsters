@@ -242,7 +242,10 @@ assert(victim.nw["HVM.Round.BleedEnd"]==230 and transitions.bleed==1)
 for i=1,24 do step(201.2+i*.2,helper) end
 assert(records[victim].Status=="alive" and transitions.revive==3)
 assert(victim.activeWeapon==savedWeapon and victim.selected==1 and savedWeapon.clip==3 and savedWeapon.reserve==9)
-assert(r.Downed.Begin(victim,monster));victim.HVM_SpawnSerial=8
+assert(r.Downed.Begin(victim,monster))
+run("PlayerDeath","HVM.Round.DownedClear",victim)
+assert(r.Downed.IsDowned(victim) and victim.nw["HVM.Round.Downed"])
+victim.HVM_SpawnSerial=8
 r.Downed.Tick(now)
 assert(not r.Downed.IsDowned(victim) and not victim.nw["HVM.Round.Downed"])
 assert(victim.activeWeapon==NULL and victim.selected==1)

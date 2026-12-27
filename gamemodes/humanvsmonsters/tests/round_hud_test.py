@@ -21,7 +21,7 @@ function ScrW() return screenW end
 function ScrH() return screenH end
 function FrameNumber() return frame end
 TEXT_ALIGN_CENTER=1
-hooks={} labels={} lines={} fontCount=0;fonts={};measureCount=0;local selectedFont
+hooks={} labels={} lines={} hintBoxes={} fontCount=0;fonts={};measureCount=0;local selectedFont
 hook={Add=function(event,id,fn) hooks[event]=fn end}
 surface={
     CreateFont=function(name,spec) fontCount=fontCount+1;fonts[name]=spec end,
@@ -32,9 +32,9 @@ surface={
 }
 draw={SimpleTextOutlined=function(value,font,x,y,tint,...)
     labels[#labels+1]={value=value,font=font,x=x,y=y,tint=tint}
-end}
+end,RoundedBox=function(r,x,y,w,h,tint)hintBoxes[#hintBoxes+1]={x=x,y=y,w=w,h=h}end}
 function clear()
-    labels={} lines={} frame=frame+1
+    labels={} lines={} hintBoxes={} frame=frame+1
 end
 function paint_expected(count)
     clear()
@@ -106,9 +106,28 @@ paint_expected(7)
 assert(labels[3].value=="РАУНД 3" and labels[4].value=="01:15" and labels[5].value=="Охота")
 HVM.Constants={Team={HUMANS=1,MONSTERS=2}};localPlayer.Team=function() return 1 end
 HVM.AdminDuty.IsAdministrative=function()return false end
-HVM.Round.GetState=function() return {Phase="preparation",PrepStage="selection",Round=3,HumanScore=7,MonsterScore=5} end
-paint_expected(8)
-assert(labels[5].value=="Выбор монстров" and labels[6].value=="Тренировочные постройки исчезнут перед форой")
+-- Screenshot regression: warmup and every preparation stage keep ONLY the
+-- centered score, timer, round and phase. A builder already sees Q in the
+-- native ability HUD; F1 explains the temporary practice props.
+HVM.Config.Building={Enabled=true};HVM.Classes={ForPlayer=function()return {CanBuild=true}end}
+local visit=1;localPlayer.GetNW2Int=function(_,key,default)return key=="HVM.OnboardingState" and visit or default end
+local phases={{"warmup",nil,"Разминка"},{"preparation","selection","Выбор монстров"},{"preparation","grace","Фора"}}
+for _,size in ipairs({{2048,864},{960,540},{2560,1080}}) do
+ screenW,screenH=size[1],size[2];hooks.OnScreenSizeChanged()
+ local expectedBottom=screenH*.032+66*math.Clamp(math.min(screenH/1080,screenW/560),.60,1.60)
+ for _,row in ipairs(phases) do
+  HVM.Round.GetState=function()return {Phase=row[1],PrepStage=row[2],Round=3,HumanScore=7,MonsterScore=5}end
+  paint_expected(7);assert(labels[5].value==row[3] and #hintBoxes==0 and labels[4].x==screenW/2)
+  assert(labels[1].value=="07" and labels[4].value=="01:15" and labels[6].value=="05")
+  assert(math.abs(HVM.RoundHUD.GetBottomY()-expectedBottom)<.01,"no extra tutorial row reserves or draws screen space")
+  for _,label in ipairs(labels) do assert(label.y<=expectedBottom and label.value~="Q" and not label.value:find("стройка",1,true)) end
+  local old=measureCount;for i=1,120 do paint_expected(7) end;assert(measureCount==old,"only cached score/phase geometry")
+ end
+end
+HVM.Classes.ForPlayer=function()return {CanBuild=false}end;visit=2;paint_expected(7);assert(#hintBoxes==0)
+HVM.Round.GetState=function()return {Phase="preparation",PrepStage="grace",Round=3,HumanScore=7,MonsterScore=5}end
+localPlayer.Team=function()return 2 end;visit=1;paint_expected(7);assert(labels[5].value=="Логово")
+localPlayer.Team=function()return 1 end;visit=2
 local stageLabels={setup="Подготовка",reveal="Распределение",grace="Фора",release="Выход монстров"}
 for stage,label in pairs(stageLabels) do
  HVM.Round.GetState=function()return {Phase="preparation",PrepStage=stage,Round=3,HumanScore=7,MonsterScore=5} end

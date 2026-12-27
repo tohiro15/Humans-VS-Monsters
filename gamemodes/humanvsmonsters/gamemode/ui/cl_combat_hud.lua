@@ -124,19 +124,30 @@ local function draw_combat()
         local id=action.Slot and ply:GetNW2String("HVM.Ability."..action.Slot,ability.ID) or ability.ID
         local remaining = IsValid(body) and ability.Cooldown and isfunction(body.GetCooldown)
             and tonumber(body:GetCooldown(ability.Cooldown)) or 0
+        local available=true
+        if ability.ID=="echo" and class and (class.EntityClass=="npc_drg_huggy_wuggy" or class.EntityClass=="npc_drg_hvm_huggy_wuggy") then
+            -- The private snapshot is the only authority for R, including the
+            -- first ready state. Missing addon/packet is not a ready ability.
+            local compat=HVMHuggyCompat
+            local value=IsValid(body) and compat and isfunction(compat.Cooldown) and compat.Cooldown()
+            available=type(value)=="number" and value==value and value>=0 and value<math.huge
+            remaining=available and value or 0
+        end
         if remaining~=remaining or remaining==math.huge or remaining<0 then remaining=0 end
-        local tint = remaining>0 and theme.Muted or accent
+        local blocked=not available or remaining>0
+        local tint = blocked and theme.Muted or accent
         local cx=entry.cx
         local size=54*scale
         ui.AngularPanel(cx-size/2,y,size,size,Color(12,20,29,145))
         ui.AngularPanel(cx-size/2+1,y+1,size-2,size-2,Color(tint.r,tint.g,tint.b,35))
         local drawAbility=ui.DrawCombatAbilityIcon or ui.DrawAbilityIcon
         if drawAbility then
-            drawAbility(id,cx-size*.38,y+size*.12,size*.76,Color(tint.r,tint.g,tint.b,remaining>0 and 72 or 245))
+            drawAbility(id,cx-size*.38,y+size*.12,size*.76,Color(tint.r,tint.g,tint.b,blocked and 72 or 245))
         end
         local titleText,titleFont=action_title(entry,id,layout.titleWidth)
         text(titleText,titleFont,cx,y-15*scale,theme.Text,TEXT_ALIGN_CENTER)
-        if remaining>0 then text(string.format("%.1f",remaining),"HVM.UI.AbilityCooldown",cx,y+size/2,theme.Text,TEXT_ALIGN_CENTER) end
+        if not available then text("—","HVM.UI.AbilityCooldown",cx,y+size/2,theme.Muted,TEXT_ALIGN_CENTER)
+        elseif remaining>0 then text(string.format("%.1f",remaining),"HVM.UI.AbilityCooldown",cx,y+size/2,theme.Text,TEXT_ALIGN_CENTER) end
         surface.SetDrawColor(tint)
         surface.DrawRect(cx-size/2,y+size+3,size,2)
         local keyFont="HVM.UI.AbilityKey"

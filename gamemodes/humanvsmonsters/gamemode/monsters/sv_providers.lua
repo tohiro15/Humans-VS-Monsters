@@ -118,7 +118,11 @@ function monsters.Cleanup(ply)
 end
 
 for _, event in ipairs({ "PlayerDeath", "PlayerSilentDeath", "PlayerDisconnected" }) do
-    hook.Add(event, "HVM.Monsters.Cleanup", monsters.Cleanup)
+    hook.Add(event, "HVM.Monsters.Cleanup", function(ply)
+        local session=IsValid(ply) and ply.HVM_BodySession
+        if event~="PlayerDisconnected" and session and session.AutonomousBot and ply:Alive() then return end
+        return monsters.Cleanup(ply)
+    end)
 end
 
 function monsters.BodyDied(ply, session, damage)

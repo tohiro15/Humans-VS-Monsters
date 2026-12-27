@@ -118,6 +118,7 @@ function methods:GetTall() return self.h or 20 end
 function methods:SetText(s) self.text=s;if self.kind=='DTextEntry' and rawget(self,'OnChange') then self:OnChange() end end
 function methods:GetText() return self.text or '' end
 function methods:SetVisible(v) self.visible=v end
+function methods:SetAlpha(v) self.alpha=v end
 function methods:SetPaintBackground(v) self.paintBackground=v end
 function methods:SetTabbingDisabled(v) self.tabbingDisabled=v end
 function methods:IsVisible() return self.visible end
@@ -255,6 +256,15 @@ local announceTab
 for _,p in ipairs(f.children) do if rawget(p,'HVMChatChannel')=='announce' then announceTab=p end end
 assert(announceTab and announceTab.visible)
 announceTab:Paint(announceTab.w,announceTab.h)
+local channelButtons={}
+for _,p in ipairs(f.children) do if rawget(p,'HVMChatChannel') and p.visible then channelButtons[#channelButtons+1]=p end end
+table.sort(channelButtons,function(a,b)return a.x<b.x end)
+assert(#channelButtons>=4 and channelButtons[1].x==10 and channelButtons[#channelButtons].x+channelButtons[#channelButtons].w<=f.w-10)
+for i=2,#channelButtons do assert(channelButtons[i].x-channelButtons[i-1].x-channelButtons[i-1].w>=6)end
+assert(channelButtons[1].w<announceTab.w,"short All category doesn't steal width from long labels")
+local fitBefore=HVM.UI.FitText;local tabFits=0;HVM.UI.FitText=function(...)tabFits=tabFits+1;return fitBefore(...)end
+for i=1,120 do for _,tab in ipairs(channelButtons) do tab:Paint(tab.w,tab.h) end end
+assert(tabFits==0,"category Paint must reuse fitted labels");HVM.UI.FitText=fitBefore
 assert(paintedFonts['Объявления']=='HVM.UI.ChatChannelTab' and createdFonts['HVM.UI.ChatChannelTab'].font=='Russo One')
 assert(e:OnKeyCodeTyped(KEY_TAB)==true and e:GetText()=='!ban ' and focus==e)
 local hint
@@ -587,6 +597,14 @@ local bars=0
 for _,box in ipairs(boxes) do if box.w==4 and box.x>=f.w-92 and box.x<=f.w-78 then bars=bars+1;assert(box.x+box.w<gear.x) end end
 assert(bars==3)
 -- Slider only writes on an actual user move, clamped/quantized.
+local dismiss=setting(settings,'close');assert(IsValid(dismiss))
+local focusBefore=focus;local soundBefore=#played
+boxes={};dismiss:Paint(dismiss.w,dismiss.h);local idle=boxes[1].color.a
+local originalHover=dismiss.IsHovered;dismiss.IsHovered=function()return true end
+now=now+.16;boxes={};dismiss:Paint(dismiss.w,dismiss.h)
+assert(boxes[1].color.r>230 and boxes[1].color.a>idle+80 and focus==focusBefore and #played==soundBefore)
+dismiss.IsHovered=originalHover;settings:Think();assert(settings.alpha==255)
+assert(setting(settings,'global').y-setting(settings,'local').y>=setting(settings,'local').h+4)
 local slider=setting(settings,'duration');slider:TranslateValues(.6,.5)
 assert(preference().Duration==.24 and base.TypingAnimation.Duration==baseDuration)
 setting(settings,'slower'):DoClick();assert(preference().Duration==.25)

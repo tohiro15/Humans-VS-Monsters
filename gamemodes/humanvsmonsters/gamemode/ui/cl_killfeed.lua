@@ -47,68 +47,82 @@ hook.Add("AddDeathNotice", "HVM.Killfeed.Capture", function(attacker, attackerTe
     return true
 end)
 
-local function clipped_name(value, maxWidth)
-    surface.SetFont("HVM.UI.Body")
-    if surface.GetTextSize(value) <= maxWidth then return value end
-    local length = utf8.len(value) or 0
-    while length > 0 do
-        local text = utf8.sub(value, 1, length) .. "…"
-        if surface.GetTextSize(text) <= maxWidth then return text end
-        length = length - 1
-    end
-    return "…"
+-- Measurements and native glyph dimensions change only with a new entry or
+-- viewport/theme change. Transient alpha and X position are the only animation.
+local ui=HVM.UI
+local FONT="HVM.UI.Body"
+local function tinted(c,a) return Color(c.r,c.g,c.b,a) end
+local function layout(entry,sw)
+    local revision=ui.TextLayoutRevision or 0
+    local old=entry.Layout
+    if old and old.Screen==sw and old.Revision==revision then return old end
+    local half=math.max(40,math.min(240,(sw*.62-108)/2))
+    local a=ui.FitText(entry.Attacker,FONT,half)
+    local v=ui.FitText(entry.Victim,FONT,half)
+    surface.SetFont(FONT)
+    local left,right=surface.GetTextSize(a),surface.GetTextSize(v)
+    local iw,ih
+    if not entry.Monster and killicon.Exists(entry.Icon) then iw,ih=killicon.GetSize(entry.Icon,true) end
+    local native=iw and ih and iw>0 and ih>0
+    local scale=native and math.min(22/ih,54/iw) or 1
+    local middle=math.max(30,native and iw*scale or 30)
+    local l={Screen=sw,Revision=revision,Attacker=a,Victim=v,Left=left,Right=right,Native=native,
+        IconWidth=iw,IconHeight=ih,Scale=scale,Middle=middle,Width=left+right+middle+58,
+        Background=tinted(theme.Background,255),Border=tinted(theme.Border,255),
+        LeftColor=tinted(entry.AttackerColor,255),RightColor=tinted(entry.VictimColor,255),
+        Claw=Color(243,137,123,255),IconTint=Color(220,229,238,255)}
+    entry.Layout=l
+    return l
 end
 
 function GM:DrawDeathNotice()
-    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
-    if not GetConVar("cl_drawhud"):GetBool() or (HVM.TeamPicker and HVM.TeamPicker.IsOpen) then return end
-    local now = RealTime()
-    for i = #feed, 1, -1 do
-        if now - feed[i].Start >= feed[i].Lifetime then table.remove(feed, i) end
+    local now=RealTime()
+    for i=#feed,1,-1 do
+        if now-feed[i].Start>=feed[i].Lifetime then table.remove(feed,i) end
     end
-    local maxNameWidth = math.min(200, ScrW() * 0.22)
-    local monsterNameWidth = math.min(310, ScrW()*0.33)
-    for index, entry in ipairs(feed) do
-        local age = now - entry.Start
-        local opacity = math.Clamp(math.min(age / 0.15, (entry.Lifetime - age) / 0.5), 0, 1)
-        local alpha = math.floor(opacity * 255)
-        if entry.NameWidth ~= maxNameWidth or entry.MonsterNameWidth~=monsterNameWidth then
-            entry.LeftName = clipped_name(entry.Attacker,entry.Monster and monsterNameWidth or maxNameWidth)
-            entry.RightName = clipped_name(entry.Victim,entry.VictimMonster and monsterNameWidth or maxNameWidth)
-            entry.NameWidth,entry.MonsterNameWidth=maxNameWidth,monsterNameWidth
-        end
-        local attacker, victim = entry.LeftName, entry.RightName
-        surface.SetFont("HVM.UI.Body")
-        local left = surface.GetTextSize(attacker)
-        local right = surface.GetTextSize(victim)
-        local iconWidth, iconHeight
-        if not entry.Monster and killicon.Exists(entry.Icon) then
-            iconWidth, iconHeight = killicon.GetSize(entry.Icon, true)
-        end
-        -- Stock HL2 font icons are much taller than this row. Scale them instead
-        -- of rejecting them; use the same raw dimensions for Render and GetSize.
-        local native = iconWidth and iconHeight and iconWidth > 0 and iconHeight > 0
-        local iconScale = native and math.min(26 / iconHeight, 64 / iconWidth) or 1
-        local middle = entry.Monster and 34 or (native and iconWidth * iconScale or 24)
-        local width, height = left + middle + right + 52, 42
-        local x = ScrW() - width - 24 + (1 - opacity) * 18
-        local y = 28 + (index - 1) * 48
-        HVM.UI.AngularPanel(x,y,width,height,Color(theme.Surface.r,theme.Surface.g,theme.Surface.b,alpha*0.35))
-        local c1, c2 = entry.AttackerColor, entry.VictimColor
-        draw.SimpleText(attacker, "HVM.UI.Body", x + 12, y + height / 2,
-            Color(c1.r,c1.g,c1.b,alpha), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        local iconX = x + 24 + left
-        if entry.Monster then HVM.UI.DrawClaw(iconX, y + 7, 28, Color(255,160,130,alpha))
-        elseif native then
-            local matrix = Matrix()
-            matrix:Translate(Vector(iconX, y + (height - iconHeight * iconScale) / 2, 0))
-            matrix:Scale(Vector(iconScale, iconScale, 1))
-            cam.PushModelMatrix(matrix)
-            killicon.Render(0, 0, entry.Icon, alpha, true)
+    if #feed==0 then return end
+    if HVM.RoundUI and HVM.RoundUI.IsOverlayActive and HVM.RoundUI.IsOverlayActive() then return end
+    if ui.HumanRevealVisible and ui.HumanRevealVisible() then return end
+    if not GetConVar("cl_drawhud"):GetBool() or HVM.TeamPicker and HVM.TeamPicker.IsOpen
+        or HVM.Scoreboard and IsValid(HVM.Scoreboard.Frame)
+        or HVM.Profile and HVM.Profile.IsOpen and HVM.Profile.IsOpen() then return end
+    local sw=ScrW()
+    local reduce=HVM.Config.UI.ReducedMotion==true
+    for i=1,#feed do
+        local entry=feed[i]
+        local age=now-entry.Start
+        local entrance=reduce and 1 or math.Clamp(age/.18,0,1)
+        local opacity=math.Clamp(math.min(entrance,(entry.Lifetime-age)/.4),0,1)
+        local alpha=math.floor(opacity*255)
+        local l=layout(entry,sw)
+        local w,h=l.Width,40
+        -- Newest entry at the top; old rows retain a stable readable order.
+        local x=sw-w-24+(1-entrance)^3*24
+        local y=28+(#feed-i)*46
+        l.Border.a=math.floor(alpha*.55);l.Background.a=math.floor(alpha*.89)
+        l.LeftColor.a=alpha;l.RightColor.a=alpha;l.Claw.a=alpha;l.IconTint.a=alpha
+        draw.RoundedBox(6,x,y,w,h,l.Border)
+        draw.RoundedBox(5,x+1,y+1,w-2,h-2,l.Background)
+        surface.SetDrawColor(l.LeftColor);surface.DrawRect(x+4,y+9,3,h-18)
+        surface.SetDrawColor(l.RightColor);surface.DrawRect(x+w-7,y+9,3,h-18)
+        draw.SimpleText(l.Attacker,FONT,x+14,y+h/2,l.LeftColor,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+        local iconX=x+24+l.Left
+        if entry.Monster then
+            ui.DrawClaw(iconX+(l.Middle-26)/2,y+7,26,l.Claw)
+        elseif l.Native then
+            local ix=iconX+(l.Middle-l.IconWidth*l.Scale)/2
+            local iy=y+(h-l.IconHeight*l.Scale)/2
+            if l.MatrixX~=ix or l.MatrixY~=iy then
+                local matrix=Matrix()
+                matrix:Translate(Vector(ix,iy,0));matrix:Scale(Vector(l.Scale,l.Scale,1))
+                l.Matrix,l.MatrixX,l.MatrixY=matrix,ix,iy
+            end
+            cam.PushModelMatrix(l.Matrix)
+            killicon.Render(0,0,entry.Icon,alpha,true)
             cam.PopModelMatrix()
-        else draw.SimpleText("×", "HVM.UI.Heading", iconX + middle / 2, y + height / 2,
-            Color(235,241,245,alpha), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER) end
-        draw.SimpleText(victim, "HVM.UI.Body", iconX + middle + 12, y + height / 2,
-            Color(c2.r,c2.g,c2.b,alpha), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        else
+            draw.SimpleText("×","HVM.UI.Heading",iconX+l.Middle/2,y+h/2,l.IconTint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+        end
+        draw.SimpleText(l.Victim,FONT,iconX+l.Middle+10,y+h/2,l.RightColor,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
 end

@@ -38,6 +38,7 @@ return {
         CardTitle={18,400,"Russo One"},CardSideTitle={20,400,"Russo One"},
         -- HVM: Заголовок, описание и сводка класса.
         ClassHeading={23,400,"Russo One"},ClassBody={18,400,"PT Sans"},CardSummary={16,400,"PT Sans"},
+        PickerDescription={18,500,"Roboto"},PickerSummary={16,500,"Roboto"},PickerCTA={18,600,"Roboto"},
         -- HVM: Шрифты логотипа и интро.
         Brand={16,400,"Russo One"},IntroBrand={38,400,"Russo One"},
         -- HVM: Шапка, текст сообщений и никнейм открытого чата.

@@ -171,12 +171,49 @@ function round.CanCombat(ply)
     return round.IsHuntOpen() and rec~=nil and rec.Status=="alive"
         and (not round.Downed or not round.Downed.IsReviving(ply))
 end
--- Damage to ordinary world entities can still occur outside rounds when the
--- driver is disabled. Participating players/monsters are never vulnerable
--- (or able to hurt anyone) outside the hunt.
-function round.BlockDamage(target,attacker)
+-- A committed human can be hurt by the environment during the actual
+-- grace window, not in warmup/selection/reveal/release. Combat is still closed.
+local function grace_environment_record(ply)
+    local state=snapshot()
+    if not round.IsDriving() or state.Phase~=phase.PREPARATION or round.GetPreparationStage(state)~="grace"
+        or now()>=state.EndsAt or not player_valid(ply) or duty(ply) or round.IsRestricted(ply)
+        or ply.HVM_PendingSelection or ply.HVM_RoundRestrictedReturn or ply:Team()~=HUMAN then return end
+    local rec=round.GetParticipant(ply)
+    if rec and rec.Team==HUMAN and rec.Status=="alive" then return rec end
+end
+function round.IsGraceEnvironmentTarget(ply)
+    return grace_environment_record(ply)~=nil and ply:Alive()
+end
+function round.NoteGraceEnvironmentalHit(ply,damage)
+    local rec=grace_environment_record(ply)
+    if not rec or not ply:Alive() then return end
+    -- Only a native DoPlayerDeath with the exact admitted damage evidence
+    -- from the same life/tick can settle a lifetime (not round) death.
+    rec.GraceEnvironmentHit={Serial=ply.HVM_SpawnSerial,At=now(),Source=damage:GetAttacker(),
+        Inflictor=damage:GetInflictor(),Kind=damage.GetDamageType and damage:GetDamageType() or nil}
+end
+function round.ConfirmGraceEnvironmentalDeath(ply,damage)
+    local rec=grace_environment_record(ply)
+    local hit=rec and rec.GraceEnvironmentHit
+    if not hit or not damage or hit.Serial~=ply.HVM_SpawnSerial or hit.At~=now()
+        or hit.Source~=damage:GetAttacker() or hit.Inflictor~=damage:GetInflictor()
+        or hit.Kind~=(damage.GetDamageType and damage:GetDamageType() or nil) then return false end
+    hit.Confirmed=true
+    return true
+end
+function round.IsGraceEnvironmentalDeath(ply)
+    local rec=grace_environment_record(ply)
+    local hit=rec and rec.GraceEnvironmentHit
+    return hit~=nil and hit.Confirmed==true and hit.Serial==ply.HVM_SpawnSerial and hit.At==now()
+end
+-- Damage to ordinary world entities remains unrestricted when the driver is
+-- disabled. Outside the hunt only explicitly admitted grace hazards can hurt
+-- a committed human; no player attack/direct addon action receives this bypass.
+function round.BlockDamage(target,attacker,environmental)
     if player_valid(attacker) and round.IsRestricted(attacker) then return true end
     if not round.IsDriving() then return false end
+    if environmental==true and (not player_valid(attacker) or attacker==target)
+        and round.IsGraceEnvironmentTarget(target) then return false end
     if player_valid(attacker) and not duty(attacker) and not round.CanCombat(attacker) then return true end
     if player_valid(target) and not duty(target) then
         local rec=round.GetParticipant(target)
@@ -214,6 +251,7 @@ end
 local function clear_free_observer(ply,fixed)
     if not player_valid(ply) or not ply.HVM_RoundFreeObserver then return end
     ply.HVM_RoundFreeObserver=nil
+    ply.HVM_RoundObserverCycle=nil
     ply:SetNW2Bool("HVM.Round.FreeObserver",false)
     if fixed then ply:Spectate(OBS_MODE_FIXED);ply:SpectateEntity(NULL) end
 end
@@ -235,6 +273,95 @@ local function ensure_free_observer(ply)
     end
     return true
 end
+-- An observer click may relocate the free camera once; it is never a
+-- request to follow/possess another entity. The input gate still strips every
+-- attack bit, and the server alone chooses the target and destination.
+local OBSERVER_CYCLE="HVM.Round.ObserverCycleV2"
+util.AddNetworkString(OBSERVER_CYCLE)
+net.Receive("HVM.Round.ObserverCycleV1",function() end) -- retire the old ACK layout on AutoRefresh
+local observerOffsets={ {100,0,24},{-100,0,24},{0,100,24},{0,-100,24},{50,50,45},{-50,-50,45} }
+local function observer_destination(ply,target,body)
+    local center=body.WorldSpaceCenter and body:WorldSpaceCenter() or body:GetPos()+Vector(0,0,35)
+    local mins,maxs=Vector(-6,-6,-6),Vector(6,6,6)
+    local filter={ply,target,body}
+    for _,offset in ipairs(observerOffsets) do
+        local to=center+Vector(offset[1],offset[2],offset[3])
+        if not util.IsInWorld or util.IsInWorld(to) then
+            local trace=util.TraceHull({start=center,endpos=to,mins=mins,maxs=maxs,filter=filter,mask=MASK_SOLID})
+            if not trace.Hit and not trace.StartSolid and not trace.AllSolid then return to,center end
+        end
+    end
+end
+local function observer_target(ply)
+    if not player_valid(ply) or not ply:Alive() or duty(ply) or round.IsRestricted(ply)
+        or ply.sam_get_nwvar and ply:sam_get_nwvar("cloaked",false)==true then return end
+    local rec=round.GetParticipant(ply)
+    if not rec or rec.Status~="alive" and rec.Status~="downed"
+        or rec.Team~=HUMAN and rec.Team~=MONSTER or ply:Team()~=rec.Team then return end
+    local body=HVM.Monsters.GetBody and HVM.Monsters.GetBody(ply)
+    if IsValid(body) then
+        local session=ply.HVM_BodySession
+        if not session or session.body~=body or not session.linked or session.dying or session.releasing then return end
+    else body=ply end
+    if body.GetNoDraw and body:GetNoDraw() or body.IsMarkedForDeletion and body:IsMarkedForDeletion()
+        or body.Health and body:Health()<=0 then return end
+    return body
+end
+net.Receive(OBSERVER_CYCLE,function(length,ply)
+    if length~=1 or not round.CanFreeObserve(ply) or ply:Alive() or ply:Team()~=TEAM_SPECTATOR
+        or not ply.HVM_RoundFreeObserver or ply.HVM_TeamPickerOpen
+        or ply:GetObserverMode()~=(OBS_MODE_ROAMING or 6)
+        or ply.GetObserverTarget and IsValid(ply:GetObserverTarget()) then return end
+    local state=snapshot()
+    local cycle=ply.HVM_RoundObserverCycle
+    local at=now()
+    if cycle and at<cycle.NextAt then return end
+    local previous=cycle and cycle.Round==state.Round and cycle.UserID
+    cycle={Round=state.Round,NextAt=at+.35,UserID=previous}
+    ply.HVM_RoundObserverCycle=cycle
+    local forward=net.ReadBool()
+    local candidates={}
+    for _,target in ipairs(player.GetAll()) do
+        local body=observer_target(target)
+        if body then candidates[#candidates+1]={Ply=target,Body=body,ID=target:UserID()} end
+    end
+    table.sort(candidates,function(a,b)return a.ID<b.ID end)
+    if #candidates==0 then return end
+    -- Starting without a prior target: next starts at first, previous last.
+    -- A disconnected prior UID still anchors the sorted insertion point.
+    local start=forward and 1 or #candidates
+    if previous then
+        for i,row in ipairs(candidates) do
+            if forward and row.ID>previous then start=i;break end
+            if not forward and row.ID<previous then start=i end
+        end
+    end
+    for i=0,#candidates-1 do
+        local index=(start-1+(forward and i or -i))%#candidates+1
+        local row=candidates[index]
+        if observer_target(row.Ply)==row.Body then
+            local pos,look=observer_destination(ply,row.Ply,row.Body)
+            if pos then
+                cycle.UserID=row.ID
+                -- Relocation preserves native roaming and existing input.
+                ply:SetPos(pos)
+                ply:SetEyeAngles((look-pos):Angle())
+                local record=round.GetParticipant(row.Ply)
+                local class=record and HVM.Classes.Get(record.ClassID)
+                local public=HVM.PublicProfile
+                local level=row.Ply:IsBot() and 0 or public and public.Level and public.Level(row.Ply)
+                if type(level)~="number" or level%1~=0 or level<0 or level>100 then level=127 end
+                -- Only this verified observer receives the public identity
+                -- needed for the short-lived relocation card. No XP/chance.
+                net.Start(OBSERVER_CYCLE);net.WriteUInt(state.Round,31);net.WriteUInt(state.Revision,31)
+                net.WriteEntity(row.Ply);net.WriteUInt(row.ID,32);net.WriteUInt(record.Team,8)
+                net.WriteUInt(level,7);net.WriteString(class and class.Team==record.Team and class.ID or "")
+                net.WriteString(row.Ply:Nick());net.Send(ply)
+                return
+            end
+        end
+    end
+end)
 local function activate_free_observers()
     for _,ply in ipairs(player.GetAll()) do
         if ply.HVM_RoundRestrictedReturn and not round.IsRestricted(ply) and round.ResumeRestricted then round.ResumeRestricted(ply) end
@@ -535,12 +662,21 @@ function round.NoteBodyFatal(ply,session)
     if fatal.Session==session and session.deathCredit then fatal.Attacker=session.deathCredit.attacker end
 end
 function round.HandleDeath(victim,attacker)
-    if victim.HVM_RoundInternalDeath or not round.IsDriving() then return end
+    if not player_valid(victim) or victim.HVM_RoundInternalDeath or not round.IsDriving() then return end
     local rec=round.GetParticipant(victim)
     if not rec or awaiting(rec) or rec.Status=="dead" or rec.Status=="respawning" or rec.Status=="withdrawn"
         or rec.DeathSerial==victim.HVM_SpawnSerial then return end
-    rec.DeathSerial=victim.HVM_SpawnSerial
     local state=snapshot()
+    local fatal=rec.PendingBodyFatal
+    if fatal and fatal.Serial~=victim.HVM_SpawnSerial then fatal=nil end
+    -- A synthetic PlayerDeath on a still-living body cannot consume this
+    -- life's serial, clear its downed timer, or grant a kill. The only live
+    -- exceptions are our authoritative bleedout fallback and a previously
+    -- recorded real managed-body fatal for this exact spawn transaction.
+    if victim:Alive() and not (state.Phase==phase.ACTIVE and
+        (rec.Team==HUMAN and rec.Status=="downed" and rec.Finalizing==true
+         or rec.Team==MONSTER and rec.Status=="alive" and fatal and fatal.Session~=nil)) then return end
+    rec.DeathSerial=victim.HVM_SpawnSerial
     if round.Space then round.Space.Unlock(victim) end
     if round.Downed then round.Downed.Clear(victim) end
     if state.Phase~=phase.ACTIVE then
@@ -548,8 +684,6 @@ function round.HandleDeath(victim,attacker)
         queue(victim,role_snapshot(rec))
         return
     end
-    local fatal=rec.PendingBodyFatal
-    if fatal and fatal.Serial~=victim.HVM_SpawnSerial then fatal=nil end
     local silent=rec.PendingSilent
     if silent and silent.Serial~=victim.HVM_SpawnSerial then silent=nil end
     rec.BeforeDeathStatus=rec.Status
@@ -1260,10 +1394,47 @@ function round.AdminEndMatch()
     end
     return true,"Матч завершается: итоговый счёт, затем голосование за карту."
 end
+-- A downed player can only be rescued by another admitted standing human.
+-- Run after the complete Downed.Tick and roster reconciliation: calling
+-- Bleedout from SetDowned would race construction of the downed state.
+local function finalize_unrescuable(at,state)
+    if state.Phase~=phase.ACTIVE or not round.Downed then return end
+    local cutoff=at>=state.EndsAt and state.EndsAt or nil
+    local patients
+    for ply,rec in pairs(records) do
+        if rec.Team==HUMAN and rec.Round==state.Round then
+            -- A standing player who left or died AFTER the published cutoff
+            -- cannot retroactively make the last downed patient lose.
+            if cutoff and (rec.Status=="withdrawn" and rec.WithdrawAt and rec.WithdrawAt>cutoff
+                and rec.BeforeWithdrawStatus=="alive"
+                or rec.Status=="dead" and rec.DeathAt and rec.DeathAt>cutoff
+                and rec.BeforeDeathStatus=="alive") then return end
+            if (rec.Status=="alive" or rec.Status=="downed") and player_valid(ply)
+                and ply:Alive() and ply:Team()==HUMAN and round.GetParticipant(ply)==rec then
+                if rec.Status=="alive" and not round.IsRestricted(ply) then return end
+                if rec.Status=="downed" and not rec.Finalizing then
+                    patients=patients or {}
+                    patients[#patients+1]=rec
+                end
+            end
+        end
+    end
+    -- All patients finish using their own original knockdown credit. A
+    -- snapshot avoids mutating records while iterating and lets the ordinary
+    -- hunt count/finish path publish one result after the whole team dies.
+    if not patients then return end
+    for _,rec in ipairs(patients) do
+        local ply=rec.Ply
+        if round.GetParticipant(ply)==rec and rec.Status=="downed" then
+            round.Bleedout(ply,rec.DownAttacker)
+        end
+    end
+end
 local function hunt_tick(at)
     local state=snapshot()
     if round.Downed then round.Downed.Tick(math.min(at,state.EndsAt)) end
     reconcile(at,state)
+    finalize_unrescuable(at,state)
     local h,m,spawning,hDead,mPotential,_,mDead=counts(at>=state.EndsAt and state.EndsAt or nil)
     local terminal=h==0 or mPotential==0 or at>=state.EndsAt
     if terminal then
@@ -1290,8 +1461,8 @@ local function hunt_tick(at)
     else driver.FatalWaitUntil=nil end
     if h==0 then finish(hDead>0 and "monsters" or "none",at)
     elseif at>=state.EndsAt then
-        -- A downed human has not suffered final death. Actual final monster
-        -- deaths are not abandonment; surviving a contested hunt wins.
+        -- Downed humans still count at cutoff when a standing rescuer remains.
+        -- Actual final monster deaths are not abandonment.
         finish((mPotential>0 or mDead>0) and "humans" or "none",at)
     elseif mPotential==0 then
         -- Eliminating the last non-respawning monster ends the hunt. In

@@ -4,12 +4,11 @@ local slots,changedAt={},{}
 local ui,theme=HVM.UI,HVM.UI.Theme
 local PANEL=Color(15,24,34,238)
 local SLOT=Color(29,43,57,225)
-local TRACK=Color(12,21,30,220)
-local FREE=Color(141,157,174,255)
+local FREE=Color(65,79,94,220)
 local RECOVERY=Color(250,177,116,255)
 local used,occupied,recovering,count=0,0,0,0
+local earliestRecovery
 local initialized=false
-local headerAt,headerFrom=0,0
 local layoutVersion,layoutCache=0,nil
 local function max_slots()
     return math.Clamp(math.floor(tonumber(config.MaxProps) or 10),1,63)
@@ -17,26 +16,22 @@ end
 local function reduced()
     return HVM.Config.UI and HVM.Config.UI.ReducedMotion==true
 end
-local function fill(now)
-    local t=reduced() and 1 or math.Clamp((now-headerAt)/.28,0,1)
-    return headerFrom+(used-headerFrom)*(1-(1-t)^3)
-end
-local summary,usage="",""
-local function recount(newCount,now,animate)
-    local prior=fill(now)
-    local prevUsed=used
+local usage,summary="",""
+local function recount(newCount)
     count,occupied,recovering=newCount,0,0
+    earliestRecovery=nil
     for i=1,count do
         local slot=slots[i]
         if slot then
-            if slot.untilTime then recovering=recovering+1 else occupied=occupied+1 end
+            if slot.untilTime then
+                recovering=recovering+1
+                earliestRecovery=math.min(earliestRecovery or slot.untilTime,slot.untilTime)
+            else occupied=occupied+1 end
         end
     end
     used=occupied+recovering
-    if animate and used~=prevUsed then headerFrom,headerAt=prior,now
-    elseif not animate then headerFrom,headerAt=used,now-.28 end
     usage=used.." / "..count
-    summary="Свободно: "..(count-used)..(recovering>0 and "  ·  Восст.: "..recovering or "")
+    summary="Свободно: "..(count-used)
 end
 local function can_show(ply)
     if not IsValid(ply) or not ply:Alive() then return false end
@@ -49,11 +44,20 @@ local function can_show(ply)
     local hud=GetConVar and GetConVar("cl_drawhud")
     return not hud or hud:GetBool()
 end
-local function active(ply)
-    ply=ply or LocalPlayer()
-    if not config.Enabled or not can_show(ply) then return false end
+local function is_builder(ply)
+    if not config.Enabled then return false end
     local class=HVM.Classes.ForPlayer(ply)
     return class and class.CanBuild==true
+end
+local function active(ply)
+    ply=ply or LocalPlayer()
+    return can_show(ply) and is_builder(ply)
+end
+local function active_tool(ply)
+    local weapon=ply.GetActiveWeapon and ply:GetActiveWeapon()
+    if not IsValid(weapon) or not weapon.GetClass then return false end
+    local name=weapon:GetClass()
+    return name=="gmod_tool" or name=="weapon_physgun"
 end
 local function same(a,b)
     if a==nil or b==nil then return a==b end
@@ -61,12 +65,7 @@ local function same(a,b)
 end
 local function update_slot(index,slot,old,at)
     if slot and slot.model then
-        local name=slot.model:match("([^/\\]+)%.mdl$") or slot.model
-        slot.modelName=name:gsub("[%z\1-\31\127]"," "):sub(1,128):gsub("_"," ")
-        slot.hpText=slot.maxHealth>0 and ("%d/%d HP"):format(slot.hp,slot.maxHealth) or "Без HP"
         slot.fraction=slot.maxHealth>0 and math.Clamp(slot.hp/slot.maxHealth,0,1) or 0
-        if old and old.model==slot.model then slot.fitName,slot.fitVersion=old.fitName,old.fitVersion end
-        if old and old.hpText==slot.hpText then slot.fitHP,slot.hpFitVersion=old.fitHP,old.hpFitVersion end
     end
     if initialized and not same(old,slot) then changedAt[index]=at end
 end
@@ -89,7 +88,7 @@ net.Receive("HVM.BuildingSlots",function()
     if full then
         for index in pairs(old) do if not slots[index] and initialized then changedAt[index]=now end end
     end
-    recount(max_slots(),now,initialized)
+    recount(max_slots())
     initialized=true
 end)
 local function request()
@@ -102,85 +101,69 @@ local function layout()
     local sw,sh=ScrW(),ScrH();local n=max_slots()
     local cached=layoutCache
     if cached and cached.sw==sw and cached.sh==sh and cached.n==n and cached.revision==ui.TextLayoutRevision then return cached end
-    if n~=count then recount(n,RealTime(),false) end
+    if n~=count then recount(n) end
     local s=math.Clamp(math.min(sh/900,sw/1180),.6,1.3)
-    local width=math.min(math.max(238,280*s),sw*.32)
-    local detail=n<=12
-    local cols=detail and 2 or math.min(8,math.max(3,math.ceil(n/8)))
-    local gap=5*s
-    local cellW=(width-22*s-(cols-1)*gap)/cols
-    local cellH=detail and math.max(35,43*s) or math.max(20,25*s)
+    local width=math.min(math.Clamp(205*s,164,210),sw-24)
+    local cols=math.min(n,12)
+    local gap=math.max(2,3*s)
+    local inset=math.max(8,10*s)
+    local cellW=(width-2*inset-(cols-1)*gap)/cols
+    local cellH=math.max(7,9*s)
     local rows=math.ceil(n/cols)
-    local header=math.max(49,54*s)
-    local height=header+rows*cellH+(rows-1)*gap+10*s
+    local header=math.max(27,26*s)
+    local height=header+rows*cellH+(rows-1)*gap+inset
     local y=math.max(70*s,math.min(sh*.27,sh-height-110*s))
     local x=sw-width-18*s
-    cached={sw=sw,sh=sh,n=n,s=s,x=x,y=y,w=width,h=height,detail=detail,cells={},header=header,revision=ui.TextLayoutRevision}
+    cached={sw=sw,sh=sh,n=n,s=s,x=x,y=y,w=width,h=height,cells={},header=header,inset=inset,revision=ui.TextLayoutRevision}
     layoutVersion=layoutVersion+1;cached.version=layoutVersion
     for i=1,n do
         local row,col=math.floor((i-1)/cols),(i-1)%cols
-        cached.cells[i]={x=x+11*s+col*(cellW+gap),y=y+header+row*(cellH+gap),w=cellW,h=cellH,index=string.format("%02d",i)}
+        cached.cells[i]={x=x+inset+col*(cellW+gap),y=y+header+row*(cellH+gap),w=cellW,h=cellH}
     end
-    cached.freeLabel=ui.FitText("Свободно","HVM.UI.Small",cellW-12*s)
-    cached.recoveryLabel=ui.FitText("Восстановление","HVM.UI.Small",cellW-12*s)
-    surface.SetFont("HVM.UI.Small")
-    cached.hpWidth=math.max(1,cellW-12*s-surface.GetTextSize("00")-5)
     layoutCache=cached
     return cached
 end
-local summaryCache,summaryLayout
+local detailCache,detailSecond,detailSummary,detailVersion
 local function panel(ply)
     local l=layout();local s=l.s;local now,gameNow=RealTime(),CurTime()
     local x,y,w=l.x,l.y,l.w
     local accent=ui.Accent(ply:Team())
-    draw.RoundedBox(8*s,x,y,w,l.h,PANEL)
-    draw.SimpleText("ПОСТРОЙКИ","HVM.UI.Small",x+11*s,y+10*s,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-    draw.SimpleText(usage,w>260 and "HVM.UI.Heading" or "HVM.UI.Body",x+w-11*s,y+7*s,theme.Text,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
-    if summaryCache~=summary or summaryLayout~=l.version then
-        summaryCache,summaryLayout=summary,l.version
-        l.summary=ui.FitText(summary,"HVM.UI.Small",w-22*s)
-    end
-    draw.SimpleText(l.summary,"HVM.UI.Small",x+11*s,y+l.header-25,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-    local barW=w-22*s
-    draw.RoundedBox(2*s,x+11*s,y+l.header-8,barW,3*s,TRACK)
-    local amount=math.Clamp(fill(now)/math.max(1,count),0,1)
-    if amount>0 then draw.RoundedBox(2*s,x+11*s,y+l.header-8,barW*amount,3*s,used==count and RECOVERY or accent) end
+    local motion=not reduced()
+    -- Only tools expose extra slot detail; the default is one compact count
+    -- and tiny status segments. Exact target HP remains by the crosshair.
+    local detail=active_tool(ply)
+    local extra=detail and math.max(17,19*s) or 0
+    draw.RoundedBox(6*s,x,y,w,l.h+extra,PANEL)
+    draw.SimpleText("ПОСТРОЙКИ","HVM.UI.Small",x+l.inset,y+l.header/2,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
+    draw.SimpleText(usage,"HVM.UI.Body",x+w-l.inset,y+l.header/2,theme.Text,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+    local recoveryDuration=math.max(.1,tonumber(config.RecoverySeconds) or 30)
     for i,cell in ipairs(l.cells) do
         local slot=slots[i]
         local cx,cy,cw,ch=cell.x,cell.y,cell.w,cell.h
         local tint=not slot and FREE or slot.untilTime and RECOVERY or slot.flashUntil and slot.flashUntil>gameNow and theme.Danger or accent
-        draw.RoundedBox(4*s,cx,cy,cw,ch,SLOT)
+        draw.RoundedBox(2*s,cx,cy,cw,ch,not slot and FREE or SLOT)
         if slot then
-            surface.SetDrawColor(tint);surface.DrawRect(cx,cy+4*s,2*s,ch-8*s)
+            local fraction=slot.untilTime and math.Clamp((slot.untilTime-gameNow)/recoveryDuration,0,1) or slot.fraction or 0
+            -- Health fills the blue segment; recovery uses a distinct amber
+            -- track/edge even at zero while waiting for the server delta.
+            if fraction>0 then draw.RoundedBox(2*s,cx,cy,cw*fraction,ch,tint) end
+            surface.SetDrawColor(tint);surface.DrawRect(cx,cy+ch-2,math.min(2,cw),2)
         end
-        local pulse=not reduced() and changedAt[i] and math.Clamp(1-(now-changedAt[i])/.38,0,1) or 0
-        if pulse>0 then surface.SetDrawColor(tint.r,tint.g,tint.b,math.floor(60*pulse));surface.DrawRect(cx+2,cy+1,cw-3,ch-2) end
-        if not l.detail then
-            draw.SimpleText(cell.index,"HVM.UI.Small",cx+cw/2,cy+ch/2,tint,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-        else
-            draw.SimpleText(cell.index,"HVM.UI.Small",cx+6*s,cy+4*s,tint,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
-            local label=l.freeLabel
-            if slot and slot.untilTime then
-                local seconds=math.max(0,math.ceil(slot.untilTime-gameNow))
-                if slot.lastSeconds~=seconds then slot.lastSeconds=seconds;slot.timeText=seconds.." с" end
-                draw.SimpleText(slot.timeText,"HVM.UI.Small",cx+cw-5*s,cy+4*s,tint,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
-                label=l.recoveryLabel
-            elseif slot then
-                if slot.hpFitVersion~=l.version then
-                    slot.fitHP=ui.FitText(slot.hpText,"HVM.UI.Small",l.hpWidth)
-                    slot.hpFitVersion=l.version
-                end
-                draw.SimpleText(slot.fitHP,"HVM.UI.Small",cx+cw-5*s,cy+4*s,tint,TEXT_ALIGN_RIGHT,TEXT_ALIGN_TOP)
-                if slot.fitVersion~=l.version then
-                    slot.fitName=ui.FitText(slot.modelName or "Постройка","HVM.UI.Small",cw-12*s)
-                    slot.fitVersion=l.version
-                end
-                label=slot.fitName
-                draw.RoundedBox(2*s,cx+6*s,cy+ch-5*s,cw-12*s,2*s,TRACK)
-                if slot.fraction>0 then draw.RoundedBox(2*s,cx+6*s,cy+ch-5*s,(cw-12*s)*slot.fraction,2*s,tint) end
-            end
-            draw.SimpleText(label,"HVM.UI.Small",cx+6*s,cy+ch-math.max(18,19*s),slot and theme.Text or FREE,TEXT_ALIGN_LEFT,TEXT_ALIGN_TOP)
+        local at=changedAt[i]
+        if at then
+            local pulse=motion and math.Clamp(1-(now-at)/.38,0,1) or 0
+            if pulse>0 then surface.SetDrawColor(tint.r,tint.g,tint.b,math.floor(60*pulse));surface.DrawRect(cx,cy,cw,ch)
+            else changedAt[i]=nil end
         end
+    end
+    if detail then
+        local second=earliestRecovery and math.max(0,math.ceil(earliestRecovery-gameNow)) or nil
+        if detailSummary~=summary or detailSecond~=second or detailVersion~=l.version then
+            detailSummary,detailSecond,detailVersion=summary,second,l.version
+            local value=summary..(second and " · Возврат: "..second.." с" or "")
+            detailCache=ui.FitText(value,"HVM.UI.Small",w-2*l.inset)
+        end
+        draw.SimpleText(detailCache,"HVM.UI.Small",x+l.inset,y+l.h+extra/2-2,earliestRecovery and RECOVERY or theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
     end
 end
 local lastBody,lastTarget,nextTrace=nil,nil,0
@@ -197,9 +180,9 @@ local function target_health(ply)
         end
         target=lastTarget
     else lastBody,lastTarget=nil,nil;target=ply:GetEyeTrace().Entity end
-    if not IsValid(target) then return end
+    if not IsValid(target) then targetCache.ent=nil;return end
     local maximum=target:GetNW2Int("HVM.PropMaxHP",0)
-    if maximum<=0 then return end
+    if maximum<=0 then targetCache.ent=nil;return end
     local hp=target:GetNW2Int("HVM.PropHP",0)
     if targetCache.ent~=target or targetCache.hp~=hp or targetCache.max~=maximum then
         targetCache.ent,targetCache.hp,targetCache.max=target,hp,maximum
@@ -213,7 +196,7 @@ end
 hook.Add("HUDPaint","HVM.Building.HUD",function()
     local ply=LocalPlayer()
     if not can_show(ply) then return end
-    if active(ply) then panel(ply) end
+    if is_builder(ply) then panel(ply) end
     target_health(ply)
 end)
 local damaged={}

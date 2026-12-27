@@ -422,6 +422,12 @@ local function create_frame()
             close:SetSize(126, 38)
             close:SetPos(left+width-126, 74)
             close:SetZPos(20)
+            close.HVMClose=true
+            close.Paint=function(self,bw,bh)
+                draw.RoundedBox(6,0,0,bw,bh,theme.Danger)
+                draw.RoundedBox(5,1,1,bw-2,bh-2,self:IsHovered() and theme.Raised or theme.Background)
+                draw.SimpleText("ЗАКРЫТЬ  ×","HVM.UI.Body",bw/2,bh/2,theme.Danger,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            end
         end
     end
     local status = vgui.Create("DLabel", frame)
@@ -533,12 +539,15 @@ local function create_frame()
         local scroll = vgui.Create("DScrollPanel", right)
         scroll:Dock(FILL)
         HVM.UI.FlowLabel(scroll, class.Name, "ClassHeading", theme.Text)
-        HVM.UI.FlowLabel(scroll, class.Description or "", "ClassBody", theme.Muted, 18)
-        label(scroll, "СПОСОБНОСТИ", "Small", accent, 24)
+        local objective=class.StartHint and class.StartHint~="" and class.StartHint or class.Description or ""
+        label(scroll,"ГЛАВНАЯ ЗАДАЧА","Small",accent,22)
+        HVM.UI.FlowLabel(scroll,objective,"PickerDescription",theme.Text,16)
+        label(scroll, "СПОСОБНОСТИ", "Heading", accent, 30)
+        HVM.UI.FlowLabel(scroll,"Нажми на способность, чтобы узнать больше.","PickerDescription",theme.Muted,10)
         local hints = HVM.Classes.ActionHints(class)
         local slots = vgui.Create("DPanel", scroll)
         slots:Dock(TOP)
-        slots:SetTall(#hints*50)
+        slots:SetTall(#hints*58)
         slots.Paint = nil
         local options = vgui.Create("DPanel", scroll)
         options:Dock(TOP)
@@ -558,26 +567,26 @@ local function create_frame()
             local heading = vgui.Create("DPanel",options)
             heading:Dock(TOP)
             heading:SetTall(42)
-            heading.Paint = function(_,ow)
+            heading.Paint = function(self,ow)
                 HVM.UI.DrawAbilityIcon(ability and (ability.Locked and "locked" or ability.ID) or "locked",
                     0,3,30,accent)
-                draw.SimpleText(HVM.UI.FitText(ability and ability.Name or "Слот недоступен",
+                draw.SimpleText(HVM.UI.CachedFitText(self,"title",ability and ability.Name or "Слот недоступен",
                     "HVM.UI.Heading",ow-44),"HVM.UI.Heading",44,5,theme.Text)
             end
             local textWidth = math.max(64,right:GetWide()-24)
             local description = ability and ability.Description or "Этот слот ещё не реализован."
-            local _, descriptionHeight = HVM.UI.WrapText(description or "","HVM.UI.Body",textWidth)
+            local _, descriptionHeight = HVM.UI.WrapText(description or "","HVM.UI.PickerDescription",textWidth)
             descriptionHeight = math.max(28,descriptionHeight+12)
-            label(options,description or "","Body",theme.Muted,descriptionHeight)
+            label(options,description or "","PickerDescription",theme.Text,descriptionHeight)
             local panelHeight = 12+42+descriptionHeight
             if #choices <= 1 then
                 local only = choices[1]
                 local locked = not ability or ability.Locked or (only and only.Locked)
                 local extraDescription = only and type(only.Description)=="string" and #only.Description>0 and only.Description~=(ability and ability.Description)
                 if extraDescription then
-                    local _, extraHeight = HVM.UI.WrapText(only.Description,"HVM.UI.Body",textWidth)
+                    local _, extraHeight = HVM.UI.WrapText(only.Description,"HVM.UI.PickerDescription",textWidth)
                     extraHeight=extraHeight+12
-                    label(options,only.Description,"Body",theme.Muted,extraHeight)
+                    label(options,only.Description,"PickerDescription",theme.Text,extraHeight)
                     panelHeight=panelHeight+extraHeight
                 end
                 local statusText = locked and "В разработке · способность пока не действует."
@@ -589,8 +598,12 @@ local function create_frame()
                 return
             end
             label(options,"ВАРИАНТЫ ПРИЁМА","Small",accent,28)
-            options:SetTall(panelHeight+28+#choices*68)
+            local choicesHeight=0
             for _, option in ipairs(choices) do
+                local optionDescription=(ability.Locked or option.Locked) and ("Недоступно · "..(option.Description or "в разработке")) or (option.Description or "")
+                local _,detailHeight=HVM.UI.WrapText(optionDescription,"HVM.UI.PickerSummary",math.max(64,textWidth-58))
+                local rowHeight=math.max(68,detailHeight+40)
+                choicesHeight=choicesHeight+rowHeight+6
                 local locked = ability.Locked or option.Locked
                 local row = action(options, "", function()
                     if locked then return end
@@ -599,26 +612,28 @@ local function create_frame()
                 end)
                 row.HVMAbilityOption = option.ID
                 row:Dock(TOP)
-                row:SetTall(62)
+                row:SetTall(rowHeight)
                 row:DockMargin(0,0,0,6)
                 row:SetEnabled(not locked)
                 row.Paint = function(self, rw, rh)
                     local selected = picker.SelectedAbilities[hints[slot].Slot] == option.ID
-                    HVM.UI.AngularPanel(0,0,rw,rh,self:IsHovered() and theme.Raised or theme.Surface)
-                    HVM.UI.DrawAbilityIcon(locked and "locked" or option.ID,12,16,28,locked and theme.Muted or accent)
-                    draw.SimpleText(HVM.UI.FitText(option.Name,"HVM.UI.Body",rw-170), "HVM.UI.Body", 52, 9, locked and theme.Muted or theme.Text)
-                    draw.SimpleText(locked and "ЗАКРЫТО" or (selected and "ВЫБРАНО" or "ВЫБРАТЬ"),"HVM.UI.Small",
-                        rw-12,16,selected and accent or theme.Muted,TEXT_ALIGN_RIGHT)
+                    HVM.UI.AngularPanel(0,0,rw,rh,(self:IsHovered() or selected and not locked) and theme.Raised or theme.Surface)
+                    if selected and not locked then surface.SetDrawColor(accent);surface.DrawRect(0,5,3,rh-10) end
+                    HVM.UI.DrawAbilityIcon(locked and "locked" or option.ID,12,13,28,locked and theme.Muted or accent)
+                    draw.SimpleText(HVM.UI.CachedFitText(self,"name",option.Name,"HVM.UI.Body",math.max(8,rw-154)), "HVM.UI.Body", 52, 9, locked and theme.Muted or theme.Text)
+                    draw.SimpleText(locked and "НЕДОСТУПНО" or (selected and "✓ ВЫБРАНО" or "ВЫБРАТЬ"),"HVM.UI.Small",
+                        rw-12,10,selected and accent or theme.Muted,TEXT_ALIGN_RIGHT)
                 end
                 local detail = vgui.Create("DLabel", row)
                 detail:SetPos(52,30)
-                detail:SetSize(right:GetWide()-80,28)
-                detail:SetFont("HVM.UI.Small")
+                detail:SetSize(math.max(64,textWidth-58),rowHeight-34)
+                detail:SetFont("HVM.UI.PickerSummary")
                 detail:SetTextColor(theme.Muted)
                 detail:SetWrap(true)
                 detail:SetMouseInputEnabled(false)
-                detail:SetText(locked and "Недоступно · " .. (option.Description or "в разработке") or (option.Description or ""))
+                detail:SetText(optionDescription)
             end
+            options:SetTall(panelHeight+28+choicesHeight)
         end
         for i, hint in ipairs(hints) do
             local ability, choice = hint.Ability, hint.Slot and picker.SelectedAbilities[hint.Slot]
@@ -629,27 +644,29 @@ local function create_frame()
                 if option.ID == choice then slot.HVMChoice = option.Name end
             end
             slot:Dock(TOP)
-            slot:SetTall(46)
+            slot:SetTall(54)
             slot:DockMargin(0,0,0,4)
+            local keyLabel=ability and not ability.Locked and (ability.Key or tostring(i)) or "—"
+            surface.SetFont("HVM.UI.Small")
+            local preferredKeyWidth=math.max(38,surface.GetTextSize(keyLabel)+14)
+            local selectable=0
+            for _,option in ipairs(ability and ability.Options or {}) do if not option.Locked then selectable=selectable+1 end end
+            local kind=(not ability or ability.Locked) and "НЕДОСТУПНО" or selectable>1 and "ВЫБРАТЬ ВАРИАНТ  ›" or hint.Slot and "ВСТРОЕНО  ›" or "УПРАВЛЕНИЕ  ›"
+            if not ability then kind="НЕДОСТУПНО" end
             slot.Paint = function(self, sw, sh)
-                HVM.UI.AngularPanel(0,0,sw,sh,(self:IsHovered() or picker.OpenAbilitySlot==i) and theme.Raised or theme.Surface)
-                if picker.OpenAbilitySlot==i then
-                    surface.SetDrawColor(accent)
-                    surface.DrawRect(0,5,2,sh-10)
-                end
-                local keyLabel = ability and not ability.Locked and (ability.Key or tostring(i)) or "—"
-                surface.SetFont("HVM.UI.Small")
-                local keyWidth = math.max(58,surface.GetTextSize(keyLabel)+18)
-                draw.RoundedBox(4,8,7,keyWidth,sh-14,theme.Background)
-                draw.SimpleText(keyLabel,"HVM.UI.Small",8+keyWidth/2,sh/2,accent,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-                local textX = keyWidth+20
-                draw.SimpleText(HVM.UI.FitText(self.HVMChoice or (ability and ability.Name or "Слот недоступен"),"HVM.UI.Small",math.max(8,sw-textX-48)), "HVM.UI.Small", textX, 9, theme.Text)
-                local multiple = hint.Slot and #(ability.Options or {})>1
-                draw.SimpleText(ability and not ability.Locked and (multiple and "ВЫБРАТЬ ПРИЁМ  ›" or hint.Slot and "ВСТРОЕНО  ›" or "УПРАВЛЕНИЕ  ›") or "В РАЗРАБОТКЕ", "HVM.UI.Small", textX, 27, theme.Muted)
-                if ability and sw >= 320 then
-                    HVM.UI.DrawAbilityIcon(ability.Locked and "locked" or (hint.Slot and picker.SelectedAbilities[hint.Slot]) or ability.ID,
-                        sw-40, sh/2-14, 28, ability.Locked and theme.Muted or accent)
-                end
+                local opened=picker.OpenAbilitySlot==i
+                HVM.UI.AngularPanel(0,0,sw,sh,(self:IsHovered() or opened) and theme.Raised or theme.Surface)
+                if opened then surface.SetDrawColor(accent);surface.DrawRect(0,5,3,sh-10) end
+                draw.RoundedBox(5,8,9,36,36,theme.Background)
+                HVM.UI.DrawAbilityIcon(not ability and "locked" or ability.Locked and "locked" or (hint.Slot and picker.SelectedAbilities[hint.Slot]) or ability.ID,
+                    12,13,28,ability and not ability.Locked and accent or theme.Muted)
+                local keyWidth=math.min(preferredKeyWidth,math.max(38,sw*.28))
+                local keyText=HVM.UI.CachedFitText(self,"key",keyLabel,"HVM.UI.Small",keyWidth-8)
+                draw.RoundedBox(4,sw-keyWidth-10,15,keyWidth,24,theme.Background)
+                draw.SimpleText(keyText,"HVM.UI.Small",sw-keyWidth/2-10,27,ability and not ability.Locked and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+                local width=math.max(8,sw-66-keyWidth)
+                draw.SimpleText(HVM.UI.CachedFitText(self,"name",self.HVMChoice or (ability and ability.Name or "Слот недоступен"),"HVM.UI.Body",width),"HVM.UI.Body",54,7,theme.Text)
+                draw.SimpleText(HVM.UI.CachedFitText(self,"kind",kind,"HVM.UI.Small",width),"HVM.UI.Small",54,31,opened and accent or theme.Muted)
             end
         end
         local initialSlot = math.max(1,math.min(#hints,picker.OpenAbilitySlot or 1))
@@ -703,6 +720,16 @@ local function create_frame()
             return
         end
         cursor = entering and math.ceil(#classes/2) or math.max(1,math.min(cursor,#classes))
+        -- A single usable monster should be highlighted even when the
+        -- catalogue includes locked previews. Still require class click and
+        -- final explicit confirmation; no READY/CHOOSE or timer mutation.
+        if entering and side.ID==HVM.Constants.Team.MONSTERS then
+            local available,only=0,nil
+            for index,class in ipairs(classes) do
+                if class_available(class) then available=available+1;only=index end
+            end
+            if available==1 then cursor=only end
+        end
         local w,h = area()
         local ratio,gap = 0.62,24
         local centerW = #classes==1 and math.min(420,w*0.8) or math.min(350,(w-120-2*gap)/(1+2*ratio))
@@ -776,12 +803,38 @@ local function create_frame()
             local body = vgui.Create("DPanel",reveal)
             body.Paint = nil
             body:SetMouseInputEnabled(false)
-            local blurb = label(body,class.Description or "","CardSummary",theme.Muted,64)
+            local summary=class.StartHint and class.StartHint~="" and class.StartHint or class.Description or ""
+            local blurb = label(body,summary,"PickerSummary",theme.Text,64)
             blurb:Dock(NODOCK)
             blurb:SetWrap(false)
             blurb:SetContentAlignment(7)
-            local cta = label(body,class_available(class) and (assigned and "ВЫБРАТЬ  →" or "О КЛАССЕ  →") or "НЕДОСТУПНО  ×","Small",accent,24)
+            local enabled=class_available(class)
+            -- Team-colored action button, not another dark caption. Unavailable
+            -- previews remain neutral and never visually promise selection.
+            local function mixed(weight)
+                local base=theme.Surface
+                return Color(Lerp(weight,base.r,accent.r),Lerp(weight,base.g,accent.g),Lerp(weight,base.b,accent.b))
+            end
+            -- A restrained team tint is readable while remaining part of the
+            -- card, not a fully saturated banner. All colors are precomputed.
+            local buttonTint=enabled and mixed(.36) or theme.Raised
+            local hoverTint=enabled and mixed(.48) or theme.Raised
+            local borderTint=enabled and mixed(.70) or theme.Border
+            local ink=enabled and Color(244,247,251) or theme.Muted
+            local caption=enabled and (assigned and "К СПОСОБНОСТЯМ  →" or "ВЫБРАТЬ КЛАСС  →") or "НЕДОСТУПНО  ×"
+            local cta=label(body,"","PickerCTA",ink,30)
+            cta.HVMClassCTA=class.ID
             cta:Dock(NODOCK)
+            cta:SetWrap(false)
+            -- DLabel wrapping/alignment can shift text to the left in GMod.
+            -- Paint the caption explicitly at the button's geometric center.
+            cta.Paint=function(self,cw,ch)
+                local hover=IsValid(card.HVMHitbox) and card.HVMHitbox:IsHovered()
+                draw.RoundedBox(6,0,0,cw,ch,borderTint)
+                draw.RoundedBox(5,1,1,math.max(0,cw-2),math.max(0,ch-2),hover and hoverTint or buttonTint)
+                local text=HVM.UI.CachedFitText(self,"caption",caption,"HVM.UI.PickerCTA",math.max(1,cw-24))
+                draw.SimpleText(text,"HVM.UI.PickerCTA",cw/2,ch/2,ink,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+            end
             -- One transparent hit surface covers portrait, description and CTA.
             -- It avoids child panels ambiguously taking the parent's mouse input.
             local hitbox=vgui.Create("DButton",card)
@@ -848,14 +901,14 @@ local function create_frame()
                 body:SetPos(0,visible-full)
                 body:SetSize(layout.w-28,full)
                 blurb:SetPos(0,0)
-                local blurbWidth,blurbHeight = math.floor(layout.w-28),math.max(0,full-28)
+                local blurbWidth,blurbHeight = math.floor(layout.w-28),math.max(0,full-34)
                 blurb:SetSize(blurbWidth,blurbHeight)
                 if self.HVMBlurbWidth ~= blurbWidth then
                     self.HVMBlurbWidth = blurbWidth
-                    blurb:SetText(HVM.UI.BoundedText(class.Description or "","HVM.UI.CardSummary",blurbWidth,blurbHeight))
+                    blurb:SetText(HVM.UI.BoundedText(summary,"HVM.UI.PickerSummary",blurbWidth,blurbHeight))
                 end
-                cta:SetPos(0,math.max(0,full-24))
-                cta:SetSize(layout.w-28,24)
+                cta:SetPos(0,math.max(0,full-30))
+                cta:SetSize(layout.w-28,30)
                 if t>=1 then
                     self.HVMGeometryReady=true
                     self.HVMStarted,self.HVMFrom=nil,nil

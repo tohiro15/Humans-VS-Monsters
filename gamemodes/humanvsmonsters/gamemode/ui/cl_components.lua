@@ -23,7 +23,7 @@ end
 
 -- Only refresh sound settings on a stale/partial client AutoRefresh.
 function ui.RefreshSoundConfig()
-    if (HVM.Config.UI.Sounds or {}).Revision==11 then return end
+    if (HVM.Config.UI.Sounds or {}).Revision==14 then return end
     local path=HVM.LuaRoot and HVM.LuaRoot.."config/ui/sounds.lua"
     if path and include and file and file.Exists and file.Exists(path,"LUA") then
         local latest=include(path)
@@ -483,7 +483,7 @@ end
 -- Static layout is separate from the per-frame opacity/voice drawing.
 -- Callers can keep it for the same live target/name/class/rank and config.
 ui.NameplateLayoutGeneration=(ui.NameplateLayoutGeneration or 0)+1
-function ui.PrepareNameplate(name,className,config,admin)
+function ui.PrepareNameplate(name,className,config,admin,hasLevel)
     local nameFont,classFont="HVM.PlayerNames.Name","HVM.PlayerNames.Class"
     local paddingX,paddingY=config.PaddingX,config.PaddingY
     local maxWidth=math.max(40,config.MaxWidth)
@@ -499,14 +499,17 @@ function ui.PrepareNameplate(name,className,config,admin)
     local gap=className~="" and config.LineGap or 0
     if className=="" then ch=0 end
     local nameWidth=nw+adornment
+    local levelSize=hasLevel and config.ShowLevel~=false and math.Clamp(tonumber(config.LevelBadgeSize) or 36,30,72) or 0
+    local levelGap=levelSize>0 and math.Clamp(tonumber(config.LevelBadgeGap) or 4,3,18) or 0
     return {name=name,className=className,crown=crown,adornment=adornment,nh=nh,ch=ch,gap=gap,
-        nameWidth=nameWidth,w=math.max(nameWidth,cw)+paddingX*2,h=math.max(nh,crown)+ch+gap+paddingY*2}
+        levelSize=levelSize,levelHeight=levelSize+levelGap,nameWidth=nameWidth,
+        w=math.max(nameWidth,cw,levelSize)+paddingX*2,h=math.max(nh,crown)+ch+gap+paddingY*2+levelSize+levelGap}
 end
 
-function ui.DrawNameplate(name, className, accent, config, opacity, typing, speaking, admin, prepared)
+function ui.DrawNameplate(name, className, accent, config, opacity, typing, speaking, admin, prepared, levelDigit)
     local nameFont,classFont="HVM.PlayerNames.Name","HVM.PlayerNames.Class"
     local paddingX,paddingY=config.PaddingX,config.PaddingY
-    local layout=prepared or ui.PrepareNameplate(name,className,config,admin)
+    local layout=prepared or ui.PrepareNameplate(name,className,config,admin,levelDigit~=nil)
     name,className=layout.name,layout.className
     local crown,adornment,nh,ch,gap=layout.crown,layout.adornment,layout.nh,layout.ch,layout.gap
     local nameWidth,w,h=layout.nameWidth,layout.w,layout.h
@@ -528,7 +531,26 @@ function ui.DrawNameplate(name, className, accent, config, opacity, typing, spea
         end
     end
     ui.AngularPanel(-w/2,-h,w,h,Color(theme.Background.r,theme.Background.g,theme.Background.b,config.BackgroundAlpha*opacity))
-    local nameY=-h+paddingY+math.max(nh,crown)/2
+    -- The level is part of the very same measured plate, not a floating
+    -- label to its side. Communication glyphs are above the whole plate.
+    local levelSize,levelHeight=layout.levelSize or 0,layout.levelHeight or 0
+    if levelDigit and levelSize>0 then
+        local x,y=-levelSize/2,-h+paddingY
+        local centerY=y+levelSize/2
+        local edge=Color(accent.r,accent.g,accent.b,math.floor(84*opacity))
+        local fill=Color(theme.Background.r,theme.Background.g,theme.Background.b,math.floor(168*opacity))
+        if ui.DrawDisc then
+            ui.DrawDisc(0,centerY,levelSize/2,edge)
+            ui.DrawDisc(0,centerY,levelSize/2-1.6,fill)
+        else
+            draw.RoundedBox(math.floor(levelSize/2),x,y,levelSize,levelSize,edge)
+            draw.RoundedBox(math.floor(levelSize/2)-2,x+2,y+2,levelSize-4,levelSize-4,fill)
+        end
+        local levelFont=#levelDigit>=3 and "HVM.PlayerNames.LevelLong" or "HVM.PlayerNames.Level"
+        draw.SimpleText(levelDigit,levelFont,0,centerY,
+            Color(theme.Muted.r,theme.Muted.g,theme.Muted.b,math.floor(245*opacity)),TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
+    local nameY=-h+paddingY+levelHeight+math.max(nh,crown)/2
     local nameX=adornment/2
     if crown>0 then
         ui.DrawAdminCrown(-nameWidth/2,nameY-crown/2,crown,Color(251,204,82,255*opacity))
@@ -540,7 +562,7 @@ function ui.DrawNameplate(name, className, accent, config, opacity, typing, spea
         -- the profession is legible even as the world label becomes small.
         local color=Color(Lerp(.38,accent.r,theme.Text.r),Lerp(.38,accent.g,theme.Text.g),
             Lerp(.38,accent.b,theme.Text.b),255*opacity)
-        draw.SimpleText(className,classFont,0,-h+paddingY+math.max(nh,crown)+gap+ch/2,
+        draw.SimpleText(className,classFont,0,-h+paddingY+levelHeight+math.max(nh,crown)+gap+ch/2,
             color,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
     surface.SetDrawColor(accent.r,accent.g,accent.b,170*opacity)

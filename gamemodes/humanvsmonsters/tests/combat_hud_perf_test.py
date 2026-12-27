@@ -81,5 +81,19 @@ assert(sortCalls==sorts and fitCalls==fits)
 crowbar.slot=3;list();assert(sortCalls==sorts+1)
 local newer=weapon('new',4);p.inventory[#p.inventory+1]=newer;list();assert(sortCalls==sorts+2)
 p.inventory={pistol,newer};texts={};list();assert(next(texts)==nil)
+-- Exercise the actual R tile, not a separately mocked renderer.
+class={Team=1,EntityClass='npc_drg_huggy_wuggy',Backend='drgbase'}
+hints={{Ability={ID='echo',Name='Echo',Key='R'}}}
+local body={};HVM.Monsters.GetBody=function()return body end
+texts={};paint();assert(texts['Echo'] and texts['—'] and not texts['60.0'])
+local cd=60;HVMHuggyCompat={Cooldown=function()return cd end}
+texts={};paint();assert(texts['60.0'] and not texts['—'])
+fitCalls=0;measureCalls=0;cd=0.1;texts={};paint();assert(texts['0.1'] and fitCalls==0 and measureCalls==0)
+cd=0;texts={};paint();assert(not texts['0.0'] and not texts['—'])
+cd=nil;texts={};paint();assert(texts['—'])
+HVMHuggyCompat=nil;texts={};paint();assert(texts['—'])
+HVM.RoundUI={IsOverlayActive=function()return true end};texts={};paint();assert(next(texts)==nil)
+HVM.RoundUI=nil;class={Team=1,Backend='player'};hints={{Ability={ID='one',Name='One',Key='Q'}}}
+texts={};paint();assert(texts['One'] and not texts['—'])
 print('PASS: cached static HUD: 120 unchanged frames, 0 text measurements/fits or list sorts; option, ammo, resize, slot, pickup and removal remain live')
 """)

@@ -22,22 +22,9 @@ function HVM.UI.DrawCommunicationIcon(kind,x,y,size,tint)
         surface.DrawRect(x+size*.32,y+size*.88,size*.36,size*.06)
     end
 end
--- Three pointed solid crown with a separate flat base; readable at a
--- small 3D2D scale, without an emoji/font fallback or fuzzy texture.
+-- Compatibility entry point: both TAB and overhead labels use one crown.
 function HVM.UI.DrawAdminCrown(x,y,size,tint)
-    draw.NoTexture()
-    surface.SetDrawColor(tint)
-    -- Draw convex pieces: surface.DrawPoly does not support a concave crown.
-    local function poly(points)
-        local vertices={}
-        for i,p in ipairs(points) do vertices[i]={x=x+p[1]*size,y=y+p[2]*size} end
-        surface.DrawPoly(vertices)
-    end
-    poly({{.06,.25},{.37,.50},{.13,.50}})
-    poly({{.50,.07},{.69,.50},{.31,.50}})
-    poly({{.94,.25},{.87,.50},{.63,.50}})
-    poly({{.13,.50},{.87,.50},{.79,.76},{.21,.76}})
-    surface.DrawRect(x+size*.21,y+size*.82,size*.58,size*.11)
+    HVM.UI.DrawIcon("crown",x,y,size,tint)
 end
 
 -- Original monarch mask. Triangles avoid concave surface.DrawPoly input;
@@ -100,6 +87,251 @@ function HVM.UI.DrawHumanRevealIcon(x,y,size,tint)
     draw.NoTexture();surface.SetDrawColor(tint);draw_shape(human,x,y,size)
 end
 
+-- Canonical small glyphs. All normalized geometry is prepared once. A
+-- renderer only scales existing clockwise convex polygons; empty pixels
+-- remain transparent rather than being painted with a guessed UI background.
+local function box(a,b,w,h)
+    return {{a,b},{a+w,b},{a+w,b+h},{a,b+h}}
+end
+local function stroke(a,b,c,d,width)
+    local dx,dy=c-a,d-b
+    local length=math.sqrt(dx*dx+dy*dy)
+    local nx,ny=-dy/length*width/2,dx/length*width/2
+    return {{a-nx,b-ny},{c-nx,d-ny},{c+nx,d+ny},{a+nx,b+ny}}
+end
+local function disc_points(cx,cy,radius,segments)
+    segments=segments or 16
+    local points={}
+    for i=0,segments-1 do local a=i*math.pi*2/segments;points[#points+1]={cx+math.cos(a)*radius,cy+math.sin(a)*radius} end
+    return points
+end
+local function rounded_rect(a,b,w,h,r)
+    local points={}
+    r=math.min(r,w/2,h/2)
+    local centers={{a+w-r,b+r},{a+w-r,b+h-r},{a+r,b+h-r},{a+r,b+r}}
+    for corner,center in ipairs(centers) do
+        local start=(corner-2)*math.pi/2
+        for i=0,4 do
+            local angle=start+i*math.pi/8
+            points[#points+1]={center[1]+r*math.cos(angle),center[2]+r*math.sin(angle)}
+        end
+    end
+    return points
+end
+local function capsule(parts,a,b,c,d,width)
+    parts[#parts+1]=stroke(a,b,c,d,width)
+    parts[#parts+1]=disc_points(a,b,width/2,24)
+    parts[#parts+1]=disc_points(c,d,width/2,24)
+end
+local function arc_band(parts,cx,cy,outer,inner,from,to,segments)
+    local step=(to-from)/segments
+    for i=0,segments-1 do
+        local a,b=math.rad(from+i*step),math.rad(from+(i+1)*step)
+        local ca,sa,cb,sb=math.cos(a),math.sin(a),math.cos(b),math.sin(b)
+        parts[#parts+1]={{cx+outer*ca,cy+outer*sa},{cx+outer*cb,cy+outer*sb},
+            {cx+inner*cb,cy+inner*sb},{cx+inner*ca,cy+inner*sa}}
+    end
+end
+-- Useful for circular level badges: same smooth convex disc at every
+-- resolution, no bitmap or per-frame vertex allocation.
+local roundDisc=geometry({disc_points(0,0,1,32)},false)
+function HVM.UI.DrawDisc(cx,cy,radius,tint)
+    if radius<=0 then return end
+    draw.NoTexture();surface.SetDrawColor(tint);draw_shape(roundDisc,cx,cy,radius)
+end
+local crown=geometry({
+    {{.07,.23},{.40,.47},{.17,.54}},
+    {{.50,.07},{.73,.49},{.27,.49}},
+    {{.93,.23},{.83,.54},{.60,.47}},
+    {{.14,.43},{.86,.43},{.77,.73},{.23,.73}},
+    box(.23,.80,.54,.12),
+},false)
+-- Rounded skull with actual, curved negative-space eye sockets and a
+-- separate condensed jaw. The strip mesh never paints over the eye holes.
+local skullParts={}
+local dome={}
+local eyeY,eyeR=.46,.115
+local brow=eyeY-eyeR
+for i=0,16 do
+    local a=math.pi+i*math.pi/16
+    dome[#dome+1]={.5+.385*math.cos(a),brow+.29*math.sin(a)}
+end
+skullParts[#skullParts+1]=dome
+for i=0,9 do
+    local a,b=-math.pi/2+i*math.pi/10,-math.pi/2+(i+1)*math.pi/10
+    local y1,y2=eyeY+eyeR*math.sin(a),eyeY+eyeR*math.sin(b)
+    local d1,d2=eyeR*math.cos(a),eyeR*math.cos(b)
+    local l1,l2=.115+.055*i/10,.115+.055*(i+1)/10
+    skullParts[#skullParts+1]={{l1,y1},{.33-d1,y1},{.33-d2,y2},{l2,y2}}
+    skullParts[#skullParts+1]={{.33+d1,y1},{.67-d1,y1},{.67-d2,y2},{.33+d2,y2}}
+    skullParts[#skullParts+1]={{.67+d1,y1},{1-l1,y1},{1-l2,y2},{.67+d2,y2}}
+end
+skullParts[#skullParts+1]=box(.17,.575,.66,.035)
+skullParts[#skullParts+1]={{.17,.61},{.50,.61},{.425,.71},{.24,.71}}
+skullParts[#skullParts+1]={{.50,.61},{.83,.61},{.76,.71},{.575,.71}}
+skullParts[#skullParts+1]=rounded_rect(.26,.705,.48,.225,.065)
+local skull=geometry(skullParts,false)
+-- Gavel and striking block communicate moderation/authority without
+-- introducing yet another shield or confusing it with a builder's hammer.
+local adminAction=geometry({
+    stroke(.36,.30,.80,.74,.12),
+    stroke(.20,.42,.48,.14,.19),
+    stroke(.16,.47,.23,.40,.25),stroke(.45,.17,.52,.10,.25),
+    box(.12,.78,.45,.08),box(.08,.88,.53,.06),
+},false)
+local pistolParts={
+    rounded_rect(.08,.20,.83,.21,.045),rounded_rect(.17,.145,.09,.065,.022),rounded_rect(.77,.14,.09,.07,.022),
+    rounded_rect(.13,.39,.49,.09,.035),
+    {{.15,.45},{.37,.45},{.31,.80},{.27,.86},{.13,.86},{.10,.81}},
+}
+capsule(pistolParts,.47,.46,.54,.60,.06)
+capsule(pistolParts,.54,.60,.47,.65,.06)
+capsule(pistolParts,.47,.65,.30,.65,.06)
+local pistol=geometry(pistolParts,false)
+local hammer=geometry({
+    rounded_rect(.09,.16,.83,.26,.055),
+    rounded_rect(.07,.125,.22,.33,.045),rounded_rect(.71,.145,.21,.29,.045),
+    rounded_rect(.43,.38,.14,.53,.045),rounded_rect(.405,.69,.19,.24,.05),
+},false)
+local wrenchParts={}
+capsule(wrenchParts,.29,.72,.56,.45,.145)
+arc_band(wrenchParts,.69,.28,.22,.122,0,270,18)
+arc_band(wrenchParts,.23,.78,.145,.072,0,360,24)
+local wrench=geometry(wrenchParts,false)
+local reloadParts={
+    {{.12,.20},{.42,.20},{.43,.30},{.36,.74},{.31,.79},{.10,.79},{.08,.72}},
+    rounded_rect(.07,.76,.32,.09,.035),
+}
+arc_band(reloadParts,.61,.48,.29,.205,-110,100,16)
+reloadParts[#reloadParts+1]={{.42,.72},{.65,.78},{.50,.92}}
+local reloadMagazine=geometry(reloadParts,false)
+-- Rounded glove: all four fingers share one top line, width and spacing.
+-- The thumb is short and separate from the fingertip row; a full palm
+-- and the cuff distinguish grasping from the compact striking fist.
+local grabParts={rounded_rect(.215,.40,.59,.37,.13)}
+for i=0,3 do
+    grabParts[#grabParts+1]=rounded_rect(.24+i*.145,.135,.115,.405,.0575)
+end
+grabParts[#grabParts+1]=rounded_rect(.36,.72,.30,.19,.065)
+capsule(grabParts,.24,.58,.105,.425,.145)
+local grabHand=geometry(grabParts,false)
+local trophyParts={
+    {{.27,.15},{.73,.15},{.70,.41},{.62,.55},{.50,.62},{.38,.55},{.30,.41}},
+    rounded_rect(.44,.55,.12,.22,.035),rounded_rect(.29,.76,.42,.13,.05),
+}
+arc_band(trophyParts,.25,.31,.15,.083,90,270,12)
+arc_band(trophyParts,.75,.31,.15,.083,-90,90,12)
+local trophy=geometry(trophyParts,false)
+local checkParts={}
+capsule(checkParts,.16,.53,.39,.76,.105);capsule(checkParts,.39,.76,.85,.25,.105)
+local confirmed=geometry(checkParts,false)
+local xpParts={}
+capsule(xpParts,.21,.49,.50,.20,.11);capsule(xpParts,.50,.20,.79,.49,.11)
+capsule(xpParts,.21,.80,.50,.51,.11);capsule(xpParts,.50,.51,.79,.80,.11)
+local experience=geometry(xpParts,false)
+local medkit=geometry({
+    stroke(.35,.25,.35,.13,.075),stroke(.35,.13,.65,.13,.075),stroke(.65,.13,.65,.25,.075),
+    stroke(.13,.30,.87,.30,.085),stroke(.87,.30,.87,.84,.085),
+    stroke(.87,.84,.13,.84,.085),stroke(.13,.84,.13,.30,.085),
+    box(.455,.40,.09,.34),box(.33,.525,.34,.09),
+},false)
+-- One person and an adjacent medical cross: immediate self-heal meaning.
+local healSelf=geometry({
+    disc_points(.31,.26,.15),
+    {{.09,.86},{.09,.65},{.14,.55},{.22,.49},{.40,.49},{.48,.55},{.53,.65},{.53,.86}},
+    box(.69,.43,.105,.36),box(.56,.557,.36,.106),
+},false)
+-- The group-heal mark is a two-person emblem in a circular frame, with
+-- one separate medical cross centered below their shoulders.
+local healGroupParts={}
+for i=0,23 do
+    local a,b=i*math.pi/12,(i+1)*math.pi/12
+    local ca,sa,cb,sb=math.cos(a),math.sin(a),math.cos(b),math.sin(b)
+    healGroupParts[#healGroupParts+1]={{.5+.47*ca,.5+.47*sa},{.5+.47*cb,.5+.47*sb},
+        {.5+.39*cb,.5+.39*sb},{.5+.39*ca,.5+.39*sa}}
+end
+healGroupParts[#healGroupParts+1]=disc_points(.34,.32,.10)
+healGroupParts[#healGroupParts+1]=disc_points(.66,.32,.10)
+healGroupParts[#healGroupParts+1]={{.21,.61},{.21,.50},{.27,.45},{.41,.45},{.47,.50},{.47,.61}}
+healGroupParts[#healGroupParts+1]={{.53,.61},{.53,.50},{.59,.45},{.73,.45},{.79,.50},{.79,.61}}
+healGroupParts[#healGroupParts+1]=box(.452,.65,.096,.18)
+healGroupParts[#healGroupParts+1]=box(.40,.692,.20,.096)
+local healGroup=geometry(healGroupParts,false)
+local groupHead=geometry({disc_points(0,0,1)},false)
+local groupSquareHead=geometry({
+    {{-.70,-1},{.70,-1},{.91,-.91},{1,-.70},{1,.70},{.91,.91},{.70,1},
+        {-.70,1},{-.91,.91},{-1,.70},{-1,-.70},{-.91,-.91}},
+},false)
+local groupShoulders=geometry({
+    {{-.205,.85},{-.205,.66},{-.174,.565},{-.105,.51},{.105,.51},{.174,.565},{.205,.66},{.205,.85}},
+},false)
+local function draw_players(x,y,size,tint)
+    -- One deliberately round head and one softly squared head, aligned to
+    -- the same bounds and integer pixel phase; shoulders remain symmetric.
+    draw.NoTexture();surface.SetDrawColor(tint)
+    local yy=math.floor(y+.5)
+    local cy=math.floor(y+size*.28+.5)
+    local radius=math.max(1,math.floor(size*.15+.5))
+    for i=1,2 do
+        local cx=math.floor(x+size*(i==1 and .265 or .735)+.5)
+        draw_shape(i==1 and groupHead or groupSquareHead,cx,cy,radius)
+        draw_shape(groupShoulders,cx,yy,size)
+    end
+end
+local cogShapes={}
+for i=0,15 do
+    local a,b=i*math.pi/8,(i+1)*math.pi/8
+    local ca,sa,cb,sb=math.cos(a),math.sin(a),math.cos(b),math.sin(b)
+    cogShapes[#cogShapes+1]={{.5+.34*ca,.5+.34*sa},{.5+.34*cb,.5+.34*sb},
+        {.5+.20*cb,.5+.20*sb},{.5+.20*ca,.5+.20*sa}}
+end
+for i=0,7 do
+    local a=i*math.pi/4
+    cogShapes[#cogShapes+1]=stroke(.5+.29*math.cos(a),.5+.29*math.sin(a),
+        .5+.46*math.cos(a),.5+.46*math.sin(a),.15)
+end
+local cog=geometry(cogShapes,false)
+local closeGlyph=geometry({stroke(.26,.26,.74,.74,.10),stroke(.26,.74,.74,.26,.10)},false)
+local slashShapes={}
+local slash={{.04,.10},{.09,.06},{.15,.10},{.22,.28},{.30,.55},{.365,.83},{.37,.93},
+    {.24,.68},{.14,.42},{.07,.23},{.04,.14}}
+for finger=0,2 do
+    local points={}
+    for i,p in ipairs(slash) do points[i]={p[1]+finger*.26,p[2]} end
+    slashShapes[#slashShapes+1]=points
+end
+local claws=geometry(slashShapes,false)
+-- These rects are intentionally pixel-for-pixel the approved TAB detail icon.
+local chartHeights={.34,.57,.83}
+local function draw_profile_chart(x,y,size,tint)
+    surface.SetDrawColor(tint)
+    local bar=math.max(1,math.floor(size*.18))
+    local gap=math.max(1,math.floor(size*.12))
+    local base=y+size-2
+    for i,height in ipairs(chartHeights) do
+        local h=math.floor(size*height)
+        surface.DrawRect(x+2+(i-1)*(bar+gap),base-h,bar,h)
+    end
+    surface.DrawRect(x+1,base+1,math.min(size-1,3*bar+2*gap+2),1)
+end
+-- Four equally wide bars on one snapped baseline, even at 14/18/21 px.
+local function draw_ping(x,y,size,tint)
+    surface.SetDrawColor(tint)
+    local bar=math.max(1,math.floor(size*.16+.5))
+    local gap=math.max(1,math.floor(size*.075+.5))
+    local left=math.floor(x+(size-4*bar-3*gap)/2+.5)
+    local base=math.floor(y+size*.87+.5)
+    local step=math.max(1,math.floor(size*.185+.5))
+    for i=1,4 do surface.DrawRect(left+(i-1)*(bar+gap),base-i*step,bar,i*step) end
+end
+local sharedGeometry={
+    crown=crown,skull=skull,deaths=skull,staff=adminAction,admin_action=adminAction,admin_shield=adminAction,
+    pistol=pistol,shoot=pistol,medkit=medkit,heal_other=medkit,heal_self=healSelf,heal_group=healGroup,
+    settings=cog,cog=cog,claw=claws,claws=claws,close=closeGlyph,
+    build=hammer,repair=wrench,reload=reloadMagazine,grab=grabHand,
+    score=trophy,xp=experience,experience=experience,check=confirmed,confirm=confirmed,
+}
+
 -- Shared role introduction visual: no asset loading, no world rendering.
 function HVM.UI.DrawRoleReveal(monster,w,h,elapsed,duration)
     local t=math.max(0,elapsed/math.max(.1,duration)*3)
@@ -126,24 +358,11 @@ function HVM.UI.DrawRoleReveal(monster,w,h,elapsed,duration)
 end
 
 function HVM.UI.DrawClaw(x, y, size, tint)
-    draw.NoTexture()
-    surface.SetDrawColor(tint)
-    for finger = 0, 2 do
-        local function point(t, edge)
-            local px = 0.1 + finger * 0.24 + 0.34 * t - 0.1 * t * t
-            local py = 0.08 + 0.84 * t
-            local thickness = (0.055 * (1 - t) + 0.004) * edge
-            return { x = x + (px + thickness) * size, y = y + py * size }
-        end
-        for segment = 0, 5 do
-            local a, b = segment / 6, (segment + 1) / 6
-            surface.DrawPoly({ point(a, -1), point(a, 1), point(b, 1), point(b, -1) })
-        end
-    end
+    HVM.UI.DrawIcon("claw",x,y,size,tint)
 end
 
 -- Native scorecard symbols, scaled from a square; no extra texture assets.
-function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
+local function draw_scoreboard_legacy(kind,x,y,size,tint)
     draw.NoTexture()
     surface.SetDrawColor(tint)
     local function snap(value) return math.floor(value+0.5) end
@@ -187,21 +406,10 @@ function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
     local function thin_outline(a,b,w,h)
         surface.DrawOutlinedRect(snap(x+a*size),snap(y+b*size),snap(w*size),snap(h*size),1)
     end
-    if kind=="players" then
-        -- Two readable profiles: large round heads, curved shoulders and
-        -- negative space. No strokes or layered detail at this tiny size.
-        for _,cx in ipairs({.265,.735}) do
-            disc(cx,.28,.15)
-            polygon({{cx-.205,.85},{cx-.205,.66},{cx-.174,.565},
-                {cx-.105,.51},{cx+.105,.51},{cx+.174,.565},
-                {cx+.205,.66},{cx+.205,.85}})
-        end
-    elseif kind=="human" then
+    if kind=="human" then
         disc(.5,.25,.155)
         polygon({{.34,.46},{.66,.46},{.74,.61},{.74,.9},{.26,.9},{.26,.61}})
-    elseif kind=="monster" then
-        HVM.UI.DrawClaw(x,y,size,tint)
-    elseif kind=="role" or kind=="staff" then
+    elseif kind=="role" then
         polygon({{.12,.12},{.88,.12},{.83,.58},{.5,.9},{.17,.58}})
         surface.SetDrawColor(Color(28,40,55))
         rect(.45,.28,.1,.36);rect(.32,.41,.36,.1)
@@ -214,8 +422,6 @@ function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
         -- Rear paper is only shown where it isn't covered by the front paper.
         rect(.12,.12,.53,.055);rect(.12,.12,.055,.55);rect(.12,.64,.12,.055)
         thin_outline(.32,.32,.56,.56)
-    elseif kind=="ping" then
-        for i=0,3 do rect(.08+i*.23,.84-(i+1)*.18,.16,(i+1)*.18) end
     elseif kind=="goto" or kind=="bring" then
         -- One legible arrow and a separated destination bar.
         if kind=="goto" then
@@ -261,17 +467,35 @@ function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
     elseif kind=="kills" then
         circle(.5,.5,.28);rect(.47,.08,.06,.22);rect(.47,.7,.06,.22)
         rect(.08,.47,.22,.06);rect(.7,.47,.22,.06)
-    elseif kind=="deaths" then
-        outline(.16,.12,.68,.58);rect(.31,.72,.38,.16);rect(.28,.29,.12,.14);rect(.6,.29,.12,.14)
-    elseif kind=="score" then
-        polygon({{.5,.08},{.92,.5},{.5,.92},{.08,.5}})
-        surface.SetDrawColor(Color(28,40,55))
-        rect(.46,.29,.08,.42);rect(.29,.46,.42,.08)
-    elseif kind=="check" then
-        line(.14,.53,.39,.78);line(.39,.78,.87,.23)
     else
         outline(.15,.15,.7,.7);rect(.34,.45,.32,.1)
     end
+end
+
+-- Shared, screen-independent icon API. Native panels retain the legacy
+-- wrappers below during incremental adoption; the approved glyphs keep
+-- their previous semantics (TAB's monster role symbol remains claw marks).
+local combatGlyphs={
+    build=true,repair=true,fortify=true,reload=true,focus=true,strike=true,heavy=true,punch=true,
+    punch_left=true,punch_right=true,grab=true,jump=true,interaction=true,laugh=true,
+    soundwave=true,echolocation=true,["swap-mode"]=true,deactivate=true,stomp=true,locked=true,
+}
+function HVM.UI.DrawIcon(kind,x,y,size,tint)
+    if type(size)~="number" or size<=0 or not tint then return end
+    local shapes=sharedGeometry[kind]
+    if shapes then
+        draw.NoTexture();surface.SetDrawColor(tint);draw_shape(shapes,x,y,size)
+    elseif kind=="players" then draw_players(x,y,size,tint)
+    elseif kind=="profile_chart" then draw_profile_chart(x,y,size,tint)
+    elseif kind=="ping" then draw_ping(x,y,size,tint)
+    elseif kind=="monster" then HVM.UI.DrawMonsterRevealIcon(x,y,size,tint)
+    elseif kind=="human_reveal" then HVM.UI.DrawHumanRevealIcon(x,y,size,tint)
+    elseif kind=="typing" or kind=="voice" then HVM.UI.DrawCommunicationIcon(kind,x,y,size,tint)
+    elseif combatGlyphs[kind] and HVM.UI.DrawCombatAbilityIcon then HVM.UI.DrawCombatAbilityIcon(kind,x,y,size,tint)
+    else draw_scoreboard_legacy(kind,x,y,size,tint) end
+end
+function HVM.UI.DrawScoreboardIcon(kind,x,y,size,tint)
+    HVM.UI.DrawIcon(kind=="monster" and "claw" or kind,x,y,size,tint)
 end
 
 function HVM.UI.DrawWeaponIcon(weapon, x, y, w, h, alpha)
@@ -307,6 +531,7 @@ function HVM.UI.DrawWeaponIcon(weapon, x, y, w, h, alpha)
 end
 
 function HVM.UI.DrawAbilityIcon(id, x, y, size, tint)
+    if sharedGeometry[id] then HVM.UI.DrawIcon(id,x,y,size,tint);return end
     draw.NoTexture()
     surface.SetDrawColor(tint)
     if id == "locked" then
@@ -327,23 +552,9 @@ function HVM.UI.DrawAbilityIcon(id, x, y, size, tint)
             {x=x+size*.12,y=y+size*.5}})
     elseif id == "soundwave" or id == "echolocation" then
         for index = 1, 3 do surface.DrawCircle(x + size / 2, y + size / 2, size * index / 7, tint) end
-    elseif id == "shoot" then
-        surface.DrawRect(x + size*0.1, y + size*0.25, size*0.8, size*0.22)
-        surface.DrawRect(x + size*0.22, y + size*0.42, size*0.2, size*0.4)
-        surface.DrawOutlinedRect(x + size*0.4, y + size*0.43, size*0.25, size*0.2)
-    elseif id == "reload" then
-        for index = 0, 2 do
-            local bx = x + size*(0.15 + index*0.27)
-            surface.DrawRect(bx, y + size*0.3, size*0.16, size*0.5)
-            surface.DrawPoly({{x=bx,y=y+size*0.3},{x=bx+size*0.08,y=y+size*0.12},{x=bx+size*0.16,y=y+size*0.3}})
-        end
-    elseif id == "build" or id == "repair" or id == "fortify" then
+    elseif id == "fortify" then
         surface.DrawRect(x + size*0.42, y + size*0.28, size*0.16, size*0.6)
         surface.DrawRect(x + size*0.16, y + size*0.12, size*0.68, size*0.23)
-    elseif id == "heal_other" or id == "heal_self" or id == "heal_group" then
-        surface.SetDrawColor(tint)
-        surface.DrawRect(x + size * 0.4, y + size * 0.1, size * 0.2, size * 0.8)
-        surface.DrawRect(x + size * 0.1, y + size * 0.4, size * 0.8, size * 0.2)
     else HVM.UI.DrawClaw(x, y, size, tint) end
 end
 
@@ -351,6 +562,7 @@ end
 -- distinct meanings at 28–42 px. Picker/weapon fallback glyphs stay intact.
 function HVM.UI.DrawCombatAbilityIcon(id,x,y,size,tint)
     id=tostring(id or ""):lower()
+    if sharedGeometry[id] then HVM.UI.DrawIcon(id,x,y,size,tint);return end
     draw.NoTexture()
     surface.SetDrawColor(tint)
     local function poly(points)
@@ -380,55 +592,15 @@ function HVM.UI.DrawCombatAbilityIcon(id,x,y,size,tint)
             stroke(cx+math.cos(a)*r,cy+math.sin(a)*r,cx+math.cos(b)*r,cy+math.sin(b)*r,width)
         end
     end
-    local function plus(cx,cy,r,w)
-        box(cx-w/2,cy-r,w,2*r)
-        box(cx-r,cy-w/2,2*r,w)
-    end
-    if id=="build" then
-        -- Hammer: head and angled handle.
-        stroke(.47,.35,.76,.88,.15)
-        poly({{.10,.18},{.61,.18},{.72,.27},{.72,.42},{.10,.42}})
-        box(.11,.12,.19,.34)
-    elseif id=="repair" then
-        -- Open-ended wrench; empty jaw is visually separate from handle.
-        stroke(.54,.44,.18,.81,.16)
-        arc(.65,.31,.22,-10,250,.13)
-    elseif id=="fortify" then
+    if id=="fortify" then
         -- Shield and centre reinforcement seam.
         stroke(.12,.15,.88,.15,.075);stroke(.88,.15,.82,.58,.075)
         stroke(.82,.58,.50,.90,.075);stroke(.50,.90,.18,.58,.075);stroke(.18,.58,.12,.15,.075)
         stroke(.50,.25,.50,.70,.09);stroke(.31,.44,.69,.44,.09)
-    elseif id=="shoot" then
-        -- Compact side silhouette with a clean grip and front sight.
-        box(.10,.24,.77,.17);box(.73,.18,.08,.08)
-        box(.14,.41,.42,.09)
-        poly({{.23,.46},{.47,.46},{.38,.83},{.16,.83}})
-        stroke(.53,.50,.59,.63,.055);stroke(.59,.63,.43,.63,.055)
-    elseif id=="reload" then
-        -- Magazine and circular movement cue.
-        poly({{.18,.19},{.48,.19},{.43,.77},{.14,.77}})
-        box(.13,.78,.32,.075)
-        arc(.57,.48,.30,-120,100,.07)
-        poly({{.48,.76},{.66,.78},{.55,.93}})
     elseif id=="focus" then
         arc(.5,.5,.28,0,360,.065);disc(.5,.5,.075)
         stroke(.5,.08,.5,.25,.07);stroke(.5,.75,.5,.92,.07)
         stroke(.08,.5,.25,.5,.07);stroke(.75,.5,.92,.5,.07)
-    elseif id=="heal_other" then
-        outline(.13,.27,.74,.57);outline(.35,.15,.30,.15)
-        plus(.5,.55,.18,.10)
-    elseif id=="heal_self" then
-        -- Bandage with an outlined pad and two short seam marks.
-        stroke(.15,.64,.64,.15,.075);stroke(.64,.15,.85,.36,.075)
-        stroke(.85,.36,.36,.85,.075);stroke(.36,.85,.15,.64,.075)
-        stroke(.32,.54,.46,.68,.055);stroke(.54,.32,.68,.46,.055)
-        disc(.5,.5,.06)
-    elseif id=="heal_group" then
-        for _,cx in ipairs({.25,.75}) do
-            disc(cx,.25,.13)
-            poly({{cx-.19,.76},{cx-.19,.52},{cx-.10,.43},{cx+.10,.43},{cx+.19,.52},{cx+.19,.76}})
-        end
-        plus(.5,.81,.13,.075)
     elseif id=="strike" or id=="heavy" or id=="punch" or id=="punch_left" or id=="punch_right" then
         -- Fist: visible knuckles, palm/thumb and short wrist.
         for i=0,3 do
@@ -437,15 +609,6 @@ function HVM.UI.DrawCombatAbilityIcon(id,x,y,size,tint)
         end
         poly({{.18,.35},{.78,.35},{.78,.58},{.66,.72},{.35,.72},{.21,.60},{.10,.48}})
         box(.36,.73,.30,.15)
-    elseif id=="grab" then
-        -- Open palm with separate spread fingers, unlike the closed fist.
-        for i,h in ipairs({.22,.11,.08,.18}) do
-            local bx=.24+(i-1)*.15
-            box(bx,h,.105,.48-h)
-        end
-        box(.22,.46,.57,.30)
-        stroke(.22,.59,.10,.41,.115)
-        box(.36,.73,.31,.14)
     elseif id=="jump" then
         box(.44,.34,.12,.46)
         poly({{.23,.37},{.50,.08},{.77,.37}})

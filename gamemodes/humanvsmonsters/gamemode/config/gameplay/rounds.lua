@@ -16,6 +16,8 @@ return {
     -- Боты по умолчанию учитываются, чтобы тестировать режим локально.
     MinPlayers=2,
     CountBots=true,
+    -- Локальные тесты: бот-монстр сохраняет роль, но его DrG тело управляется AI.
+    AutonomousBotMonsters=true,
     -- HVM: Legacy fallback длины серии (1–20). В автоматическом режиме
     -- число раундов рассчитывается по покрытию ротации в DynamicRounds.Min/Max.
     RoundsPerMap=3,

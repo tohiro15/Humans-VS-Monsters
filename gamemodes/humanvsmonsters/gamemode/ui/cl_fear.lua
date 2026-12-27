@@ -119,9 +119,13 @@ local function paint_vignette()
     if lastDrawFrame==frame then return end
     lastDrawFrame=frame
     local pulse=math.Clamp(1-(RealTime()-lastBeat)/0.3,0,1)^2
-    -- A gentler exponent means a mid-distance monster has a visible cue,
-    -- instead of the original near-invisible darkening.
-    local alpha=math.floor(255*maximum*math.Clamp(current^0.48*(1+0.12*pulse),0,1)+0.5)
+    -- Keep a separate portion of the opacity budget for the actual beat.
+    -- Multiplying a full-strength base saturated the clamp, eliminating
+    -- every pulse at close range. At intensity 1 the peak is still exactly
+    -- maximum, while the trough leaves a visible 25% of headroom.
+    local base=0.75*current^0.48
+    local beat=0.25*current^0.8*pulse
+    local alpha=math.floor(255*maximum*(base+beat)+0.5)
     lastAlpha=alpha
     drawCount=drawCount+1
     local w,h=ScrW(),ScrH()

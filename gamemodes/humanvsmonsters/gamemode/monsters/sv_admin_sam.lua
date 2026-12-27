@@ -13,18 +13,35 @@ local function failure(ply)
     if IsValid(ply) and ply.sam_send_message then return ply:sam_send_message(message) end
     return sam.player.send_message(ply,message)
 end
+local function spatial(ply)
+    if monsters.AdminFreeObserver(ply) then return ply,false,true end
+    local body,managed=monsters.AdminPhysical(ply)
+    return body,managed,false
+end
+local function native_with_flight(original,ply,targets,moved)
+    local saved={}
+    for _,target in ipairs(moved) do
+        if monsters.AdminNoclip(target) then saved[#saved+1]=target end
+    end
+    local result=original(ply,targets)
+    for _,target in ipairs(saved) do monsters.RestoreAdminNoclip(target,true) end
+    return result
+end
 local function goto_body(original,ply,targets)
     local target=targets[1]
-    local source,sourceManaged=monsters.AdminPhysical(ply)
-    local destination,targetManaged=monsters.AdminPhysical(target)
-    if not sourceManaged and not targetManaged then return original(ply,targets) end
+    local source,sourceManaged,sourceObserver=spatial(ply)
+    local destination,targetManaged,targetObserver=spatial(target)
+    if not sourceManaged and not targetManaged and not sourceObserver then
+        return native_with_flight(original,ply,targets,{ply})
+    end
     local exclusive=ply:sam_get_exclusive(ply)
     if exclusive then return ply:sam_send_message(exclusive) end
-    if not IsValid(destination) or not target:Alive() then return failure(ply) end
-    if not ply:Alive() and not sourceManaged then ply:Spawn();source=monsters.AdminPhysical(ply) end
+    if not IsValid(destination) or not target:Alive() and (targetManaged or not sourceObserver and not targetObserver) then return failure(ply) end
+    if not ply:Alive() and not sourceManaged and not sourceObserver then ply:Spawn();source=monsters.AdminPhysical(ply) end
     if not IsValid(source) then return failure(ply) end
     local oldPos,oldAng=source:GetPos(),ply:EyeAngles()
-    if not monsters.TeleportPhysical(ply,destination:GetPos(),destination) then return failure(ply) end
+    local destinationPos=sourceObserver and destination:EyePos() or destination:GetPos()
+    if not monsters.TeleportPhysical(ply,destinationPos,destination) then return failure(ply) end
     ply.sam_tele_pos,ply.sam_tele_ang=oldPos,oldAng
     face(ply,source,destination)
     sam.player.send_message(nil,"goto",{A=ply,T=targets})
@@ -33,10 +50,10 @@ local function bring_body(original,ply,targets)
     local destination,adminManaged=monsters.AdminPhysical(ply)
     local anyManaged=adminManaged
     for _,target in ipairs(targets) do
-        local _,managed=monsters.AdminPhysical(target)
-        if managed then anyManaged=true break end
+        local _,managed,observer=spatial(target)
+        if managed or observer then anyManaged=true break end
     end
-    if not anyManaged then return original(ply,targets) end
+    if not anyManaged then return native_with_flight(original,ply,targets,targets) end
     if not ply:Alive() then return ply:sam_send_message("dead") end
     if ply:InVehicle() then return ply:sam_send_message("leave_car") end
     local exclusive=ply:sam_get_exclusive(ply)
@@ -45,19 +62,20 @@ local function bring_body(original,ply,targets)
     local teleported={admin=ply}
     local ordinary={admin=targets.admin,input=targets.input}
     for _,target in ipairs(targets) do
-        local source,managed=monsters.AdminPhysical(target)
-        if not adminManaged and not managed then
+        local source,managed,observer=spatial(target)
+        if not adminManaged and not managed and not observer then
             ordinary[#ordinary+1]=target
         else
             local blocked=target:sam_get_exclusive(ply)
             if blocked then
                 if targets.input~="*" then ply:sam_send_message(blocked) end
             else
-                if not target:Alive() and not managed then target:Spawn();source=monsters.AdminPhysical(target) end
-                if not IsValid(source) or not target:Alive() then failure(ply)
+                if not target:Alive() and not managed and not observer then target:Spawn();source=monsters.AdminPhysical(target) end
+                if not IsValid(source) or not target:Alive() and not observer then failure(ply)
                 else
                     local oldPos,oldAng=source:GetPos(),target:EyeAngles()
-                    if monsters.TeleportPhysical(target,destination:GetPos(),destination) then
+                    local destinationPos=observer and destination:EyePos() or destination:GetPos()
+                    if monsters.TeleportPhysical(target,destinationPos,destination) then
                         target.sam_tele_pos,target.sam_tele_ang=oldPos,oldAng
                         face(target,source,destination)
                         teleported[#teleported+1]=target
@@ -66,18 +84,18 @@ local function bring_body(original,ply,targets)
             end
         end
     end
-    if #ordinary>0 then original(ply,ordinary) end
+    if #ordinary>0 then native_with_flight(original,ply,ordinary,ordinary) end
     if #teleported>0 then sam.player.send_message(nil,"bring",{A=ply,T=teleported}) end
 end
 local function return_body(original,ply,targets)
     local target=targets[1]
-    local source,managed=monsters.AdminPhysical(target)
-    if not managed then return original(ply,targets) end
+    local source,managed,observer=spatial(target)
+    if not managed and not observer then return native_with_flight(original,ply,targets,targets) end
     local pos,ang=target.sam_tele_pos,target.sam_tele_ang
     if not pos then return sam.player.send_message(ply,"no_location",{T=targets}) end
     local exclusive=target:sam_get_exclusive(ply)
     if exclusive then return ply:sam_send_message(exclusive) end
-    if not target:Alive() then return ply:sam_send_message(target:Name().." is dead!") end
+    if not target:Alive() and not observer then return ply:sam_send_message(target:Name().." is dead!") end
     if not IsValid(source) or not monsters.TeleportPhysical(target,pos) then return failure(ply) end
     target:SetEyeAngles(ang)
     target.sam_tele_pos,target.sam_tele_ang=nil,nil

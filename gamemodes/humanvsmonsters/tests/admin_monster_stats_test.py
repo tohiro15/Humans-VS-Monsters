@@ -54,7 +54,7 @@ function sam.command.new(n)
  local c={name=n,aliases={}}
  function c:Aliases(...)self.aliases={...};return self end
  function c:SetPermission(p,r)self.permission=p;self.rank=r;return self end
- function c:AddArg(...)return self end
+ function c:AddArg(kind,data)self.args=self.args or {};self.args[#self.args+1]={kind=kind,data=data};return self end
  function c:Help(...)return self end
  function c:GetRestArgs(...)return self end
  function c:OnExecute(f)self.on_execute=f;return self end
@@ -69,6 +69,22 @@ end
 ''')
 sam=(ROOT.parents[1]/"addons/[admin-system] sam/lua/sam/modules/fun.lua")
 lua.execute(sam.read_text("utf-8-sig"))
+# Run the actual SAM numeric parser (the single GLua block comment is
+# normalized for Lua 5.1), not just its post-validation command callback.
+lua.execute(r'''
+function isnumber(n)return type(n)=="number" end
+function math.Round(n)return math.floor(n+.5) end
+function sam.command.new_argument(n)
+ assert(n=="number")
+ local a={}
+ function a:OnExecute(fn)number_parser=fn;return self end
+ function a:Menu(fn)return self end
+ function a:End()end
+ return a
+end
+''')
+lua.execute((sam.parent.parent/"command/arguments/number.lua").read_text("utf-8-sig").replace("/*gsub returns two args*/",""))
+
 for path in ("monsters/sh_providers.lua","monsters/sv_providers.lua","monsters/sv_admin_movement.lua","monsters/sv_admin_sam.lua","players/sv_damage.lua"):
     lua.execute((G/path).read_text("utf-8-sig"))
 lua.execute((G/"monsters/sv_admin_sam.lua").read_text("utf-8-sig")) # Reload idempotent
@@ -111,6 +127,22 @@ gate(stale,d);assert(m.GetManagedArmor(owner)==10)
 d=damage(human,7);gate(owner,d);assert(m.GetManagedArmor(owner)==10)
 commands.armor.on_execute(admin,{owner},2147483647)
 assert(m.GetManagedArmor(owner)==65535 and msgs[#msgs].t.V==65535)
+local schema=commands.armor.args[2].data
+assert(schema.min==0 and schema.max==2147483647 and schema.default==100)
+local function parsed(value)
+ local result={}
+ assert(number_parser(schema,value,admin,nil,result,1)~=false)
+ return result[1]
+end
+assert(parsed("0")==0 and parsed("-1")==0 and parsed("12.6")==13 and parsed(nil)==100)
+commands.setarmor.on_execute(admin,{human,owner},parsed("0"))
+assert(human.armor==0 and owner.armor==77 and owner["HVM.BodyArmor"]==0 and m.GetManagedArmor(owner)==0)
+-- The display of a legitimate fractional armor residual is rounded up only
+-- until the next sufficient admitted hit, never an immortal one-point shield.
+commands.armor.on_execute(admin,{owner},parsed("1"))
+d=damage(human,.5);assert(gate(body,d)==true and m.GetManagedArmor(owner)==.5 and owner["HVM.BodyArmor"]==1)
+d=damage(human,1);assert(gate(body,d)==nil and d.amount==.5 and m.GetManagedArmor(owner)==0 and owner["HVM.BodyArmor"]==0)
+
 m.Cleanup(owner);assert(owner["HVM.BodyArmor"]==0 and m.GetManagedArmor(owner)==0 and body.removed)
 ''')
 print("PASS: actual SAM fun aliases, mixed body/proxy routing and error notification, managed armor full/partial/gates/cleanup")

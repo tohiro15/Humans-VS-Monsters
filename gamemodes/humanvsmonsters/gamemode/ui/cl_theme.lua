@@ -33,7 +33,9 @@ end
 function HVM.UI.WrapText(text, font, maxWidth)
     surface.SetFont(font)
     local lines, line = {}, ""
-    for word in text:gmatch("%S+") do
+    -- Lua 5.1's locale-sensitive %S may classify UTF-8 continuation bytes
+    -- as whitespace (e.g. D0 A0, Cyrillic capital R). Only split ASCII space.
+    for word in text:gmatch("[^ \t\r\n\f\v]+") do
         local candidate = line == "" and word or line .. " " .. word
         if line ~= "" and surface.GetTextSize(candidate) > maxWidth then
             lines[#lines+1], line = line, ""

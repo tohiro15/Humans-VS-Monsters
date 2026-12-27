@@ -13,8 +13,9 @@ function isstring(x) return type(x)=='string' end
 function istable(x) return type(x)=='table' end
 function Color(r,g,b,a) return {r=r,g=g,b=b,a=a or 255} end
 function math.Clamp(x,a,b) return math.max(a,math.min(b,x)) end
-function ScrW() return 1280 end
-function ScrH() return 720 end
+screenW,screenH=1280,720
+function ScrW() return screenW end
+function ScrH() return screenH end
 NODOCK=0
 hooks={} commands={} receivers={}
 hook={Add=function(_,id,fn) hooks[id]=fn end}
@@ -39,7 +40,8 @@ vgui={Create=function(kind,parent)
  panels[#panels+1]=p
  return p
 end}
-surface={SetFont=noop,GetTextSize=function(text) return #text*7,18 end,SetDrawColor=noop,DrawRect=noop}
+ruleRects,guideFonts={},{}
+surface={CreateFont=function(name,spec)guideFonts[name]=spec end,SetFont=noop,GetTextSize=function(text) return #text*7,18 end,SetDrawColor=noop,DrawRect=function(x,y,w,h)ruleRects[#ruleRects+1]={x=x,y=y,w=w,h=h}end}
 input={LookupBinding=function() return 'f1' end}
 drawn={};draw={RoundedBox=noop,SimpleText=function(text)drawn[#drawn+1]=text end}
 drawHUD=true
@@ -50,31 +52,42 @@ function p:GetNW2String() return self.classID end
 function p:GetNW2Int() return self.state end
 function LocalPlayer() return p end
 local class={ID='builder',Team=1,Name='Строитель',StartHint='Подготовь первое укрытие.'}
-HVM={Config={UI={}},UI={Theme={Text=Color(235,240,245),Muted=Color(160,170,180)}},
+HVM={Config={UI={}},UI={Theme={Text=Color(235,240,245),Muted=Color(160,170,180),Border=Color(103,125,146),Surface=Color(31,46,61),Background=Color(18,30,42)}},
  TeamPicker={IsOpen=false},Scoreboard={},Classes={},Teams={GetConfig=function() return {} end}}
 HVM.Classes.Get=function(id) if id=='builder' then return class end end
 HVM.Classes.ActionHints=function() return {
  {Ability={Name='Строить',Key='Q'}},{Ability={Name='Ремонт',Key='—',Locked=true}}
 } end
-HVM.UI.Label=function(parent,text)
- local panel=vgui.Create('DLabel',parent);panel.text=text;return panel
+HVM.UI.Label=function(parent,text,font,color)
+ local panel=vgui.Create('DLabel',parent);panel.text=text;panel.font=font;panel.color=color;return panel
 end
 HVM.UI.FitText=function(text) return text end
 HVM.UI.WrapText=function(text) return text,36 end
 HVM.UI.Accent=function() return Color(80,140,230) end
 HVM.UI.Ease=function(t) return math.Clamp(t,0,1) end
 HVM.UI.EntranceProgress=function(t) return math.Clamp(t/0.3,0,1) end
-sounds=0
+sounds=0;pageSounds=0
 function EyePos() return {} end
-file={Exists=function(path,realm) return path=='sound/hvm/ui/onboarding_whoosh.wav' and realm=='GAME' end}
-sound={Play=function(path,_,level,pitch,volume)
- assert(path=='hvm/ui/onboarding_whoosh.wav' and level==0 and pitch==100 and volume<=0.12)
- sounds=sounds+1
+missingClick=false
+file={Exists=function(path,realm)
+ if path=='sound/hvm/ui/tactile_click.wav' then return not missingClick and realm=='GAME' end
+ return path=='sound/hvm/ui/onboarding_whoosh.wav' and realm=='GAME'
 end}
+sound={Play=function(path,_,level,pitch,volume)
+ assert(level==0 and pitch==100)
+ if path=='hvm/ui/onboarding_whoosh.wav' then assert(volume<=.12);sounds=sounds+1
+ elseif path=='hvm/ui/tactile_click.wav' then assert(volume==.11);pageSounds=pageSounds+1;lastPagePath=path;lastPageVolume=volume
+ else error('unapproved page effect: '..tostring(path)) end
+end}
+surface.PlaySound=function()error('page must use shared configured volume, no alternate playback')end
 function RunConsoleCommand(name) assert(name=='hvm_help');commands[name]() end
 ''')
 lua.globals().HVM.Config.UI.Onboarding=lua.execute((ROOT/"config/ui/onboarding.lua").read_text("utf-8-sig"))
 lua.globals().HVM.Config.UI.Sounds=lua.execute((ROOT/"config/ui/sounds.lua").read_text("utf-8-sig"))
+# Exercise the exact shared F2/F4 helper, preserving the smoke fixture's labels.
+lua.execute('fixtureLabel=HVM.UI.Label')
+lua.execute((ROOT/"ui/cl_components.lua").read_text("utf-8-sig"))
+lua.execute("HVM.UI.Label=fixtureLabel;sharedCalls=0;local shared=HVM.UI.PlaySound;HVM.UI.PlaySound=function(key) assert(key=='TeamPickerSelect');sharedCalls=sharedCalls+1;return shared(key)end")
 lua.execute((ROOT/"ui/cl_onboarding.lua").read_text("utf-8-sig"))
 lua.execute(r'''
 local guide=HVM.Onboarding
@@ -165,18 +178,40 @@ assert(hasRules and guide.Page=='class' and guide.Frame.w<=340)
 local roleFrame=guide.Frame;local h1=roleFrame.h
 drawn={};roleFrame:Paint(roleFrame.w,roleFrame.h)
 assert(has_text("Следующая: правила раунда") and not has_text("Закрыть памятку"))
-commands.hvm_help_page();assert(guide.Page=='rules' and guide.Frame==roleFrame and roleFrame.w<=340)
-commands.hvm_help_page();assert(guide.Page=='class' and roleFrame.h==h1)
+local beforePageSounds,beforeShared=pageSounds,sharedCalls
+commands.hvm_help_page();assert(guide.Page=='rules' and guide.Frame==roleFrame and roleFrame.w<=340 and pageSounds==beforePageSounds+1 and sharedCalls==beforeShared+1 and lastPagePath=='hvm/ui/tactile_click.wav' and lastPageVolume==HVM.Config.UI.Sounds.TeamPickerSelectVolume)
+local visiblePage
+for _,panel in ipairs(panels) do if panel.parent==roleFrame and panel.kind=='DPanel' and panel.visible then visiblePage=panel end end
+assert(visiblePage and visiblePage.alpha==154 and visiblePage.x~=0 and not visiblePage.mouse and not visiblePage.keyboard)
+local practice,grace,aid,cleanup=false,false,false,false
+local keys={}
+for _,panel in ipairs(panels) do if panel.parent==visiblePage then
+ local text=rawget(panel,'text');local key=rawget(panel,'HVMGuideKey')
+ if key then
+  keys[key]=true;assert(panel.x>=0 and panel.x+panel.w<=roleFrame.w and not panel.mouse and not panel.keyboard)
+  drawn={};panel:Paint(panel.w,panel.h);assert(has_text(key))
+ elseif type(text)=='string' then
+  practice=practice or text=='Строитель: попробуй стройку' and panel.font=='Body' and panel.color==HVM.UI.Theme.Text
+  cleanup=cleanup or text=='Пробные постройки исчезнут перед форой.' and panel.font=='Small' and panel.color==HVM.UI.Theme.Muted
+  grace=grace or text=='Найди и укрепи укрытие'
+  aid=aid or text=='Удерживай: подними раненого'
+  assert(panel.x+panel.w<=roleFrame.w and panel.y+panel.h<=visiblePage.h)
+ end
+end end
+assert(practice and cleanup and grace and aid and keys.Q and keys.E and keys['F2 / M'])
+guide.ChangePage('rules');assert(pageSounds==beforePageSounds+1 and sharedCalls==beforeShared+1)
+now=now+.21;tick();assert(visiblePage.alpha==255 and visiblePage.x==0)
+commands.hvm_help_page();assert(guide.Page=='class' and roleFrame.h==h1 and pageSounds==beforePageSounds+2 and sharedCalls==beforeShared+2)
 -- Arrow/mouse polling is gone; normal engine movement/look keys are untouched.
 KEY_LEFT=1;KEY_RIGHT=2;input.IsKeyDown=function()error("guide must not poll gameplay arrows")end
 input.IsMouseDown=function()error("guide must not poll gameplay clicks")end
 tick();assert(guide.Page=='class');input.IsKeyDown=nil;input.IsMouseDown=nil
 -- The actual native Help packet now cycles class -> rules -> close.
-receivers['HVM.Onboarding.Help']();assert(guide.Page=='rules' and guide.Frame==roleFrame and not roleFrame.mouse and not roleFrame.keyboard)
+now=now+.10;receivers['HVM.Onboarding.Help']();assert(guide.Page=='rules' and guide.Frame==roleFrame and not roleFrame.mouse and not roleFrame.keyboard and pageSounds==beforePageSounds+3 and sharedCalls==beforeShared+3)
 -- Both pages are present exactly once but only one is visible.
 local visiblePages=0;for _,panel in ipairs(panels) do if panel.parent==roleFrame and panel.kind=='DPanel' and panel.visible then visiblePages=visiblePages+1 end end
 assert(visiblePages==1)
-receivers['HVM.Onboarding.Help']();assert(not guide.Frame)
+receivers['HVM.Onboarding.Help']();now=now+.4;tick();assert(not guide.Frame and pageSounds==beforePageSounds+3 and sharedCalls==beforeShared+3)
 HVM.Config.Rounds=nil
 guide.Seen=nil;p.state=0
 guide.Show('builder');tick();assert(guide.Pending and not guide.Pending.Manual)
@@ -185,6 +220,45 @@ receivers['HVM.Onboarding.Help']();assert(not guide.Frame)
 p.classID='';receivers['HVM.Onboarding.Help']();tick();assert(guide.Pending and guide.Pending.Manual)
 p.classID='builder';tick();assert(guide.Frame) -- wait for class replication
 receivers['HVM.Onboarding.Help']();assert(not guide.Frame)
+-- Separate five section groups on a real-sized UI fixture and in the short
+-- viewport, using a glyph-aware approximation of native text measurements.
+local originalMeasure,originalWrap=surface.GetTextSize,HVM.UI.WrapText
+local function chars(value)local n=0;for i=1,#value do local b=value:byte(i);if b<128 or b>=192 then n=n+1 end end;return n end
+surface.GetTextSize=function(v)return chars(v)*7,17 end
+HVM.UI.WrapText=function(text,font,width)
+ local glyph=font=='HVM.UI.Small' and 6.5 or 8
+ local line=font=='HVM.UI.Small' and 16 or 20
+ return text,math.max(1,math.ceil(chars(text)*glyph/math.max(1,width)))*line
+end
+HVM.Config.Rounds={Enabled=true};p.classID='builder';p.alive=true
+for i,size in ipairs({{2048,864},{960,540},{640,480}}) do
+ screenW,screenH=size[1],size[2]
+ local prev,sharedBefore=pageSounds,sharedCalls;local oldVolume=HVM.Config.UI.Sounds.TeamPickerSelectVolume
+ missingClick=i==1
+ if i==3 then HVM.Config.UI.Sounds.TeamPickerSelectVolume=0 end
+ guide.Show('builder',true);tick();now=now+.4;tick();assert(pageSounds==prev and sharedCalls==sharedBefore)
+ receivers['HVM.Onboarding.Help']();assert(guide.Page=='rules');now=now+.21;tick()
+ assert(sharedCalls==sharedBefore+1);if i==1 or i==3 then assert(pageSounds==prev,'missing/disabled normal click has no alternate fallback') else assert(pageSounds==prev+1 and lastPagePath=='hvm/ui/tactile_click.wav' and lastPageVolume==.11) end
+ local f=guide.Frame;assert(f.h<=screenH-32 and f.y>=16 and f.y+f.h<=screenH-16+1)
+ local visible
+ for _,panel in ipairs(panels) do if panel.parent==f and panel.kind=='DPanel' and panel.visible then visible=panel end end
+ assert(visible);local heads={}
+ for _,panel in ipairs(panels) do if panel.parent==visible and (rawget(panel,'font')=='GuideSection' or rawget(panel,'font')=='GuideSectionCompact') then heads[#heads+1]=panel end end
+ assert(#heads==5 and guideFonts['HVM.UI.GuideSection'].size==16 and guideFonts['HVM.UI.GuideSectionCompact'].size==14)
+ table.sort(heads,function(a,b)return a.y<b.y end)
+ ruleRects={};visible:Paint(visible.w,visible.h);assert(#ruleRects==4)
+ for j,rect in ipairs(ruleRects) do
+  local previousEnd=0
+  for _,panel in ipairs(panels) do if panel.parent==visible and panel.y>=heads[j].y and panel.y<heads[j+1].y then previousEnd=math.max(previousEnd,panel.y+panel.h) end end
+  assert(rect.h==1 and rect.w==visible.w-32 and rect.y>=previousEnd+2 and heads[j+1].y>=rect.y+2,"section divider needs visual breathing room")
+  if i==1 then assert(heads[j+1].y-previousEnd>=15,"normal-height guide keeps 15px+ section gaps") end
+ end
+ local before,sharedAtClose=pageSounds,sharedCalls;receivers['HVM.Onboarding.Help']();now=now+.4;tick();assert(not guide.Frame and pageSounds==before and sharedCalls==sharedAtClose)
+ HVM.Config.UI.Sounds.TeamPickerSelectVolume=oldVolume;missingClick=false
+end
+surface.GetTextSize,HVM.UI.WrapText=originalMeasure,originalWrap
+screenW,screenH=1280,720;HVM.Config.Rounds=nil
+
 ''')
 lua.execute(r'''
 helpSent=0;baseCalled=0

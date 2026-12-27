@@ -95,6 +95,26 @@ local palette={Window=theme.ChatWindow or theme.Background,Header=theme.ChatHead
     Log=theme.ChatLog or theme.Background,Card=theme.ChatCard or theme.Surface,
     Input=theme.ChatInput or theme.Raised}
 local function opacity(c,a) return Color(c.r,c.g,c.b,a) end
+local function reduce_motion() return HVM.Config.UI and HVM.Config.UI.ReducedMotion==true end
+-- Per-control visual state only; no timers, layouts, focus or input polling.
+-- The selected/hover target is immediate while its background glides briefly.
+local function button_motion(panel,selected)
+    local now=RealTime()
+    local hover=panel:IsHovered() and 1 or 0
+    local target=selected and 1 or 0
+    local prior=panel.HVMVisualAt
+    if type(prior)~="number" or reduce_motion() then
+        panel.HVMHoverMotion,panel.HVMSelectedMotion=hover,target
+    else
+        local speed=math.Clamp((now-prior)*12,0,1)
+        panel.HVMHoverMotion=panel.HVMHoverMotion+(hover-panel.HVMHoverMotion)*speed
+        panel.HVMSelectedMotion=panel.HVMSelectedMotion+(target-panel.HVMSelectedMotion)*speed
+        if math.abs(panel.HVMHoverMotion-hover)<.005 then panel.HVMHoverMotion=hover end
+        if math.abs(panel.HVMSelectedMotion-target)<.005 then panel.HVMSelectedMotion=target end
+    end
+    panel.HVMVisualAt=now
+    return panel.HVMHoverMotion,panel.HVMSelectedMotion
+end
 local function staff() return hvm.CanAdmin(LocalPlayer())==true end
 local function default_channel()
     return filter=="all" and "local" or filter
@@ -554,13 +574,26 @@ local select_filter
 local function layout_tabs(allowed)
     if not valid(frame) then return end
     local count=allowed and #tabData or #tabData-1
-    local gap=4
-    local width=(frame:GetWide()-20-gap*(count-1))/count
+    local gap=math.Clamp(math.floor(frame:GetWide()*.015),4,8)
+    local available=math.max(count,frame:GetWide()-20-gap*(count-1))
+    local preferred,total={},0
+    surface.SetFont(font.ChannelTab)
+    for i=1,count do
+        preferred[i]=math.max(45,surface.GetTextSize(tabData[i][2])+20)
+        total=total+preferred[i]
+    end
+    local x=10
     for i,data in ipairs(tabData) do
         local tab=tabs[data[1]]
         if valid(tab) then
             tab:SetVisible(i<=count)
-            if i<=count then tab:SetPos(10+(i-1)*(width+gap),40);tab:SetSize(width,31) end
+            if i<=count then
+                local ideal=total<=available and preferred[i]+(available-total)/count or preferred[i]*available/total
+                local width=math.max(1,i==count and frame:GetWide()-10-x or math.floor(ideal))
+                tab.HVMChatLabel=ui.FitText(data[2],font.ChannelTab,math.max(1,width-12))
+                tab:SetPos(x,40);tab:SetSize(width,31)
+                x=x+width+gap
+            end
         end
     end
 end
@@ -704,9 +737,13 @@ local function open_settings()
     panel.HVMControls={}
     settingsPanel,hvm.SettingsPanel=panel,panel
     local pw=math.min(266,math.max(210,ScrW()-16))
-    panel:SetSize(pw,389)
+    panel:SetSize(pw,405)
+    local openedAt=RealTime()
+    local entranceDone=reduce_motion()
+    panel:SetAlpha(entranceDone and 255 or 185)
     panel:SetMouseInputEnabled(true)
     panel:SetKeyboardInputEnabled(false)
+    local durationValue,durationText
     panel.Paint=function(_,w,h)
         draw.RoundedBox(10,0,0,w,h,opacity(theme.Border,145))
         draw.RoundedBox(9,1,1,w-2,h-2,opacity(palette.Window,250))
@@ -714,7 +751,8 @@ local function open_settings()
         draw.SimpleText("НАСТРОЙКИ ЧАТА",font.Title,12,17,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         local pref=hvm.GetTypingPreferences()
         draw.SimpleText("Длительность",font.ChannelTab,14,92,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
-        draw.SimpleText(string.format("%.2f с",pref.Duration),font.Meta,w-14,92,blue,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
+        if durationValue~=pref.Duration then durationValue=pref.Duration;durationText=string.format("%.2f с",durationValue) end
+        draw.SimpleText(durationText,font.Meta,w-14,92,blue,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
         draw.SimpleText("Быстрее",font.Meta,14,133,theme.Muted,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
         draw.SimpleText("Дольше",font.Meta,w-14,133,theme.Muted,TEXT_ALIGN_RIGHT,TEXT_ALIGN_CENTER)
         draw.SimpleText("ЗВУКИ",font.ChannelTag,12,154,blue,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
@@ -729,7 +767,8 @@ local function open_settings()
         b:SetTooltip(text)
         b:SetKeyboardInputEnabled(false)
         b.Paint=function(self,bw,bh)
-            draw.RoundedBox(5,0,0,bw,bh,opacity(palette.Card,self:IsHovered() and 240 or 160))
+            local hover=button_motion(self)
+            draw.RoundedBox(5,0,0,bw,bh,opacity(palette.Card,math.floor(160+80*hover+.5)))
             draw.SimpleText(text,font.ChannelTab,bw/2,bh/2,theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
         end
         b.DoClick=function()
@@ -742,6 +781,12 @@ local function open_settings()
     end
     local dismiss=button("close","×",pw-29,4,25,25,close_settings)
     dismiss:SetTooltip("Закрыть настройки")
+    local closeRed=Color(255,103,114)
+    dismiss.Paint=function(self,w,h)
+        local hover=button_motion(self)
+        draw.RoundedBox(5,0,0,w,h,opacity(closeRed,math.floor(38+125*hover+.5)))
+        draw.SimpleText("×",font.Name,w/2,h/2,hover>.45 and theme.Text or closeRed,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
+    end
 
     local slider,sync_slider
     local function reset_motion()
@@ -764,7 +809,8 @@ local function open_settings()
         b.Paint=function(self,w,h)
             local on=on_state(key)
             local fill=on and green or gray
-            draw.RoundedBox(6,0,0,w,h,opacity(palette.Card,self:IsHovered() and 235 or 160))
+            local hover=button_motion(self)
+            draw.RoundedBox(6,0,0,w,h,opacity(palette.Card,math.floor(160+75*hover+.5)))
             draw.SimpleText(label,font.ChannelTab,10,h/2,theme.Text,TEXT_ALIGN_LEFT,TEXT_ALIGN_CENTER)
             -- Opaque green/gray pills with a contrasting, explicit state.
             draw.RoundedBox(5,w-56,4,48,h-8,fill)
@@ -840,12 +886,12 @@ local function open_settings()
         draw.SimpleText("Все",font.Meta,w/2,h/2,on and dark or theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
     end
     toggle("local","Локальный чат",170,"LocalSounds","Звуки отправки и получения локальных сообщений")
-    toggle("global","Глобальный чат",200,"GlobalSounds","Звуки отправки и получения глобальных сообщений")
-    toggle("admin","Чат администрации",230,"AdminSounds","Звуки разрешённых сообщений администраторов")
-    toggle("system","Системный чат",260,"SystemSounds","Звук настоящих сообщений с серверной консоли; служебные логи остаются без звука")
-    toggle("typing","Набор текста",290,"TypingSounds","Звуки клавиш набора и навигации по подсказкам")
-    toggle("announcements","Объявления",320,"AnnouncementSounds","Отдельный сигнал объявления, без обычного звука отправки")
-    button("reset","Сбросить настройки",10,356,pw-20,27,function()
+    toggle("global","Глобальный чат",202,"GlobalSounds","Звуки отправки и получения глобальных сообщений")
+    toggle("admin","Чат администрации",234,"AdminSounds","Звуки разрешённых сообщений администраторов")
+    toggle("system","Системный чат",266,"SystemSounds","Звук настоящих сообщений с серверной консоли; служебные логи остаются без звука")
+    toggle("typing","Набор текста",298,"TypingSounds","Звуки клавиш набора и навигации по подсказкам")
+    toggle("announcements","Объявления",330,"AnnouncementSounds","Отдельный сигнал объявления, без обычного звука отправки")
+    button("reset","Сбросить настройки",10,368,pw-20,27,function()
         preferences.Reset()
         if not preferences.SoundEnabled("AnnouncementSounds") then pendingAnnouncementSounds=0 end
         reset_motion()
@@ -854,6 +900,11 @@ local function open_settings()
     panel.Think=function()
         if not open or not valid(frame) then close_settings();return end
         layout_settings()
+        if not entranceDone then
+            local t=reduce_motion() and 1 or math.Clamp((RealTime()-openedAt)/.16,0,1)
+            panel:SetAlpha(math.floor(185+70*t*t*(3-2*t)+.5))
+            if t>=1 then entranceDone=true end
+        end
         -- Native track drag and knob depression both count as editing.
         local editing=(slider.IsEditing and slider:IsEditing()) or (slider.GetDragging and slider:GetDragging())
         if not editing then sync_slider() end
@@ -994,14 +1045,14 @@ local function create()
         tab.Paint=function(self,width,height)
             local accent=channelColors[id] or blue
             local selected=filter==id
-            draw.RoundedBox(6,0,0,width,height,selected and opacity(accent,38)
-                or opacity(palette.Card,self:IsHovered() and 200 or 120))
-            if id=="admin" and not selected then
-                draw.RoundedBox(6,0,0,width,height,opacity(accent,self:IsHovered() and 30 or 14))
-            end
-            draw.SimpleText(ui.FitText(label,font.ChannelTab,width-10),font.ChannelTab,width/2,height/2,
+            local hover,amount=button_motion(self,selected)
+            draw.RoundedBox(6,0,0,width,height,opacity(palette.Card,math.floor(106+88*hover+.5)))
+            local tint=math.floor(38*amount+.5)+(id=="admin" and math.floor(14+12*hover+.5) or 0)
+            if tint>0 then draw.RoundedBox(6,0,0,width,height,opacity(accent,tint)) end
+            draw.SimpleText(self.HVMChatLabel or label,font.ChannelTab,width/2,height/2,
                 (selected or id=="admin") and accent or theme.Muted,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
-            if selected then draw.RoundedBox(2,8,height-3,width-16,2,accent) end
+            local line=math.max(0,width-16)*amount
+            if line>0 then draw.RoundedBox(2,(width-line)/2,height-3,line,2,accent) end
         end
         tab.DoClick=function() select_filter(id) end
         sound_button(tab)
