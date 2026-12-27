@@ -149,11 +149,14 @@ function public.Open(ply)
     end
     layer:SetPos(0,0);layer:SetSize(parent:GetWide(),parent:GetTall());layer:SetZPos(31000)
     layer:SetMouseInputEnabled(true);layer:SetKeyboardInputEnabled(false)
-    layer.Paint=function(_,w,h)if owns() then draw.RoundedBox(12,0,0,w,h,Color(5,9,15,222)) end end
+    local scrim=Color(5,9,15,222)
+    layer.Paint=function(_,w,h)if owns() then draw.RoundedBox(12,0,0,w,h,scrim) end end
     if layer.SetAlpha and layer.AlphaTo then layer:SetAlpha(0);layer:AlphaTo(255,.18,0) end
     local w,h=math.min(880,parent:GetWide()-20),parent:GetTall()-20
     local card=vgui.Create("DPanel",layer);card:SetPos((parent:GetWide()-w)/2,10);card:SetSize(w,h)
-    local displayName=fit(ply:Nick(),"HVM.Scoreboard.ProfileName",math.max(40,w-202))
+    local nickname,revision=ply:Nick(),ui.TextLayoutRevision
+    local function fit_name(name) return fit(name,"HVM.Scoreboard.ProfileName",math.max(40,w-202)) end
+    local displayName=fit_name(nickname)
     local bannerColor=Color(7,10,14)
     local closeTint,closeHover=Color(255,108,115),Color(255,159,165)
     local statusKey,statusCaption
@@ -239,13 +242,14 @@ function public.Open(ply)
     local buttonWidth=(w-32-2*tabGap)/3
     for i,spec in ipairs(tabs) do
         local index=i
+        local selectedBorder=Color(spec.color.r,spec.color.g,spec.color.b,95)
         local b=button(card,spec.name,function()
             if tab==index then return end
             tab=index;resize_grid()
             if grid.SetAlpha and grid.AlphaTo then grid:SetAlpha(155);grid:AlphaTo(255,.15,0) end
         end,function(self,bw,bh)
             local selected=tab==index
-            draw.RoundedBox(7,0,0,bw,bh,selected and Color(spec.color.r,spec.color.g,spec.color.b,95) or ui.Theme.Border)
+            draw.RoundedBox(7,0,0,bw,bh,selected and selectedBorder or ui.Theme.Border)
             draw.RoundedBox(6,1,1,bw-2,bh-2,(selected or self:IsHovered()) and ui.Theme.Raised or ui.Theme.Surface)
             if selected then draw.RoundedBox(2,8,bh-4,bw-16,3,spec.color) end
             draw.SimpleText(spec.name,"HVM.UI.ScoreboardRole",bw/2,bh/2,selected and spec.color or ui.Theme.Text,TEXT_ALIGN_CENTER,TEXT_ALIGN_CENTER)
@@ -261,6 +265,13 @@ function public.Open(ply)
         if escape and not escapeHeld then public.Close();return end
         escapeHeld=escape
         if not visibly_open() then return end
+        local currentName=ply:Nick()
+        if revision~=ui.TextLayoutRevision then
+            -- Font reloads invalidate fitted strings even at the same panel width.
+            revision=ui.TextLayoutRevision
+            paintCache,statusKey,nickname={},nil,nil
+        end
+        if nickname~=currentName then nickname=currentName;displayName=fit_name(nickname) end
         local currentLevel=public.Level(ply)
         if currentLevel~=lastPublicLevel then lastPublicLevel=currentLevel;headerLevel=currentLevel end
         local now=RealTime()

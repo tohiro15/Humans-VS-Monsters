@@ -41,7 +41,7 @@ function body_for(p)
  p.body=b;p.HVM_BodySession={linked=true};return b
 end
 body=body_for(owner)
-HVM={Classes={ForPlayer=function()return {Team=1,Model='models/player/odessa.mdl'}end},Constants={Team={HUMANS=1,MONSTERS=2}},Monsters={GetBody=function(p)return p.body end,HasRoom=function()return true end},AdminDuty={IsRestricted=function(p)return p.restricted end},Round={GetState=function()return state end,CanCombat=function(p)return state.Phase=='active' and not p.restricted end,GetParticipant=function(p)return p.rec end}}
+HVM={Classes={ForPlayer=function()return {Team=1,Model='models/player/odessa.mdl'}end},Constants={Team={HUMANS=1,MONSTERS=2}},Monsters={GetBody=function(p)return p.body end,HasRoom=function()return true end},AdminDuty={IsRestricted=function(p)return p.restricted end},Round={GetState=function()stateReads=(stateReads or 0)+1;return state end,CanCombat=function(p)return state.Phase=='active' and not p.restricted end,GetParticipant=function(p)return p.rec end}}
 player={Iterator=function()return ipairs({owner,human,admin,other,dead})end}
 util={AddNetworkString=function()end};packets={};local wire
 net={Start=function(name)wire={name}end,Send=function(p)table.insert(packets,{target=p,wire=wire})end}
@@ -69,7 +69,7 @@ state.Phase='active';tick();assert(#body.audio==1 and body.audio[1][2]==75)
 assert(#packets==1 and packets[1].target==owner and packets[1].wire[6]==0)
 bind(body);assert(#packets==2 and packets[2].target==owner and packets[2].wire[6]==1 and packets[2].wire[7]==human and packets[2].wire[8]==human.id and packets[2].wire[11]=='models/player/odessa.mdl' and packets[2].wire[12]==3)
 for i=1,10 do bind(body) end assert(#packets==2)
-now=101;tick();assert(#packets==3 and #body.audio==1)
+now=101;stateReads=0;tick();assert(stateReads==1);assert(#packets==3 and #body.audio==1)
 human.rec.Status='downed';tick();assert(packets[#packets].wire[6]==0)
 now=106;tick();assert(packets[#packets].wire[5]==0 and packets[#packets].wire[6]==0)
 state.Phase='finished';tick();assert(packets[#packets].wire[2]==false and body.stopped==1);tick();assert(body.stopped==1)
@@ -120,7 +120,7 @@ body={GetClass=function()return 'npc_drg_huggy_wuggy'end}
 owner={team=2,alive=true};function owner:IsPlayer()return true end function owner:Alive()return self.alive end function owner:Team()return self.team end
 function owner:GetNW2String()return 'alive'end function LocalPlayer()return owner end
 human={team=1,uid=2};function human:IsPlayer()return true end function human:IsDormant()return self.dormant end function human:Alive()return true end function human:Team()return self.team end function human:UserID()return self.uid end function human:GetNoDraw()return false end
-HVM={Classes={List=function()return {{Team=1,Model='models/player/odessa.mdl'}}end},Constants={Team={HUMANS=1,MONSTERS=2}},Monsters={GetBody=function()return body end},Round={GetState=function()return state end},AdminDuty={IsRestricted=function(p)return p.restricted end}}
+HVM={Classes={List=function()return {{Team=1,Model='models/player/odessa.mdl'}}end},Constants={Team={HUMANS=1,MONSTERS=2}},Monsters={GetBody=function()return body end},Round={GetState=function()stateReads=(stateReads or 0)+1;return state end},AdminDuty={IsRestricted=function(p)return p.restricted end}}
 local receiver;wire={};at=1;function pop()local v=wire[at];at=at+1;return v end
 net={Receive=function(_,fn)receiver=fn end,ReadBool=pop,ReadUInt=pop,ReadFloat=pop,ReadEntity=pop,ReadVector=pop,ReadString=pop}
 function packet(round,farModel,pos)wire={true,round,160,105,2,human,2,Vector(0,0,0),8192,'models/player/odessa.mdl',3,128,0,false,3,Vector(pos or 1,1,1),8192,farModel or 'models/player/odessa.mdl',3,128,0};at=1;receiver();assert(at==#wire+1)end
@@ -144,6 +144,7 @@ client.execute(source)
 client.execute(r"""
 local function render_frame()hooks.PreDrawHalos();hooks.PostDrawTranslucentRenderables(false,false)end
 assert(not hooks.HUDPaint and HVMHuggyCompat.Cooldown()==nil and HVMHuggyCompat.GetEchoTargets()==nil)
+assert(not stateReads,"no round copy for idle rendering")
 packet(2);local cached,expires=HVMHuggyCompat.GetEchoTargets();assert(expires==105 and #cached==2 and cached==HVMHuggyCompat.GetEchoTargets() and cached[1].pos.x==0);render_frame();assert(haloCount==1 and drawn==1 and models==1 and lastModel.seq==3 and render_restored())
 local remaining,active=HVMHuggyCompat.Cooldown();assert(remaining==60 and active)
 render_frame();assert(models==1 and drawn==2) -- no new models each frame

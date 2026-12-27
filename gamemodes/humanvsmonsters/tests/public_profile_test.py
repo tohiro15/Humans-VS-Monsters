@@ -21,7 +21,7 @@ function pm:Team()return self.side end
 function pm:SteamID64()return self.id end
 function pm:UserID()return self.uid end
 function pm:EntIndex()return self.i end
-function pm:Nick()return "User "..self.i end
+function pm:Nick()return self.nickname or "User "..self.i end
 function pm:GetNWInt(k,d)return self.nw[k] or d end
 function pm:SetNWInt(k,v)self.nw[k]=v;self.sets=self.sets+1 end
 function pm:sam_get_nwvar(k,d)if k=="cloaked" then return self.cloaked==true end;return d end
@@ -153,6 +153,11 @@ assert(layer.transitions==1,"one opening fade")
 texts={};paint_children(layer);assert(has("УБИЙСТВА") and has("11") and has("ПОБЕДЫ В МАТЧАХ") and has("УРОВЕНЬ"))
 assert(not has("Обновляется автоматически") and closeGlyphs==1)
 local fitsBefore=fits;paint_children(layer);assert(fits==fitsBefore,"card values/layout cached on stable paint")
+target.nickname="Другой ник";layer:Think();texts={};paint_children(layer)
+assert(has(target.nickname) and fits==fitsBefore+1,"only the name needs fitting")
+HVM.UI.TextLayoutRevision=2;layer:Think();paint_children(layer)
+assert(fits>fitsBefore+2,"text measurements refreshed with fonts")
+fitsBefore=fits;layer:Think();paint_children(layer);assert(fits==fitsBefore)
 -- Three native tab controls, no new network requests on page changes.
 local buttons={};for _,p in ipairs(card.children)do if p.kind=="DButton" then buttons[#buttons+1]=p end end
 assert(#buttons==4 and buttons[1].tooltip=="Закрыть" and buttons[1].w==36 and buttons[1].h==36)

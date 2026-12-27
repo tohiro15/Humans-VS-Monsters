@@ -64,8 +64,9 @@ if SERVER then
     local bodies=compat.Bodies or setmetatable({},{__mode="k"});compat.Bodies=bodies
     local cooldowns=compat.Cooldowns or setmetatable({},{__mode="k"});compat.Cooldowns=cooldowns
     local introductions=compat.Introductions or setmetatable({},{__mode="k"});compat.Introductions=introductions
-    local function owner_allowed(ply,body,session)
-        return phase() and valid(ply) and not ply:IsBot() and not restricted(ply)
+    -- Caller takes one round snapshot. Bots share hunt audio, but never receive private echo data.
+    local function active_body(ply,body,session)
+        return session and valid(ply) and not restricted(ply)
             and IsValid(body) and not body:IsMarkedForDeletion() and is_huggy(body:GetClass())
             and ply:Team()==HVM.Constants.Team.MONSTERS and ply.HVM_BodySession==session and session.linked and not session.dying and not session.releasing
             and HVM.Monsters.GetBody(ply)==body and HVM.Round.CanCombat(ply)
@@ -79,8 +80,7 @@ if SERVER then
     local function clear(ply)
         if IsValid(ply) and not ply:IsBot() then net.Start(MESSAGE);net.WriteBool(false);net.Send(ply) end
     end
-    local function publish(ply,data,now)
-        local state=phase();if not state then return end
+    local function publish(ply,data,now,state)
         local rows={};local cfg=data.cfg
         if data.echoUntil and data.echoUntil>now then
             local range=bounded(cfg,"EchoRange",0,0,50000);local origin=data.body:GetPos()
@@ -112,12 +112,13 @@ if SERVER then
     end
     function compat.Activate(ply,body,session)
         local data=bodies[body];local state=phase();local now=CurTime()
-        if not state or not data or data.cfg.EchoEnabled==false or not owner_allowed(ply,body,session) then return false end
+        if not state or not data or data.cfg.EchoEnabled==false or data.owner~=ply or data.session~=session
+            or not active_body(ply,body,session) or ply:IsBot() then return false end
         local cd=cooldowns[ply]
         if cd and cd.round==state.Round and cd.untilTime>now then return false end
         local duration=bounded(data.cfg,"EchoDuration",5,1,15)
         cooldowns[ply]={round=state.Round,untilTime=now+math.max(duration,bounded(data.cfg,"EchoCooldown",60,5,300))}
-        data.echoUntil=now+duration;publish(ply,data,now);return true
+        data.echoUntil=now+duration;publish(ply,data,now,state);return true
     end
     local function stock_landing(body,emit,...)
         local path="physics/body/body_medium_impact_hard1.wav"
@@ -177,13 +178,14 @@ if SERVER then
         bodies[body]={body=body,owner=ply,session=session,cfg=cfg}
     end
     timer.Create("HVM.Huggy.Compat.Sample",.25,0,function()
+        if not next(bodies) then return end
         local state=phase();local now=CurTime()
         for body,data in pairs(bodies) do
             local ply,session=data.owner,data.session
             if not IsValid(body) or not IsValid(ply) or ply.HVM_BodySession~=session or session.dying or session.releasing then
                 if data.sent then clear(ply) end;bodies[body]=nil
             else
-                local active=state and session.linked and HVM.Monsters.GetBody(ply)==body and valid(ply) and not restricted(ply) and HVM.Round.CanCombat(ply)
+                local active=state and active_body(ply,body,session)
                 if active and not data.intro and introductions[ply]~=state.Round and data.cfg.HuntIntro~=false then
                     local path=intro_path(body:GetClass())
                     if file.Exists("sound/"..path,"GAME") then
@@ -191,9 +193,10 @@ if SERVER then
                         body:EmitSound(path,bounded(data.cfg,"IntroSoundLevel",75,55,85),100,bounded(data.cfg,"IntroVolume",.4,0,1))
                     end
                 end
-                if active and data.cfg.EchoEnabled~=false and owner_allowed(ply,body,session) then
-                    if data.echoUntil and data.echoUntil>now then publish(ply,data,now)
-                    elseif data.echoUntil or not data.sent or now>=(data.nextIdleSend or 0) then data.echoUntil=nil;publish(ply,data,now) end
+                -- Keep the ready heartbeat: the HUD treats expired packets as unavailable.
+                if active and data.cfg.EchoEnabled~=false and not ply:IsBot() then
+                    if data.echoUntil and data.echoUntil>now then publish(ply,data,now,state)
+                    elseif data.echoUntil or not data.sent or now>=(data.nextIdleSend or 0) then data.echoUntil=nil;publish(ply,data,now,state) end
                 elseif data.sent then data.echoUntil=nil;data.sent=false;clear(ply) end
                 if data.introPlaying and not active then data.introPlaying=false;body:StopSound(intro_path(body:GetClass())) end
             end
@@ -259,13 +262,15 @@ else
         if expires<=CurTime() then clear_ghosts() end
     end)
     function compat.Cooldown()
-        local state=local_allowed();if not state then sample=nil;clear_ghosts();return end
-        if not sample or sample.round~=state.Round or RealTime()-sample.received>2.5 then sample=nil;clear_ghosts();return end
+        if not sample then return end
+        local state=local_allowed()
+        if not state or sample.round~=state.Round or RealTime()-sample.received>2.5 then sample=nil;clear_ghosts();return end
         return math.max(0,sample.cooldown-CurTime()),sample.expires>CurTime() and RealTime()-sample.received<=.65
     end
     local function active_sample()
+        if not sample or sample.expires<=CurTime() or RealTime()-sample.received>.65 then return false end
         local state=local_allowed()
-        return state and sample and sample.round==state.Round and sample.expires>CurTime() and RealTime()-sample.received<=.65
+        return state and sample.round==state.Round
     end
     local function current()
         if not active_sample() then clear_ghosts();return end

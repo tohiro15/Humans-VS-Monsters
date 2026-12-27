@@ -25,7 +25,7 @@ local function actor(id,team,bot)
 end
 bot=actor(1,2,true);human=actor(2,1,false);far=actor(8,1,false);admin=actor(3,1,false);admin.duty=true
 friend=actor(4,2,true);down=actor(5,1,false);down.rec.Status='downed';observer=actor(6,3,false)
-local function body_for(owner)
+function body_for(owner)
  local b={HVM_BodyOwner=owner,IsDrGNextbot=true,CollisionBounds=Vector(9,9,140),ModelScale=1,relationships={},pos=Vector(0,0,0)}
  function b:IsMarkedForDeletion()return false end function b:IsPlayer()return false end function b:IsNPC()return false end function b:IsNextBot()return true end
  function b:SetAIDisabled(v)self.disabled=v;if not v then activeEnabled=activeEnabled+1;self:SetEnemy(self:OnUpdateEnemy())end end
@@ -72,6 +72,29 @@ local d=damage(human);assert(attack(bot,d)==true and d.damage==0)
 d=damage(body);assert(attack(admin,d)==true and d.damage==0)
 human.reviving=true;d=damage(body);assert(attack(human,d)~=true and d.damage~=0);human.reviving=false
 HVM.Monsters.ProtectTargetActions(body);body:Grab(admin);assert(not body.grabbed);body:Grab(human);assert(body.grabbed==human)
+-- Once both bodies are active, a timer tick scans players only once.
+-- Direct action callbacks still reject targets before the next timer tick.
+local drg=HVM.Monsters.DrG
+local second=body_for(friend)
+local other={body=second}
+friend.HVM_BodySession=other
+assert(drg.Spawn(friend,{EntityClass='npc_test'},other))
+other.linked=true
+tick()
+local scans,iterator=0,player.Iterator
+player.Iterator=function() scans=scans+1;return iterator() end
+tick()
+assert(scans==1 and body.relationships[human]==D_HT and second.relationships[human]==D_HT)
+human.restricted=true
+assert(body:ShouldIgnore(human) and second:ShouldIgnore(human))
+tick()
+assert(body.relationships[human]==D_NU and second.relationships[human]==D_NU)
+friend.restricted=true;human.restricted=false;tick()
+assert(second.disabled and not body.disabled and body.relationships[human]==D_HT)
+friend.restricted=false;tick()
+assert(not second.disabled and second.relationships[human]==D_HT)
+drg.Release(friend,other)
+player.Iterator=iterator
 local drg=HVM.Monsters.DrG;drg.Release(bot,session);assert(not bot.draw and not bot.notarget and bot.move==2 and bot.solid==3 and bot.collision==5 and not bot.notSolid and body.disabled)
 """)
 print('PASS: autonomous DrG bot proxy/phase/target/death-safe attribution/restore')

@@ -97,27 +97,42 @@ local function deactivate_ai(body,data)
         data.targets[target]=nil
     end
 end
+-- Relationships are refreshed together. Build a single ordered snapshot for
+-- this tick only. Enemy acquisition and every actual hit still revalidate.
+local function eligible_targets()
+    local list,allowed={},{}
+    for _,target in player.Iterator() do
+        if drg.AutonomousTarget(target) then
+            list[#list+1]=target
+            allowed[target]=true
+        end
+    end
+    return list,allowed
+end
 function drg.TickAutonomous()
+    local list,allowed
     for body,data in pairs(autonomous) do
         local ply,session=data.ply,data.session
         if not IsValid(body) or not IsValid(ply) or ply.HVM_BodySession~=session or session.dying or session.releasing then
             if IsValid(body) then deactivate_ai(body,data) end
             autonomous[body]=nil
         elseif drg.AutonomousCanAct(ply,session) then
+            if not list then list,allowed=eligible_targets() end
             local targets=data.targets
             for target in pairs(targets) do
-                if not drg.AutonomousTarget(target) then
+                if not allowed[target] or not IsValid(target) then
                     if IsValid(target) then body:SetEntityRelationship(target,D_NU,99) end
                     targets[target]=nil
                 end
             end
-            for _,target in player.Iterator() do
-                if not targets[target] and drg.AutonomousTarget(target) then
+            for _,target in ipairs(list) do
+                if not targets[target] and IsValid(target) then
                     body:SetEntityRelationship(target,D_HT,99);targets[target]=true
                 end
             end
             if not data.active then data.active=true;body:SetAIDisabled(false) end
-            if body.GetEnemy and IsValid(body:GetEnemy()) and not drg.AutonomousTarget(body:GetEnemy()) then body:SetEnemy(NULL) end
+            local enemy=body.GetEnemy and body:GetEnemy()
+            if IsValid(enemy) and not allowed[enemy] then body:SetEnemy(NULL) end
         else deactivate_ai(body,data) end
     end
 end

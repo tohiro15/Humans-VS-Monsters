@@ -27,6 +27,17 @@ def check_sources():
             raise SyntaxError(error)
         sources[name] = source
 
+    # HVM also ships standalone SAM modules and a shared compatibility addon.
+    server = ROOT.parents[1]
+    # Restrict Lua 5.1 compilation to project scripts. Workshop entities may use GLua operators.
+    external = sorted((server / "addons/[admin-system] sam/lua/sam").rglob("*hvm*.lua"))
+    external.append(server / "addons/hvm_huggy_compat/lua/autorun/hvm_huggy_compat.lua")
+    external.append(server / "lua/autorun/server/autoworkshop.lua")
+    for path in external:
+        error = compile_lua(path.read_text(encoding="utf-8-sig"), "@" + path.relative_to(server).as_posix())
+        if error:
+            raise SyntaxError(error)
+
     # Only the ordered loader's direct includes. Preserve case even on Windows.
     paths = {}
     for realm, name in re.findall(r'^(shared|client|server)\("([^"]+)"\)', sources["shared.lua"], re.M):
@@ -36,7 +47,7 @@ def check_sources():
         if not Path(name).name.startswith(prefix):
             raise ValueError(f"Wrong realm for {name}: {realm}")
         paths[name] = realm
-    print(f"Lua 5.1: {len(sources)} sources, {len(paths)} ordered modules")
+    print(f"Lua 5.1: {len(sources)} sources, {len(paths)} ordered modules, {len(external)} external scripts")
 
 
 def main():
